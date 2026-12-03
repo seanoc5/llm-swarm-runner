@@ -1219,8 +1219,19 @@ elif { [ "$COORD_CMD" = "claude" ] || [ "$COORD_CMD" = "agy" ]; } && [ "${COORDI
     # this branch is reached only by a bare `llm-start.sh` re-run. Skip the
     # inject entirely rather than resend the default into a live session.
     if [ "$PROMPT_EXPLICIT" = "1" ]; then
+        # issue #1087: with CMINDER_WAKE_GATE=1, corpusminder's WAKE brief rides
+        # along in the doorbell; the gate script also logs a fallback ring and marks
+        # the inbox items rung. Off (the default) it prints nothing and logs nothing.
+        GATE_BRIEF=""
+        if [ "${CMINDER_WAKE_GATE:-0}" = "1" ] && [ -x "$LLM_SWARM_DIR/scripts/cminder-wake-gate.sh" ]; then
+            GATE_BRIEF="$(EVENTS_LOG="$EVENTS_LOG" "$LLM_SWARM_DIR/scripts/cminder-wake-gate.sh" ring --project "$PWD" 2>/dev/null)" || GATE_BRIEF=""
+        fi
         TMP_PROMPT=$(mktemp)
-        printf '%s\n' "$INITIAL_PROMPT" > "$TMP_PROMPT"
+        if [ -n "$GATE_BRIEF" ]; then
+            printf '%s\n\n%s\n' "$INITIAL_PROMPT" "$GATE_BRIEF" > "$TMP_PROMPT"
+        else
+            printf '%s\n' "$INITIAL_PROMPT" > "$TMP_PROMPT"
+        fi
         REPROMPT_RC=0
         # issue #421 (ADR 0005 Option 1): a claude coordinator is woken by a
         # harness-native SendMessage doorbell first — nothing is pasted, so an

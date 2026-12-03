@@ -117,6 +117,48 @@ Tests: `tests/test-wake-report-score.sh` (fixtures in `tests/fixtures/wake-repor
 
 Tests: `tests/test-cminder-backend.sh` (curl is stubbed; no network).
 
+## Wake gate: ring the coordinator only when corpusminder says WAKE (issue #1087)
+
+Opt-in, off by default. Corpusminder reads each batch of mirrored events and decides
+`RECORD` (nothing for the coordinator), `WAKE` (with a short brief) or `ASK_OPERATOR`
+(it files a Needs-you item itself). The rules are corpusminder's (`SwarmWakeRules`,
+corpusminder-spring #3625, contract in its `docs/api/swarm-integration.md` section 11).
+With `CMINDER_WAKE_GATE=1` in `<project>/.swarm/.env` (plus everything the events mirror
+above needs, including `CMINDER_EVENTS=1`) the watcher follows those decisions:
+
+- **WAKE:** the doorbell rings as before, and the brief is appended to the doorbell text
+  ("corpusminder wake brief: ..."). Logged `coord.wake.gate_wake decisions=<ids>`.
+- **RECORD / ASK_OPERATOR:** no doorbell. The items stay in the coord-inbox for the next
+  wake. Logged `coord.wake.gate_skip decisions=<ids>`.
+- **No decision yet:** the doorbell is held (hold reason `wake_gate_wait`) and re-checked
+  on the usual hold-retry tick.
+- **Fail open:** the doorbell rings as before, logged `coord.wake.gate_fallback reason=...`,
+  when no decision covers an item within `CMINDER_WAKE_GATE_TIMEOUT_SECS` (default 300),
+  corpusminder is unreachable (`unreachable`), answers 4xx/5xx (`http_<code>`) or not a JSON
+  list (`bad_json`), reports the gate off (`gate_off`, read from `GET .../swarm-wake-gate`,
+  which only answers an ADMIN key; for any other key the timeout decides), or a setting is
+  missing (`events_off`, `cminder_settings_missing`). With the switch at 0 nothing is called
+  or logged.
+
+How it works: `scripts/cminder-wake-gate.sh` matches each unarchived coord-inbox file
+(by file name, the `eventKey` the mirror posted) to a decision's `eventKeys`. It polls
+`GET /api/v1/forums/$CMINDER_FORUM_ID/swarm-wake-decisions?after=<cursor>` right after
+each events sweep and, at most every `CMINDER_WAKE_GATE_POLL_SECS` (10), when a doorbell
+is about to ring. The cursor is rewound 10 seconds per poll and rows are de-duplicated by
+id. The doorbell check sits in the watcher's single hold gate (`coord_wake_hold_reason`), so
+every wake path that announces inbox items is covered; `llm-start.sh` adds the brief at
+delivery. State lives in `.swarm/`: `cminder-wake-cursor`, `cminder-wake-decisions.jsonl`
+(briefs pass the same credential filter as outgoing events, `scripts/_cminder-scrub.sh`),
+`cminder-wake-poll`, `cminder-wake-gate-state` and `cminder-wake-done` (items already rung
+for or skipped).
+
+Not gated: the coordinator's own inbox waiter and Stop hook rings (`COORD_INBOX_WAITER`),
+`COORD_MODE=split` work runs, and a wake already handed to the dirty-composer retry. A
+brief is lost if that delivery is deferred for a dirty composer (the retried doorbell
+carries the plain inbox nudge).
+
+Tests: `tests/test-cminder-wake-gate.sh` (curl is stubbed; no network).
+
 ## Forum visibility and ownership (issue #1055)
 
 Forums a swarm creates through the API belong to the account that owns the API key (for

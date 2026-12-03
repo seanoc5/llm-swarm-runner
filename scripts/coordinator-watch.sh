@@ -2113,6 +2113,7 @@ CONFIG  (precedence: shell env > <project>/.swarm/.env > <sandbox>/.env.example)
     WATCH_SIBLING_SWEEP_SECS 300  warn (coord-inbox watcher_dead) about sibling projects whose watcher died while they had recent workers (0=off); see header comment (issue #756)
     WATCH_RUNNER_HEALTH_SECS 300  flag an offline self-hosted CI runner while jobs queue: one coord-inbox runner_offline note per outage (0=off; issue #899)
     WATCH_CMINDER_EVENTS_SECS 30  mirror coord-inbox items + worker outcomes to the swarm's corpusminder forum; only with NEEDS_YOU_BACKEND=corpusminder and CMINDER_EVENTS=1 (0=off; issue #862, docs/cminder-bridge.md)
+    CMINDER_WAKE_GATE   0         1 = ring the coordinator only when corpusminder decides WAKE for the new inbox items (RECORD/ASK_OPERATOR: no doorbell); fails open after CMINDER_WAKE_GATE_TIMEOUT_SECS (300) or on any error (issue #1087, docs/cminder-bridge.md)
     COORD_WAKE_LOCK_TIMEOUT_SECS 60  max wait to flock COORD_WAKE_LOCK before a wake gives up (see that lock's header comment)
     COORD_MODE          resident  resident = typed doorbell (default); split = the watcher starts short work runs via scripts/coord-work-run.sh and types nothing (issue #765, ADR 0006)
     COORD_SPLIT_TICK_SECS 5       split mode: how often the batch window / pending inbox is rechecked
@@ -2265,6 +2266,19 @@ EVENTS LOG
                                            (coord.wake.waiter_rang), or after
                                            COORD_INBOX_WAITER_GRACE_SECS the wake is
                                            typed (coord.wake.waiter_overdue)
+                             wake_gate_wait   (issue #1087) CMINDER_WAKE_GATE=1 and a new
+                                           inbox item has no corpusminder decision yet;
+                                           rung anyway after CMINDER_WAKE_GATE_TIMEOUT_SECS
+                             wake_gate_record (issue #1087) every new item was decided
+                                           RECORD/ASK_OPERATOR; the held wake is dropped
+      coord.wake.gate_wake (issue #1087) a doorbell carried corpusminder's WAKE brief
+                           (decisions=ids items=N)
+      coord.wake.gate_skip (issue #1087) no doorbell: every new item decided RECORD or
+                           ASK_OPERATOR (decisions=ids items=N)
+      coord.wake.gate_fallback
+                           (issue #1087) rung without a WAKE decision: reason=timeout,
+                           unreachable, http_<code>, bad_json, gate_off, events_off,
+                           cminder_settings_missing, rung_without_wake ...
       coord.wake.defer_ceiling
                            (issue #430) a held wake hit COORD_WAKE_BUSY_CEILING_SECS
                            (15min default) with its gate still closed — delivered anyway
@@ -2871,6 +2885,9 @@ CI_RUNNER_HEALTH="${CI_RUNNER_HEALTH:-$LLM_SWARM_DIR/scripts/ci-runner-health.sh
 # script itself checks, so the default path costs one process start per tick).
 WATCH_CMINDER_EVENTS_SECS="${WATCH_CMINDER_EVENTS_SECS:-30}"
 CMINDER_EVENTS_SCRIPT="${CMINDER_EVENTS_SCRIPT:-$LLM_SWARM_DIR/scripts/cminder-events.sh}"
+# issue #1087 — corpusminder wake gate (opt-in via CMINDER_WAKE_GATE=1): ring the
+# coordinator only for a WAKE decision, fail open. See coord_wake_gate_verdict.
+CMINDER_WAKE_GATE_SCRIPT="${CMINDER_WAKE_GATE_SCRIPT:-$LLM_SWARM_DIR/scripts/cminder-wake-gate.sh}"
 # issue #622 — sidelining idle workers; see header comment.
 WATCH_SIDELINE_SECS="${WATCH_SIDELINE_SECS:-1800}"
 WATCH_SIDELINE_SWEEP_SECS="${WATCH_SIDELINE_SWEEP_SECS:-60}"
@@ -6251,10 +6268,32 @@ watcher_sibling_sweep_pass() {
 # cminder_events_pass (issue #862): fire-and-forget. The sweep runs detached so a
 # slow or down corpusminder never delays this timer loop; it takes its own lock,
 # spools failed posts under .swarm/cminder-events-spool/ and retries them next time.
+# issue #1087: right after the sweep, the same detached job polls the wake gate's
+# decisions (a no-op unless CMINDER_WAKE_GATE=1).
 cminder_events_pass() {
     [ -x "$CMINDER_EVENTS_SCRIPT" ] || return 0
-    "$CMINDER_EVENTS_SCRIPT" sweep --project "$PROJECT_DIR" >/dev/null 2>&1 &
+    {
+        "$CMINDER_EVENTS_SCRIPT" sweep --project "$PROJECT_DIR"
+        [ -x "$CMINDER_WAKE_GATE_SCRIPT" ] && "$CMINDER_WAKE_GATE_SCRIPT" poll --project "$PROJECT_DIR"
+    } >/dev/null 2>&1 &
     disown 2>/dev/null || true
+}
+
+# coord_wake_gate_verdict (issue #1087)
+#
+# Prints corpusminder's wake-gate verdict for the coord-inbox items not yet rung
+# for: ring, wait (an item has no decision yet and is younger than
+# CMINDER_WAKE_GATE_TIMEOUT_SECS) or record (every item decided RECORD or
+# ASK_OPERATOR: no doorbell). "ring" whenever the gate is off (CMINDER_WAKE_GATE
+# unset or 0, the default; no process is started then), COORD_WAKE_GATE_OFF=1 is
+# set by the caller, or the script fails: the gate only ever fails open.
+coord_wake_gate_verdict() {
+    if [ "${CMINDER_WAKE_GATE:-0}" != "1" ] || [ "${COORD_WAKE_GATE_OFF:-0}" = "1" ] || [ ! -x "$CMINDER_WAKE_GATE_SCRIPT" ]; then
+        printf 'ring\n'; return 0
+    fi
+    local v
+    v="$(EVENTS_LOG="$EVENTS_LOG" COORD_INBOX_DIR="$COORD_INBOX_DIR" "$CMINDER_WAKE_GATE_SCRIPT" check --project "$PROJECT_DIR" 2>/dev/null)" || v=ring
+    case "$v" in wait|record) printf '%s\n' "$v" ;; *) printf 'ring\n' ;; esac
 }
 
 # runner_health_sweep_pass
@@ -11137,6 +11176,13 @@ coord_wake_hold_reason() {
     if [ "$WAKE_DEFER_ON_SWARM_BUSY" = "1" ] && swarm_busy; then
         printf 'swarm_busy\n'; return 0
     fi
+    # Issue #1087: corpusminder's wake gate. wake_gate_wait self-clears (the gate
+    # rings anyway once CMINDER_WAKE_GATE_TIMEOUT_SECS passes); wake_gate_record
+    # is dropped by coord_wake_hold_retry_pass, which logs coord.wake.gate_skip.
+    case "$(coord_wake_gate_verdict)" in
+        wait)   printf 'wake_gate_wait\n'; return 0 ;;
+        record) printf 'wake_gate_record\n'; return 0 ;;
+    esac
     wake_debounced && { printf 'debounce\n'; return 0; }
     # Issue #743: no armed waiter (it can't start with background tasks off),
     # so the watcher does the batching itself. Last, so a busy pane / present
@@ -11298,6 +11344,20 @@ coord_wake_hold_retry_pass() {
         fi
         # Every other reason is self-clearing (debounce) or ceilinged.
         if [ "$reason_now" = "debounce" ] || [ "$reason_now" = "batch_window" ]; then
+            return 0
+        fi
+        # Issue #1087: waiting for corpusminder's decision is bounded by the gate's
+        # own timeout, after which it answers "ring"; no ceiling here.
+        if [ "$reason_now" = "wake_gate_wait" ]; then
+            return 0
+        fi
+        # Every new item was decided RECORD or ASK_OPERATOR: drop this doorbell.
+        # skip exits non-zero when the answer changed meanwhile; re-check next tick.
+        if [ "$reason_now" = "wake_gate_record" ]; then
+            if EVENTS_LOG="$EVENTS_LOG" COORD_INBOX_DIR="$COORD_INBOX_DIR" "$CMINDER_WAKE_GATE_SCRIPT" skip --project "$PROJECT_DIR" >/dev/null 2>&1; then
+                echo "[$(date +%T)] corpusminder wake gate decided no doorbell for the new inbox items — clearing held wake"
+                coord_wake_hold_clear_pending
+            fi
             return 0
         fi
         # (issue #666) The ceiling guards against a screen match that reads
@@ -11599,11 +11659,13 @@ coord_wake_retry_pass() {
     # dirty composer that has since been submitted is exactly how a session
     # with a live human looks. Same skip-this-tick treatment, whatever the
     # reason.
+    # Issue #1087: this prompt already passed the wake gate when it was first
+    # rung, so the gate does not hold it again (COORD_WAKE_GATE_OFF).
     local hold_reason
-    hold_reason="$(coord_wake_hold_reason)"
+    hold_reason="$(COORD_WAKE_GATE_OFF=1 coord_wake_hold_reason)"
     if [ "$hold_reason" = "waiter_armed" ]; then
         coord_wake_waiter_hold "$since" && return 0
-        hold_reason="$(coord_wake_hold_reason skip_waiter)"
+        hold_reason="$(COORD_WAKE_GATE_OFF=1 coord_wake_hold_reason skip_waiter)"
     fi
     if [ -n "$hold_reason" ]; then
         echo "[$(date +%T)] deferred coordinator wake still pending (held: $hold_reason) — retrying next tick"
