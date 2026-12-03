@@ -577,10 +577,10 @@ log_event() {
 # Reads PR_NUM, PR_BRANCH, PR_BASE, PR_HEAD_SHA; sets KEEP_BRANCH=1 when the
 # branch must not be deleted (lookup or retarget failed). A squash-merge leaves
 # the child holding the parent's original commits, so the message says how to
-# rebase them off. (tests/test-shape-merge-no-delete-branch.sh runs this
+# merge the base into them. (tests/test-shape-merge-no-delete-branch.sh runs this
 # function against a fake gh — keep it self-contained.)
 retarget_stacked_children() {
-  local child_prs child rebase_from
+  local child_prs child
   KEEP_BRANCH=0
   [ -n "$PR_BASE" ] || return 0
   # A failed lookup is "unknown", not "no children": keep the branch.
@@ -589,16 +589,11 @@ retarget_stacked_children() {
     KEEP_BRANCH=1
     echo "       $(c_amber "⚠ could not list PRs stacked on $PR_BRANCH — keeping origin/$PR_BRANCH; delete it by hand once none are open")"
   fi
-  # The remote branch is deleted right after this, so the hint must not name
-  # it: prefer the pre-merge head SHA, else resolve the branch's SHA now.
-  rebase_from="$PR_HEAD_SHA"
-  [ -n "$rebase_from" ] || rebase_from=$(git rev-parse --verify --quiet "origin/$PR_BRANCH" 2>/dev/null || true)
-  [ -n "$rebase_from" ] || rebase_from="origin/$PR_BRANCH"
   for child in $child_prs; do
     if gh pr edit "$child" --base "$PR_BASE" >/dev/null 2>&1; then
       echo "       retargeted stacked PR #$child from $PR_BRANCH to $PR_BASE"
-      echo "       it still carries #$PR_NUM's original commits (squash-merge rewrote them); in its worktree run:"
-      echo "         git fetch origin && git rebase --onto origin/$PR_BASE $rebase_from && git push --force-with-lease"
+      echo "       it still carries #$PR_NUM's original commits (squash-merge rewrote them); in its worktree run (merge, never rebase or force-push):"
+      echo "         git fetch origin && git merge origin/$PR_BASE && git push"
       log_event merge.retarget "pr=$PR_NUM child=$child base=$PR_BASE result=ok"
     else
       KEEP_BRANCH=1
@@ -626,7 +621,7 @@ send_conflict_brief_or_die() {
     echo "ERROR: PR #$PR_NUM has merge conflicts, and no live worker worktree was" >&2
     echo "       found to resolve them${wt:+ ($wt)}." >&2
     echo "       Respawn one (provision-worker.sh ${ISSUE:-<issue#>}) and tell it to resolve" >&2
-    echo "       the conflicts (rebase onto the base branch), or see \$LLM_SWARM_DOCS/VCS/git-github.md." >&2
+    echo "       the conflicts (merge the base branch in), or see \$LLM_SWARM_DOCS/VCS/git-github.md." >&2
     exit 1
   fi
   base="${PR_BASE:-$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##')}"
@@ -1221,7 +1216,7 @@ if [ "$HOUSEKEEP_ONLY" = 0 ]; then
         elif [ "$CI_RC" != 0 ]; then
           echo "ERROR: PR #$PR_NUM refused by --auto-$AUTO_RATING Gate 2 (CI wait, exit $CI_RC)." >&2
           echo "       See ci-wait.sh's output above for which case fired (red checks," >&2
-          echo "       timeout, or CONFLICTING/DIRTY needing a rebase)." >&2
+          echo "       timeout, or CONFLICTING/DIRTY needing the base branch merged in)." >&2
           exit 1
         fi
       fi
