@@ -129,6 +129,13 @@
 #                         paths.txt, projects extend via .swarm/protected-paths.txt).
 # (Gate numbers 11/12 are this script's; the issue calls them its gates 2 and 3.)
 #
+# Gate 13 runs on EVERY merge (plain and --auto-*), right before the merge
+# lock, via scripts/merge-ci-gate.sh on the head being merged: any CI check
+# that ran on the head and failed (failure, timed out, startup failure,
+# cancelled after it started; skipped/neutral don't count; the latest attempt
+# per job decides, so a passing re-run clears a flake) refuses: exit 1,
+# merge.gate event, no override. CI age is not checked (#1053).
+#
 # --auto-low also refuses outright (usage error, before any gate runs) if
 # combined with --override-review or --override-migration-gate: the
 # unattended path must never accept an override flag — those exist for a
@@ -250,6 +257,12 @@ if [ -n "${CI_WAIT_SCRIPT:-}" ] && [ "${SWARM_MERGE_TEST_HOOKS:-0}" != "1" ]; th
   unset CI_WAIT_SCRIPT
 fi
 CI_WAIT_SCRIPT="${CI_WAIT_SCRIPT:-$SCRIPT_DIR/ci-wait.sh}"
+# Gate 13 (merge-ci-gate.sh): same test-only rule as CI_WAIT_SCRIPT above.
+if [ -n "${MERGE_CI_GATE_SCRIPT:-}" ] && [ "${SWARM_MERGE_TEST_HOOKS:-0}" != "1" ]; then
+  echo "WARNING: MERGE_CI_GATE_SCRIPT is set but SWARM_MERGE_TEST_HOOKS=1 is not — ignoring it and using the real merge-ci-gate.sh." >&2
+  unset MERGE_CI_GATE_SCRIPT
+fi
+MERGE_CI_GATE_SCRIPT="${MERGE_CI_GATE_SCRIPT:-$SCRIPT_DIR/merge-ci-gate.sh}"
 
 # --- arg parsing -----------------------------------------------------------
 
@@ -1276,6 +1289,35 @@ if [ "$HOUSEKEEP_ONLY" = 0 ]; then
           log_event merge.gate "pr=$PR_NUM gate=match-head-commit result=fallback-read-failed action=proceed-unpinned"
         fi
       fi
+      # Gate 13 (failed check; merge-ci-gate.sh), on EVERY merge, plain and
+      # --auto-*, with no override flag: the repos' plan returns 403 on the
+      # branch-protection API, so nothing on GitHub's side stops a red head.
+      # corpusminder-spring #3204 was a plain merge (mode=operator) of a head
+      # whose Integration job had FAILED; plain merges never ran a CI check
+      # before this. One snapshot read, no waiting; the head-moved checks under
+      # the action lock below still apply. A flaky failure is cleared by a
+      # re-run that passes on the same head.
+      echo "       merge CI gate (failed checks): checking…"
+      GATE_RC=0
+      GATE_OUT="$("$MERGE_CI_GATE_SCRIPT" "$PR_NUM" ${MATCH_SHA:+--head "$MATCH_SHA"} 2>&1)" || GATE_RC=$?
+      printf '%s\n' "$GATE_OUT" | sed 's/^/       /'
+      GATE_RESULT="$(grep -o 'merge-ci-gate: result=[a-z-]*' <<<"$GATE_OUT" | tail -1 | cut -d= -f2 || true)"
+      case "$GATE_RC" in
+        0)
+          log_event merge.gate "pr=$PR_NUM gate=13-ci-gate result=${GATE_RESULT:-pass} head=${MATCH_SHA:-unknown} action=proceed"
+          ;;
+        1)
+          echo "ERROR: PR #$PR_NUM refused by Gate 13 (failed check): a check that ran on the current head failed — nothing merged." >&2
+          echo "       No override. Flaky? Re-run the failed job on this head (gh run rerun <run-id> --failed) and re-run this merge once it passes." >&2
+          log_event merge.gate "pr=$PR_NUM gate=13-failed-check result=refused head=${MATCH_SHA:-unknown} action=refuse"
+          exit 1
+          ;;
+        *)
+          echo "ERROR: PR #$PR_NUM: merge-ci-gate.sh could not check the PR's CI (exit $GATE_RC) — failing closed, nothing merged. Retry; see its output above." >&2
+          log_event merge.gate "pr=$PR_NUM gate=13-ci-gate result=error rc=$GATE_RC action=refuse"
+          exit 1
+          ;;
+      esac
       # issue #766 (ADR 0006 §3): action lock, held only from here to the end
       # of the merge call — never around ci-wait.sh above, which can block
       # 570 s. It keeps a work run and the operator's conversation session

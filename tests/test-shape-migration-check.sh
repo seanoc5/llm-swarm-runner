@@ -29,6 +29,8 @@ yellow() { printf '\033[33m%s\033[0m\n' "$*"; }
 heading(){ printf '\n\033[1;34m=== %s ===\033[0m\n' "$*"; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# merge-ci-gate.sh (failed-check gate) is tested in test-merge-ci-gate.sh; this suite's gh stub has no statusCheckRollup.
+export SWARM_MERGE_TEST_HOOKS=1 MERGE_CI_GATE_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fixtures/merge-ci-gate-pass.sh"
 # issue #731: this test is about other gates — stub the risk floor (Gate 1b) to "rating is fine".
 export RISK_FLOOR_SCRIPT="$SCRIPT_DIR/fixtures/risk-floor-ok.sh"
 CHECK="$SCRIPT_DIR/../scripts/migration-collision-check.sh"

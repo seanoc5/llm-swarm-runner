@@ -45,6 +45,8 @@ yellow() { printf '\033[33m%s\033[0m\n' "$*"; }
 heading(){ printf '\n\033[1;34m=== %s ===\033[0m\n' "$*"; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# merge-ci-gate.sh (failed-check gate) is tested in test-merge-ci-gate.sh; this suite's gh stub has no statusCheckRollup.
+export SWARM_MERGE_TEST_HOOKS=1 MERGE_CI_GATE_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fixtures/merge-ci-gate-pass.sh"
 # issue #731: this test is about other gates — stub the risk floor (Gate 1b) to "rating is fine".
 export RISK_FLOOR_SCRIPT="$SCRIPT_DIR/fixtures/risk-floor-ok.sh"
 AUTH="$SCRIPT_DIR/../scripts/check-coordinator-authorship.sh"
@@ -674,7 +676,7 @@ exit 0
 FAKE
 chmod +x "$FAKE_CI_WAIT_BYPASS"
 : > "$GH_LOG"
-if OUT=$(CI_WAIT_SCRIPT="$FAKE_CI_WAIT_BYPASS" GH_CHECKS_RC=1 "$MERGE" 501 --auto-low 2>&1); then RC=0; else RC=$?; fi
+if OUT=$(SWARM_MERGE_TEST_HOOKS=0 CI_WAIT_SCRIPT="$FAKE_CI_WAIT_BYPASS" GH_CHECKS_RC=1 "$MERGE" 501 --auto-low 2>&1); then RC=0; else RC=$?; fi
 [ "$RC" -ne 0 ] || red "swarm-merge --auto-low should refuse via the REAL ci-wait.sh's failing checks, not bypass through the fake (rc=$RC, output: $OUT)"
 echo "$OUT" | grep -qi "gate 2" || red "refusal must still name Gate 2 (i.e. the real ci-wait.sh ran)"
 [ ! -f "$FAKE_CI_WAIT_MARKER" ] || red "CI_WAIT_SCRIPT override was honored without SWARM_MERGE_TEST_HOOKS=1 — production bypass"

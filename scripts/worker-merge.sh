@@ -33,6 +33,8 @@
 #   6. CI green by a real bounded wait (ci-wait.sh; 5 = no CI configured =
 #      pass with a warning, matching swarm-merge.sh Gate 2). Runs last so
 #      the window between "green" and the merge stays short.
+#   7. merge-ci-gate.sh: no failed check on the head. A re-run that passes
+#      on the same head clears it.
 # Then `gh pr merge <N> --squash --match-head-commit <sha>` (never
 # --delete-branch, see #489) and a SWARM_WORKER_MERGE audit comment. The
 # watcher reaps the worktree afterwards, as for any merged PR.
@@ -44,13 +46,18 @@
 # reach the main worktree that holds the lock file, and --match-head-commit
 # already makes a race with a locked merge fail safe (one side is refused).
 #
-# Test hooks: CI_WAIT_SCRIPT, MIGRATION_CHECK_SCRIPT.
+# Test hooks: CI_WAIT_SCRIPT, MIGRATION_CHECK_SCRIPT, MERGE_CI_GATE_SCRIPT (the
+# last only with SWARM_MERGE_TEST_HOOKS=1).
 
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CI_WAIT_SCRIPT="${CI_WAIT_SCRIPT:-$SCRIPT_DIR/ci-wait.sh}"
 MIGRATION_CHECK_SCRIPT="${MIGRATION_CHECK_SCRIPT:-$SCRIPT_DIR/migration-collision-check.sh}"
+# Gate 7 hook: test-only, honoured only with SWARM_MERGE_TEST_HOOKS=1 (as in
+# swarm-merge.sh), so a worker cannot point it at a stub.
+[ "${SWARM_MERGE_TEST_HOOKS:-0}" = 1 ] || unset MERGE_CI_GATE_SCRIPT
+MERGE_CI_GATE_SCRIPT="${MERGE_CI_GATE_SCRIPT:-$SCRIPT_DIR/merge-ci-gate.sh}"
 
 usage() { echo "Usage: worker-merge.sh <PR#> --expect-head <sha> [--rating low|medium|high]" >&2; exit 1; }
 refuse() { echo "worker-merge: REFUSED — $*" >&2; exit 2; }
@@ -133,6 +140,16 @@ case "$CRC" in
     0) ;;
     5) echo "worker-merge: WARNING — no CI configured on this repo; merging on the other gates alone." >&2 ;;
     *) refuse "CI is not green on PR #$PR (ci-wait.sh exit $CRC)." ;;
+esac
+
+# Gate 7 (failed check; merge-ci-gate.sh). ci-wait.sh says the checks it
+# watched went green; this also refuses a failed job anywhere on the head
+# (corpusminder-spring #3204). No override.
+GRC=0; "$MERGE_CI_GATE_SCRIPT" "$PR" --head "$HEAD" || GRC=$?
+case "$GRC" in
+    0) ;;
+    1) refuse "a check that ran on PR #$PR's head failed (see above). If flaky, re-run the failed job on this same head (gh run rerun <run-id> --failed); once it passes, merge again." ;;
+    *) refuse "merge-ci-gate.sh could not check PR #$PR's CI (exit $GRC); failing closed." ;;
 esac
 
 # issue #612: a hold can land during the CI wait above (minutes); re-read the

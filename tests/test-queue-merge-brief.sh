@@ -15,6 +15,8 @@ heading() { printf '\n\033[1;34m=== %s ===\033[0m\n' "$*"; }
 check()   { [ "$2" = "$3" ] && green "$1" || red "$1 (expected [$2] got [$3])"; }
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# merge-ci-gate.sh (failed-check gate) is tested in test-merge-ci-gate.sh; this suite's gh stub has no statusCheckRollup.
+export SWARM_MERGE_TEST_HOOKS=1 MERGE_CI_GATE_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fixtures/merge-ci-gate-pass.sh"
 QMB="$ROOT/scripts/queue-merge-brief.sh"
 LINT="$ROOT/scripts/lint-coordinator-reply.sh"
 FX="$ROOT/tests/fixtures/reply-lint"
