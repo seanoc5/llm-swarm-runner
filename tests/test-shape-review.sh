@@ -663,6 +663,14 @@ sed -n '/--- CI STATUS ---/,/--- DIFF ---/p' "$CODEX_PAYLOAD_LOG" > "$TEST_DIR/c
 grep -q 'FAILURE: 1 (integration)' "$TEST_DIR/ci.txt" || red "failing check must reach the reviewer by name: $(cat "$TEST_DIR/ci.txt")"
 grep -q 'ERROR: 1 (legacy-ci)' "$TEST_DIR/ci.txt" || red "failing status context must reach the reviewer by name: $(cat "$TEST_DIR/ci.txt")"
 grep -q 'SUCCESS: 1 (build)' "$TEST_DIR/ci.txt" || red "passing check must still be listed alongside failures"
+# Cancelled-then-success for one check name on the same head (issue #1084):
+# only the later run counts; a lone cancelled run still reads as a failure.
+echo '{"statusCheckRollup":[{"name":"pr","conclusion":"CANCELLED","startedAt":"2026-12-03T10:50:02Z"},{"name":"pr","conclusion":"SUCCESS","startedAt":"2026-12-03T10:51:26Z"},{"name":"lint","conclusion":"CANCELLED","startedAt":"2026-12-03T10:50:02Z"}]}' > "$GH_ROLLUP_FILE"
+WORKER_CMD=codex "$REVIEW" 42 --rerun >"$TEST_DIR/o.out" 2>&1 || red "superseded-run round failed: $(cat "$TEST_DIR/o.out")"
+sed -n '/--- CI STATUS ---/,/--- DIFF ---/p' "$CODEX_PAYLOAD_LOG" > "$TEST_DIR/ci.txt"
+grep -q 'SUCCESS: 1 (pr)' "$TEST_DIR/ci.txt" || red "latest run per name must win: $(cat "$TEST_DIR/ci.txt")"
+grep -q 'CANCELLED: 1 (lint)' "$TEST_DIR/ci.txt" || red "unsuperseded cancelled run must still show: $(cat "$TEST_DIR/ci.txt")"
+grep -q 'CANCELLED: 2' "$TEST_DIR/ci.txt" && red "superseded cancelled run leaked into CI STATUS"
 unset GH_HEAD GH_ROLLUP_FILE
 green "payload carries current-head check runs, failures by name; unreadable checks say unverified"
 

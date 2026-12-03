@@ -355,9 +355,13 @@ fi
 CI_NOTE=""
 if [ -n "$HEAD_SHA" ]; then
     CI_ROLLUP="$(gh pr view "$PR" --json statusCheckRollup 2>/dev/null || true)"
+    # Keep only the latest run per check name (by startedAt; issue #1084): a
+    # CANCELLED run superseded by a later run of the same name on the same head
+    # (per-ref cancel-in-progress CI) is not a CI gap.
     CI_LINES="$(jq -r '
-        [.statusCheckRollup[]? | {n: (.name // .context // "check"),
+        [.statusCheckRollup[]? | {n: (.name // .context // "check"), t: (.startedAt // ""),
             s: ((if (.conclusion // .state // "") == "" then (.status // "PENDING") else (.conclusion // .state) end)) }]
+        | sort_by(.t) | group_by(.n) | map(last)
         | if length == 0 then "no check runs reported for this head yet"
           else (group_by(.s) | map("\(.[0].s): \(length) (\([.[].n] | unique | .[0:6] | join(", ")))") | join("\n")) end' \
         <<<"$CI_ROLLUP" 2>/dev/null || true)"
