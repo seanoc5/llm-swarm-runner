@@ -916,6 +916,21 @@ check "exits 1" '[ "$rc" -eq 1 ]'
 check "says to re-ready" 'grep -q "Re-ready to trigger CI" <<<"$out"'
 check "swarm/worker row is not in the reported checks" '! grep -q "swarm/worker" <<<"$out"'
 
+heading "Test 24g: issue #1075 — success run then a later all-skipped run on one head, non-draft → exit 0"
+rc=0
+out="$(GH_RUNLIST_JSON='[{"status":"completed","conclusion":"success","workflowName":"CI","createdAt":"2020-01-01T00:00:00Z"},{"status":"completed","conclusion":"skipped","workflowName":"CI","createdAt":"2020-01-01T00:02:00Z"}]' \
+    GH_ISSUE_EVENTS_JSON='[{"event":"ready_for_review","created_at":"2020-01-01T00:01:00Z"}]' \
+    GH_VIEW_ISDRAFT=false GH_CHECKS_OUT='Fast\tskipping\t0\turl\nIntegration\tskipping\t0\turl' \
+    "$CI_WAIT" 42 5 2>&1)" || rc=$?
+check "exits 0, the skipped run does not mask the earlier pass" '[ "$rc" -eq 0 ]'
+
+heading "Test 24h: issue #1075 — a newer pending run still wins over an older pass (skipped run in between ignored)"
+rc=0
+out="$(GH_RUNLIST_JSON='[{"status":"completed","conclusion":"success","workflowName":"CI","createdAt":"2020-01-01T00:00:00Z"},{"status":"in_progress","conclusion":"","workflowName":"CI","createdAt":"2020-01-01T00:03:00Z"}]' \
+    GH_VIEW_ISDRAFT=false GH_CHECKS_OUT='Fast\tpass\t1m\turl' \
+    CI_WAIT_POLL_SECONDS=1 "$CI_WAIT" 42 2 2>&1)" || rc=$?
+check "times out pending (exit 2)" '[ "$rc" -eq 2 ]'
+
 heading "Test 25: swarm/worker liveness status is not CI (issue #536) — real jq over a gh pr checks --json payload"
 RUNOK='[{"status":"completed","conclusion":"success","workflowName":"CI","createdAt":"2026-11-10T10:00:00Z"}]'
 rc=0
