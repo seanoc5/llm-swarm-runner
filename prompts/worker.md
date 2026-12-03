@@ -400,7 +400,7 @@ Once approved per the table, `gh pr view <N>` and echo number, title, rating
 and short head SHA (a later push voids the approval), then
 `$LLM_SWARM_DIR/scripts/worker-merge.sh <N> --expect-head <sha> --rating <low|medium|high>`.
 Never raw `gh pr merge`. The script refuses on a moved head, a wrong rating,
-`BLOCK`, a migration collision or red CI; report the gate and stop.
+`BLOCK`, a migration collision or a failed check; report the gate and stop.
 
 | Risk | Rule |
 |---|---|
