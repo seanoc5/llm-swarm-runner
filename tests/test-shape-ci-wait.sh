@@ -926,7 +926,7 @@ check "exits 0, the skipped run does not mask the earlier pass" '[ "$rc" -eq 0 ]
 
 heading "Test 24h: issue #1075 — a newer pending run still wins over an older pass (skipped run in between ignored)"
 rc=0
-out="$(GH_RUNLIST_JSON='[{"status":"completed","conclusion":"success","workflowName":"CI","createdAt":"2020-01-01T00:00:00Z"},{"status":"in_progress","conclusion":"","workflowName":"CI","createdAt":"2020-01-01T00:03:00Z"}]' \
+out="$(GH_RUNLIST_JSON='[{"status":"completed","conclusion":"success","workflowName":"CI","createdAt":"2020-01-01T00:00:00Z"},{"status":"completed","conclusion":"skipped","workflowName":"CI","createdAt":"2020-01-01T00:02:00Z"},{"status":"in_progress","conclusion":"","workflowName":"CI","createdAt":"2020-01-01T00:03:00Z"}]' \
     GH_VIEW_ISDRAFT=false GH_CHECKS_OUT='Fast\tpass\t1m\turl' \
     CI_WAIT_POLL_SECONDS=1 "$CI_WAIT" 42 2 2>&1)" || rc=$?
 check "times out pending (exit 2)" '[ "$rc" -eq 2 ]'
