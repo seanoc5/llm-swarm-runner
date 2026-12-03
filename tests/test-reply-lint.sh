@@ -25,6 +25,9 @@ rules() { "$LINT" < "$1" | grep -v '^lede-identifier:' | cut -d: -f1 | sort -u |
 # dup-label: lettered lists that restart at A (operator, repeated many times)
 check "restarting A./B. lists: dup-label" "dup-label" "$("$LINT" --only dup-label < "$FX/incident-dup-label.txt" | cut -d: -f1 | sort -u)"
 check "A1/A2 then B1, prose starting with A: clean" "" "$("$LINT" --only dup-label < "$FX/clean-dup-label.txt")"
+# issue #1080: letters restart at A every reply, so a two-letter AG1 list label is the old session counter
+check "AG1/AG2 list labels: dup-label two-letter" "dup-label: two-letter label AG1" "$("$LINT" --only dup-label < "$FX/incident-session-letters.txt" | head -1 | cut -d' ' -f1-4)"
+check "A1/A2/B1 + repo#N ids, Pending cites A1: clean" "" "$("$LINT" --only dup-label,ask-not-listed,bare-list < "$FX/clean-per-reply-letters.txt")"
 check "A13 'Start the load (command above)': backref + no-command" "backref,no-command" "$(rules "$FX/incident-start-load.txt")"
 check "forward pointer 'run the command below' + fence: clean" "" "$(rules "$FX/clean-command-below.txt")"
 check "quiet reply 'details in .swarm/needs-you.md': backref" "backref" "$(rules "$FX/incident-quiet-pointer.txt")"

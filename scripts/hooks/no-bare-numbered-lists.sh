@@ -47,5 +47,5 @@ lint="$(dirname "$self")/../lint-coordinator-reply.sh"
 hit="$(printf '%s\n' "$text" | "$lint" --only bare-list 2>/dev/null)" || true
 [ -n "$hit" ] || exit 0
 mkdir -p "$dir" 2>/dev/null || exit 0
-printf '%s\n' "Reminder from the bare-list hook: your previous reply used a bare numbered list (\"${hit#bare-list: }\"). Don't resend it. Use letter labels (A1, B1...) from now on, continuing letters already used; if the operator answers \"your 2\", ask which list they mean." > "$note"
+printf '%s\n' "Reminder from the bare-list hook: your previous reply used a bare numbered list (\"${hit#bare-list: }\"). Don't resend it. Use letter labels (A1, B1...) from now on, restarting at A in each reply; if the operator answers \"your 2\", ask which list they mean." > "$note"
 exit 0

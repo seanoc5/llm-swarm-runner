@@ -56,11 +56,10 @@ Consequence before coordinates, in human-facing text:
 > canView check to those read endpoints. *(Where: BucketAnalysisController →
 > /analysis/buckets/{id}, /top, /export.)*
 
-Label lists the operator can answer or cite with a letter per list (items
-`- **A1**`, `- **A2**`, next list B1…; heading says "Pick one" or "Pick
-any"), never bare `1.` lists; echo the operator's labels verbatim; restate
-imported labels in full ("option B of PR #784's Decide table: file a
-follow-up").
+Label lists the operator can answer or cite: `- **A1**`, `- **A2**`, next
+list B1…, back to A each reply; heading "Pick one" or "Pick any"; never
+bare `1.` lists. Cite what outlives the reply by id (`repo#123`, a
+Needs-you label). Echo the operator's labels verbatim; never re-label.
 
 ## Terminal `## Handoff` block (always, last)
 
