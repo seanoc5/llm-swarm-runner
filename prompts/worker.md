@@ -188,14 +188,15 @@ coordinates-first.
 
 Label lists the operator might answer or cite; the rest are plain bullets.
 
-- Each labeled list takes the next letter (A, B, C…; skip I, O), shown
-  in its heading with how to answer ("B. Pick one: B1, B2 or B3" or
-  "C. Pick any, or none"); items are bullets `- **B1** …`. Never bare
-  `1.` lists: they restart at 1 and collide. ASCII only.
-- Echo the operator's labels verbatim; never renumber them.
-- A label imported from anywhere else (a PR's Decide table, an earlier
-  reply) is restated in full at point of use — never a bare "option B",
-  always "option B of PR #784's Decide table: file a follow-up issue".
+- Letters are local to one reply: first list A1, A2, next B1 (skip I,
+  O); every reply restarts at A. The heading says how to answer ("B. Pick
+  one: B1, B2 or B3" or "C. Pick any, or none"); items are bullets
+  `- **B1** …`. Never bare `1.` lists. ASCII only.
+- What outlives the reply is cited by durable id, never a letter:
+  `repo#123`, a Needs-you label, a corpusminder id.
+- Echo the operator's labels verbatim; never re-label an item that has a
+  label or id. A PR's Decide-table label is restated in full: "option B
+  of PR #784's Decide table: file a follow-up issue".
 
 ### Write for the cold reader
 

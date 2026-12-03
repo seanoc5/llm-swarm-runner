@@ -112,8 +112,10 @@
 #   dup-label    a list label is used for two items in one reply (operator, repeated
 #                since 2025): "A." in a why-list and "A." again in a fix-list, or "A1" twice.
 #                Also a bare single-letter label ("- **A.**", "- B)"), since those restart
-#                per list by habit. Fix: one letter per list, digits per item, never restarting:
-#                A1-A3 for the first list, B1-B2 for the next, C1... after that.
+#                per list by habit. Also a two-letter list label ("- **AG2**"): letters are
+#                local to one reply and restart at A every reply, so a session counter that
+#                ran past Z is the only source (issue #1080). Fix: one letter per list, digits
+#                per item: A1-A3 for the first list, B1-B2 for the next; next reply starts at A.
 #
 # Usage: lint-coordinator-reply.sh [--project DIR] [--only RULE[,RULE]] [--skip RULE[,RULE]] [--gloss N] [--why] [file]
 # --gloss N sets the carryover threshold; --why prints the matched reference for each carryover hit to stderr.
@@ -538,6 +540,11 @@ dup_label_hits() {
     {
         line = $0
         if (line ~ /^[[:space:]]*\*\*[A-Z]\.[[:space:]].*:\*\*/) next   # digest list heading "**A. Needs you:**"
+        if (match(line, /^[[:space:]]*[-*][[:space:]]+\*\*[A-Z][A-Z]+[0-9]+\*\*/)) {   # "- **AG2**": session counter past Z (#1080)
+            lab = substr(line, RSTART, RLENGTH); gsub(/[^A-Z0-9]/, "", lab)
+            print "dup-label: two-letter label " lab " (letters restart at A every reply): " line
+            next
+        }
         if (!match(line, /^[[:space:]]*([-*][[:space:]]+)?(\*\*)?[A-Z][0-9]*[.):]?(\*\*)?([[:space:]]|$)/)) next
         head = substr(line, RSTART, RLENGTH)
         lab = head; gsub(/[^A-Z0-9]/, "", lab)

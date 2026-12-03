@@ -1,0 +1,10 @@
+Two PRs are ready to merge.
+
+Pick any:
+- **A1** Merge the loader fix (fand-etl#3376).
+- **A2** Merge the docs change (fand-etl#3377).
+
+Why they waited:
+- **B1** CI was red until this morning.
+
+Pending your approval: A1 (yes/no)
