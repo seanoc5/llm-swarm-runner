@@ -149,13 +149,19 @@ id. The doorbell check sits in the watcher's single hold gate (`coord_wake_hold_
 every wake path that announces inbox items is covered; `llm-start.sh` adds the brief at
 delivery. State lives in `.swarm/`: `cminder-wake-cursor`, `cminder-wake-decisions.jsonl`
 (briefs pass the same credential filter as outgoing events, `scripts/_cminder-scrub.sh`),
-`cminder-wake-poll`, `cminder-wake-gate-state` and `cminder-wake-done` (items already rung
-for or skipped).
+`cminder-wake-poll`, `cminder-wake-gate-state`, `cminder-wake-ringing` (items a doorbell is
+delivering) and `cminder-wake-done` (items already rung for or skipped). Items move from
+ringing to done only after the doorbell was delivered (`llm-start.sh` calls
+`cminder-wake-gate.sh commit` on rc 0); a failed or deferred delivery leaves them pending, so
+the next ring still carries the WAKE.
+
+Only a live claude or agy coordinator is gated. With another `COORDINATOR_CMD` (codex, gemini),
+`COORDINATOR_HEADLESS=1` or `COORD_MODE=split`, nothing would ever commit the items, so the
+gate stays off and the doorbell rings as before.
 
 Not gated: the coordinator's own inbox waiter and Stop hook rings (`COORD_INBOX_WAITER`),
-`COORD_MODE=split` work runs, and a wake already handed to the dirty-composer retry. A
-brief is lost if that delivery is deferred for a dirty composer (the retried doorbell
-carries the plain inbox nudge).
+and a wake already handed to the dirty-composer retry (it is not held a second
+time).
 
 Tests: `tests/test-cminder-wake-gate.sh` (curl is stubbed; no network).
 

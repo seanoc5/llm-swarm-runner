@@ -1220,11 +1220,13 @@ elif { [ "$COORD_CMD" = "claude" ] || [ "$COORD_CMD" = "agy" ]; } && [ "${COORDI
     # inject entirely rather than resend the default into a live session.
     if [ "$PROMPT_EXPLICIT" = "1" ]; then
         # issue #1087: with CMINDER_WAKE_GATE=1, corpusminder's WAKE brief rides
-        # along in the doorbell; the gate script also logs a fallback ring and marks
-        # the inbox items rung. Off (the default) it prints nothing and logs nothing.
+        # along in the doorbell; the gate script also logs a fallback ring and remembers
+        # the inbox items (marked rung by commit, after delivery). Off (the default) it prints nothing and logs nothing.
         GATE_BRIEF=""
+        GATE_RANG=""
         if [ "${CMINDER_WAKE_GATE:-0}" = "1" ] && [ -x "$LLM_SWARM_DIR/scripts/cminder-wake-gate.sh" ]; then
             GATE_BRIEF="$(EVENTS_LOG="$EVENTS_LOG" "$LLM_SWARM_DIR/scripts/cminder-wake-gate.sh" ring --project "$PWD" 2>/dev/null)" || GATE_BRIEF=""
+            GATE_RANG=1
         fi
         TMP_PROMPT=$(mktemp)
         if [ -n "$GATE_BRIEF" ]; then
@@ -1249,6 +1251,11 @@ elif { [ "$COORD_CMD" = "claude" ] || [ "$COORD_CMD" = "agy" ]; } && [ "${COORDI
             fi
         fi
         [ "$DOORBELL_DONE" = "1" ] || reprompt_inject "$SESSION_NAME:coordinator.0" "$TMP_PROMPT" || REPROMPT_RC=$?
+        # issue #1087: only a delivered doorbell (rc 0) marks the gate's items rung; a
+        # failed (1) or deferred (2) one leaves them for the next ring.
+        if [ -n "$GATE_RANG" ] && [ "$REPROMPT_RC" = "0" ]; then
+            EVENTS_LOG="$EVENTS_LOG" "$LLM_SWARM_DIR/scripts/cminder-wake-gate.sh" commit --project "$PWD" >/dev/null 2>&1 || true
+        fi
         rm -f "$TMP_PROMPT"
         [ "$REPROMPT_RC" = "2" ] && REPROMPT_DEFERRED=1
     else

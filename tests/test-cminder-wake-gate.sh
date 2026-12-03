@@ -99,16 +99,30 @@ grep -qF "worker asks about the index" <<<"$out" && green "WAKE: ring prints the
 grep -qF "second line" <<<"$out" && green "WAKE: every brief line kept" || red "WAKE: lines lost: $out"
 grep -qF "abc123secretvalue" <<<"$out" && red "WAKE: a secret line reached the brief" || green "WAKE: secret line dropped from the brief"
 has "WAKE: logged" "coord.wake.gate_wake decisions=41 items=1" "$LOG"
-has "WAKE: item marked rung" "20261202T101000Z-outbox-1-1.md" "$P/.swarm/cminder-wake-done"
-check "WAKE: cursor stored" "2026-12-02T10:11:21Z,41" "$(cat "$P/.swarm/cminder-wake-cursor")"
+hasnt "WAKE: ring alone does not mark the item rung" "20261202T101000Z-outbox-1-1.md" "$P/.swarm/cminder-wake-done"
+# Delivery failed (llm-start.sh never commits): the WAKE still rings on the next tick.
+check "WAKE: delivery failed, check still rings" ring "$(run check)"
+out2="$(run ring)"
+grep -qF "worker asks about the index" <<<"$out2" && green "WAKE: failed delivery, next ring carries the brief again" || red "WAKE: brief lost after failed delivery: $out2"
+# A new RECORD item arriving meanwhile must not swallow the undelivered WAKE.
+item "20261202T101050Z-activity-1-1.md"
+serve 200 "[$(decision 41 WAKE 20261202T101000Z-outbox-1-1.md '- outbox issue #3625: worker asks about the index'),$(decision 42 RECORD 20261202T101050Z-activity-1-1.md '')]"
+CMINDER_WAKE_GATE_POLL_SECS=0 run poll
+check "WAKE: undelivered WAKE plus new RECORD item still rings" ring "$(run check)"
+rm -f "$P/.swarm/coord-inbox/20261202T101050Z-activity-1-1.md"
+run ring >/dev/null
+run commit
+has "WAKE: commit marks the item rung" "20261202T101000Z-outbox-1-1.md" "$P/.swarm/cminder-wake-done"
+check "WAKE: nothing pending after commit" "" "$(cat "$P/.swarm/cminder-wake-ringing" 2>/dev/null)"
+check "WAKE: cursor stored" "2026-12-02T10:11:22Z,42" "$(cat "$P/.swarm/cminder-wake-cursor")"
 check "WAKE: nothing new afterwards, ring" ring "$(run check)"
 check "WAKE: a second ring prints nothing" "" "$(run ring)"
-check "WAKE: logged once" 1 "$(grep -c gate_wake "$LOG")"
+check "WAKE: logged per ring (three rings)" 3 "$(grep -c gate_wake "$LOG")"
 
 # ── 3. next poll rewinds and de-dupes ────────────────────────────────────────
 : > "$CALLS"
 CMINDER_WAKE_GATE_POLL_SECS=0 run poll
-has "poll: rewinds the stored cursor 10s" "after=2026-12-02T10:11:11Z,0" "$CALLS"
+has "poll: rewinds the stored cursor 10s" "after=2026-12-02T10:11:12Z,0" "$CALLS"
 check "poll: a decision seen twice is stored once" 1 "$(grep -c '"id":41' "$P/.swarm/cminder-wake-decisions.jsonl")"
 
 # ── 4. RECORD and ASK_OPERATOR ───────────────────────────────────────────────
@@ -172,4 +186,6 @@ has "watcher: a record verdict is dropped through skip" '"$CMINDER_WAKE_GATE_SCR
 has "watcher: the events pass polls after the sweep" '"$CMINDER_WAKE_GATE_SCRIPT" poll --project' "$W"
 has "watcher: a dirty-composer retry is not re-gated" 'COORD_WAKE_GATE_OFF=1 coord_wake_hold_reason' "$W"
 has "llm-start: the doorbell carries the brief" 'cminder-wake-gate.sh" ring --project' "$ROOT/llm-start.sh"
+has "llm-start: items are committed only after a delivered doorbell" 'cminder-wake-gate.sh" commit --project' "$ROOT/llm-start.sh"
+has "watcher: gate stays off for non-claude/agy, headless, split" 'claude|agy) ;; *) printf' "$W"
 echo "all wake-gate tests passed"

@@ -9,7 +9,9 @@
 #                                                not yet rung for: ring | wait | record
 #   cminder-wake-gate.sh ring  [--project DIR]   a doorbell is going out now: print the
 #                                                WAKE briefs (maybe nothing), log the
-#                                                decision or the fallback, mark the items rung
+#                                                decision or the fallback; remember the items
+#   cminder-wake-gate.sh commit [--project DIR]  the doorbell was delivered: mark those items rung
+#                                                (never called after a failed or deferred delivery)
 #   cminder-wake-gate.sh skip  [--project DIR]   every item was RECORD / ASK_OPERATOR:
 #                                                log it and mark the items done, no doorbell
 #                                                (exit 3 if the verdict is no longer record)
@@ -34,7 +36,8 @@
 # State in <project>/.swarm/: cminder-wake-cursor (feed cursor),
 # cminder-wake-decisions.jsonl (id, decision, eventKeys, brief; last 2000),
 # cminder-wake-poll (last poll result), cminder-wake-gate-state (gate on/off/unknown),
-# cminder-wake-done (inbox file names already rung for or skipped).
+# cminder-wake-done (inbox file names already rung for or skipped), cminder-wake-ringing
+# (names a ring is delivering; moved to done by commit).
 # Knobs: CMINDER_WAKE_GATE_TIMEOUT_SECS (300), CMINDER_WAKE_GATE_POLL_SECS (10, the
 # least time between polls from check), CMINDER_WAKE_GATE_HTTP_TIMEOUT_SECS (5),
 # CMINDER_WAKE_GATE_STATE_SECS (300, how long the gate on/off answer is trusted),
@@ -48,7 +51,7 @@ SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 die() { echo "cminder-wake-gate: $*" >&2; exit 2; }
 
 cmd="${1:-}"
-[ -n "$cmd" ] || die "usage: cminder-wake-gate.sh poll|check|ring|skip [--project DIR]"
+[ -n "$cmd" ] || die "usage: cminder-wake-gate.sh poll|check|ring|commit|skip [--project DIR]"
 shift
 project="${CLAUDE_PROJECT_DIR:-$PWD}"
 while [ $# -gt 0 ]; do
@@ -57,7 +60,7 @@ while [ $# -gt 0 ]; do
         *) die "unknown argument $1" ;;
     esac
 done
-case "$cmd" in poll|check|ring|skip) ;; *) die "unknown command $cmd (poll, check, ring, skip)" ;; esac
+case "$cmd" in poll|check|ring|commit|skip) ;; *) die "unknown command $cmd (poll, check, ring, commit, skip)" ;; esac
 project="$(cd "$project" && pwd)" || die "no such project $project"
 
 # shellcheck source=scripts/_load-env.sh
@@ -79,6 +82,7 @@ decisions="$swarm_dir/cminder-wake-decisions.jsonl"
 poll_file="$swarm_dir/cminder-wake-poll"
 state_file="$swarm_dir/cminder-wake-gate-state"
 done_file="$swarm_dir/cminder-wake-done"
+ringing_file="$swarm_dir/cminder-wake-ringing"
 timeout_s="${CMINDER_WAKE_GATE_TIMEOUT_SECS:-300}"
 poll_every="${CMINDER_WAKE_GATE_POLL_SECS:-10}"
 http_timeout="${CMINDER_WAKE_GATE_HTTP_TIMEOUT_SECS:-5}"
@@ -290,7 +294,17 @@ case "$cmd" in
             # between check and ring): say so, the decision said otherwise.
             log_event coord.wake.gate_fallback "reason=rung_without_wake decisions=${OTHER_IDS// /,} waiting=$WAITING items=$(item_count)"
         fi
+        # Not marked rung yet: the caller commits after the doorbell was delivered.
+        printf '%s\n' $ITEMS | tr ' ' '\n' | sed '/^$/d' > "$ringing_file"
+        ;;
+    commit)
+        # The doorbell was delivered (llm-start.sh rc 0): now the items it rang for count
+        # as rung. A failed or deferred delivery never commits, so the next ring still
+        # carries them.
+        [ -s "$ringing_file" ] || exit 0
+        ITEMS="$(tr '\n' ' ' < "$ringing_file")"
         mark_done
+        rm -f "$ringing_file"
         ;;
     skip)
         # Exit 3 (nothing marked) when the answer is no longer "record": a new item

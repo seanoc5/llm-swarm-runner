@@ -6291,6 +6291,12 @@ coord_wake_gate_verdict() {
     if [ "${CMINDER_WAKE_GATE:-0}" != "1" ] || [ "${COORD_WAKE_GATE_OFF:-0}" = "1" ] || [ ! -x "$CMINDER_WAKE_GATE_SCRIPT" ]; then
         printf 'ring\n'; return 0
     fi
+    # Only the live claude/agy REPL path in llm-start.sh calls "ring" and "commit"; a
+    # codex, gemini or headless coordinator, or COORD_MODE=split, never would, so its
+    # items would stay pending forever. The gate stays off (always ring) for those.
+    case "${COORDINATOR_CMD:-claude}" in claude|agy) ;; *) printf 'ring\n'; return 0 ;; esac
+    [ "${COORDINATOR_HEADLESS:-0}" != "1" ] || { printf 'ring\n'; return 0; }
+    [ "$(coord_mode "$PROJECT_DIR" 2>/dev/null)" != "split" ] || { printf 'ring\n'; return 0; }
     local v
     v="$(EVENTS_LOG="$EVENTS_LOG" COORD_INBOX_DIR="$COORD_INBOX_DIR" "$CMINDER_WAKE_GATE_SCRIPT" check --project "$PROJECT_DIR" 2>/dev/null)" || v=ring
     case "$v" in wait|record) printf '%s\n' "$v" ;; *) printf 'ring\n' ;; esac
