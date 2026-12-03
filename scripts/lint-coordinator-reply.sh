@@ -561,12 +561,15 @@ dup_label_hits() {
     }'
 }
 # quiet-stale (issue #1091): a one-line quiet wake may say the Needs-you list is unchanged only while
-# .swarm/needs-you.md is no newer than .swarm/needs-you.rendered (touched by `needs-you.sh render`, the
-# last full render). Needs --project; with no stamp or no list file the rule stays silent.
+# the open list's content signature (`needs-you.sh signature`) matches .swarm/needs-you.rendered, which the
+# last full `needs-you.sh render` wrote. Timestamp-only rewrites (`verify`) don't change it. Needs --project;
+# with no stamp the rule stays silent.
 quiet_stale_hits() {
     [ -n "$PROJECT" ] || return 0
-    local md="$PROJECT/.swarm/needs-you.md" stamp="$PROJECT/.swarm/needs-you.rendered"
-    [ -f "$md" ] && [ -f "$stamp" ] && [ "$md" -nt "$stamp" ] || return 0
+    local stamp="$PROJECT/.swarm/needs-you.rendered" now
+    [ -f "$stamp" ] || return 0
+    now="$("$(dirname "${BASH_SOURCE[0]}")/needs-you.sh" signature --project "$PROJECT" 2>/dev/null)" || return 0
+    [ -n "$now" ] && [ "$now" != "$(cat "$stamp")" ] || return 0
     printf '%s\n' "$text" | awk -v fence="$FENCE_RE" '
     $0 ~ fence { inf = !inf; next }
     inf { next }

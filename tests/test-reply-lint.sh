@@ -485,6 +485,11 @@ sleep 1; "$NY" add --check-source operator --background "$BG" --project "$QW" --
 check "#1091 list changed since the last render + 'unchanged' claim: quiet-stale" "quiet-stale" "$("$LINT" --project "$QW" < "$FX/clean-quiet-wake.txt" | cut -d: -f1 | sort -u)"
 "$NY" render --project "$QW" >/dev/null
 check "#1091 after a full render the quiet wake is clean again" "" "$("$LINT" --project "$QW" < "$FX/clean-quiet-wake.txt")"
+# verify rewrites needs-you.md (new timestamps) but the list is unchanged: a quiet wake stays clean
+sleep 1; "$NY" verify A1 --project "$QW" >/dev/null 2>&1 || "$NY" verify "$("$NY" render --json --project "$QW" | jq -r '.[0].label')" --project "$QW" >/dev/null
+check "#1091 render, then verify, then quiet wake: clean" "" "$("$LINT" --project "$QW" < "$FX/clean-quiet-wake.txt")"
+"$NY" done "$("$NY" render --json --project "$QW" | jq -r '.[1].label')" --project "$QW" >/dev/null
+check "#1091 an item closed after the render: quiet-stale" "quiet-stale" "$("$LINT" --project "$QW" < "$FX/clean-quiet-wake.txt" | cut -d: -f1 | sort -u)"
 check "#1091 quiet-stale without --project stays silent" "" "$("$LINT" < "$FX/clean-quiet-wake.txt")"
 # the hook logs a lint-clean 2-line "Woke for:" reply as coord.reply.quiet, and a full reply is not logged
 QH="$T/qhook"; mkdir -p "$QH/.swarm/coord-inbox"

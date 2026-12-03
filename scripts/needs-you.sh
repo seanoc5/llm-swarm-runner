@@ -8,6 +8,7 @@
 #   needs-you.sh verify <label> [--claim TEXT] [--project DIR]
 #   needs-you.sh render [--json] [--write] [--project DIR]
 #   needs-you.sh check [--project DIR]
+#   needs-you.sh signature [--project DIR]   # content hash of the open list (ignores timestamps)
 #
 # --check CMD (issue #1017): `add` runs CMD itself (bash, 30s cap: a shell test, `gh`,
 # `curl`, `psql`) before filing and stores checkCmd, checkedAt, checkResult (exit code)
@@ -309,6 +310,12 @@ resolve_open() {
     esac
 }
 
+# signature: hash of what the list says (labels, titles, bodies, check failures), not when it was last
+# touched. `verify` rewrites needs-you.md with fresh timestamps; that must not count as a change (#1091).
+signature() {
+    open_items | jq -cS '[.[] | del(.verified, .checkedAt, .checkOutput, .added)]' | sha256sum | cut -d' ' -f1
+}
+
 write_md() {
     local tmp
     mkdir -p "$swarm"
@@ -441,9 +448,10 @@ case "$cmd" in
             open_items
         else
             render_md
-            # #1091: the last full render. lint-coordinator-reply.sh quiet-stale compares needs-you.md against it.
-            [ -d "$swarm" ] && touch "$swarm/needs-you.rendered" 2>/dev/null || true
+            # #1091: stamp the content signature of this full render; lint-coordinator-reply.sh quiet-stale compares it.
+            [ -d "$swarm" ] && signature > "$swarm/needs-you.rendered" 2>/dev/null || true
         fi
         ;;
+    signature) signature ;;
     *) usage >&2; exit 2 ;;
 esac
