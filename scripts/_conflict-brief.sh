@@ -32,10 +32,11 @@ queue_conflict_brief() {
 
 $found_by: it conflicts with \`origin/$base\` ($detail).
 
-1. \`git fetch origin\` and rebase this branch onto \`origin/$base\`.
+1. \`git fetch origin\` and merge \`origin/$base\` into this branch (merge,
+   never rebase: force-pushes break review anchors).
 2. Resolve each conflict, keeping both sides' intent. A conflict you can't
    resolve mechanically: stop and raise a \`## Decision\`.
-3. Run the fast tier, then \`git push --force-with-lease\`.
+3. Run the fast tier, then a plain \`git push\`. Never force-push.
 4. Post a short PR comment headed \`## Conflict notes\`, written so the
    operator can learn to read conflicts: per file, what \`$base\` changed
    and what this branch changed (plain words, one line each), what you

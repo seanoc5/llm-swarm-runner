@@ -94,6 +94,8 @@ echo "$OUT" | grep -q "Re-run once it has pushed and CI is green: swarm-merge.sh
 grep -q 'ci-wait' "$BRIEF" && red "brief must not tell the worker to run ci-wait.sh:\n$(cat "$BRIEF")"
 grep -q 'pr-ready.sh 101' "$BRIEF" || red "brief step 5 should run pr-ready.sh once:\n$(cat "$BRIEF")"
 grep -q 'ci-handoff:' "$BRIEF" || red "brief step 5 should post the ci-handoff fyi:\n$(cat "$BRIEF")"
+grep -q "merge \`origin/master\` into this branch" "$BRIEF" || red "brief step 1 should say merge the base in (#1050):\n$(cat "$BRIEF")"
+grep -qiE "force-with-lease|rebase this branch" "$BRIEF" && red "brief must not tell the worker to rebase or force-push (#1050):\n$(cat "$BRIEF")"
 green "brief queued, exit 3, no merge attempted"
 
 # ============================================================================
