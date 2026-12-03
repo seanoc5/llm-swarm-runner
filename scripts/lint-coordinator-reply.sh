@@ -116,9 +116,10 @@
 #                local to one reply and restart at A every reply, so a session counter that
 #                ran past Z is the only source (issue #1080). Fix: one letter per list, digits
 #                per item: A1-A3 for the first list, B1-B2 for the next; next reply starts at A.
-#   quiet-stale  a reply says the Needs-you list is "unchanged" while .swarm/needs-you.md is newer than
-#                .swarm/needs-you.rendered (stamped by `needs-you.sh render`): the one-line quiet wake
-#                (#1091) is only honest when the list has not changed since the last full render.
+#   quiet-stale  a reply says the Needs-you list is "unchanged" while the open list's content
+#                signature (`needs-you.sh signature`) differs from .swarm/needs-you.rendered (written by
+#                `needs-you.sh render`): the one-line quiet wake (#1091) is only honest when the list
+#                content has not changed since the last full render. `verify` timestamps don't count.
 #                Needs --project; silent with no stamp. Fix: paste `scripts/needs-you.sh render`.
 #
 # Usage: lint-coordinator-reply.sh [--project DIR] [--only RULE[,RULE]] [--skip RULE[,RULE]] [--gloss N] [--why] [file]
