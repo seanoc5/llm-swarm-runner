@@ -441,6 +441,8 @@ case "$cmd" in
             open_items
         else
             render_md
+            # #1091: the last full render. lint-coordinator-reply.sh quiet-stale compares needs-you.md against it.
+            [ -d "$swarm" ] && touch "$swarm/needs-you.rendered" 2>/dev/null || true
         fi
         ;;
     *) usage >&2; exit 2 ;;

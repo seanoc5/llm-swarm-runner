@@ -274,6 +274,15 @@ case "$event" in
         if [ -z "$reply_lint" ] && [ -x "$here_dir/coord-report-record.sh" ]; then
             reply_text | "$here_dir/coord-report-record.sh" --project "$project" >/dev/null 2>&1 || true
         fi
+        # Issue #1091: a lint-clean reply that opens "Woke for:" and runs at most 2 non-blank lines is a quiet
+        # wake; log it so `swarm-scoreboard.sh --wakes` can count it. Its own event name keeps it out of the wake count.
+        if [ -z "$reply_lint" ] && [ "$active" != "true" ]; then
+            qtext="$(reply_text)"
+            if [ "$(printf '%s\n' "$qtext" | grep -c '[^[:space:]]')" -le 2 ] \
+                    && printf '%s\n' "$qtext" | grep -m1 '[^[:space:]]' | grep -qi '^[[:space:]*_>-]*woke for:'; then
+                log_event "coord.reply.quiet"
+            fi
+        fi
         # Split mode never rings: nothing is typed into or blocked on this session
         # (only the reply lint can block it). The same holds for a resident
         # coordinator with COORD_HOOK_STATE=0: lint only, no state, no doorbell.

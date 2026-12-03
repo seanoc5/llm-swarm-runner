@@ -116,6 +116,10 @@
 #                local to one reply and restart at A every reply, so a session counter that
 #                ran past Z is the only source (issue #1080). Fix: one letter per list, digits
 #                per item: A1-A3 for the first list, B1-B2 for the next; next reply starts at A.
+#   quiet-stale  a reply says the Needs-you list is "unchanged" while .swarm/needs-you.md is newer than
+#                .swarm/needs-you.rendered (stamped by `needs-you.sh render`): the one-line quiet wake
+#                (#1091) is only honest when the list has not changed since the last full render.
+#                Needs --project; silent with no stamp. Fix: paste `scripts/needs-you.sh render`.
 #
 # Usage: lint-coordinator-reply.sh [--project DIR] [--only RULE[,RULE]] [--skip RULE[,RULE]] [--gloss N] [--why] [file]
 # --gloss N sets the carryover threshold; --why prints the matched reference for each carryover hit to stderr.
@@ -556,8 +560,22 @@ dup_label_hits() {
         seen[lab] = 1
     }'
 }
+# quiet-stale (issue #1091): a one-line quiet wake may say the Needs-you list is unchanged only while
+# .swarm/needs-you.md is no newer than .swarm/needs-you.rendered (touched by `needs-you.sh render`, the
+# last full render). Needs --project; with no stamp or no list file the rule stays silent.
+quiet_stale_hits() {
+    [ -n "$PROJECT" ] || return 0
+    local md="$PROJECT/.swarm/needs-you.md" stamp="$PROJECT/.swarm/needs-you.rendered"
+    [ -f "$md" ] && [ -f "$stamp" ] && [ "$md" -nt "$stamp" ] || return 0
+    printf '%s\n' "$text" | awk -v fence="$FENCE_RE" '
+    $0 ~ fence { inf = !inf; next }
+    inf { next }
+    tolower($0) ~ /(needs[- ]you|list)[^.]{0,30}unchanged|unchanged \([0-9]+ items?\)/ {
+        print "quiet-stale: list changed since the last full render; paste needs-you.sh render: " $0; exit
+    }'
+}
 want() { { [ -z "$ONLY" ] || [[ "$ONLY" == *",$1,"* ]]; } && ! [[ "$SKIP" == *",$1,"* ]]; }
-stale=""; issue=""; carry=""; lede=""; repeat=""; offer=""; ask=""; dup=""
+stale=""; issue=""; carry=""; lede=""; repeat=""; offer=""; ask=""; dup=""; quiet=""
 want stale-window && stale="$(stale_window_hits)"
 want issue-merged && issue="$(issue_merged_hits)"
 want carryover && carry="$(carryover_hits)"
@@ -566,7 +584,8 @@ want repeat-item && repeat="$(repeat_hits)"
 want offer-to-act && offer="$(offer_hits)"
 want ask-not-listed && ask="$(ask_hits)"
 want dup-label && dup="$(dup_label_hits)"
-all="$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "$hits" "$stale" "$issue" "$carry" "$lede" "$repeat" "$offer" "$ask" "$dup" | sed '/^$/d')"
+want quiet-stale && quiet="$(quiet_stale_hits)"
+all="$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "$hits" "$stale" "$issue" "$carry" "$lede" "$repeat" "$offer" "$ask" "$dup" "$quiet" | sed '/^$/d')"
 if [ -n "$ONLY" ]; then
     all="$(printf '%s\n' "$all" | awk -v only="$ONLY" '{ split($0, p, ":"); if (index(only, "," p[1] ",")) print }')"
 fi
