@@ -924,6 +924,15 @@ out="$(GH_RUNLIST_JSON='[{"status":"completed","conclusion":"success","workflowN
     "$CI_WAIT" 42 5 2>&1)" || rc=$?
 check "exits 0, the skipped run does not mask the earlier pass" '[ "$rc" -eq 0 ]'
 
+heading "Test 24i: issue #1075 review — workflow A pass+skip, CI workflow only skipped → exit 1 (#996 guard stays armed)"
+rc=0
+out="$(GH_RUNLIST_JSON='[{"status":"completed","conclusion":"success","workflowName":"Lint","createdAt":"2020-01-01T00:00:00Z"},{"status":"completed","conclusion":"skipped","workflowName":"Lint","createdAt":"2020-01-01T00:02:00Z"},{"status":"completed","conclusion":"skipped","workflowName":"CI","createdAt":"2020-01-01T00:02:00Z"}]' \
+    GH_ISSUE_EVENTS_JSON='[{"event":"ready_for_review","created_at":"2020-01-01T00:01:00Z"}]' \
+    GH_VIEW_ISDRAFT=false GH_CHECKS_OUT='Fast\tskipping\t0\turl\nIntegration\tskipping\t0\turl' \
+    "$CI_WAIT" 42 5 2>&1)" || rc=$?
+check "exits 1, another workflow's masked pass does not lift the guard" '[ "$rc" -eq 1 ]'
+check "says to re-ready" 'grep -q "Re-ready to trigger CI" <<<"$out"'
+
 heading "Test 24h: issue #1075 — a newer pending run still wins over an older pass (skipped run in between ignored)"
 rc=0
 out="$(GH_RUNLIST_JSON='[{"status":"completed","conclusion":"success","workflowName":"CI","createdAt":"2020-01-01T00:00:00Z"},{"status":"completed","conclusion":"skipped","workflowName":"CI","createdAt":"2020-01-01T00:02:00Z"},{"status":"in_progress","conclusion":"","workflowName":"CI","createdAt":"2020-01-01T00:03:00Z"}]' \

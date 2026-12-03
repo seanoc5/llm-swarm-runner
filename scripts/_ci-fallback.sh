@@ -40,7 +40,8 @@
 #         CI_FALLBACK_STATE   "pass" | "fail" | "pending" | "error"
 #         CI_FALLBACK_MASKED_SUCCESS  1 when some workflow's newest real run
 #                              succeeded but a LATER all-skipped run on the
-#                              same head was ignored (#1075), else 0
+#                              same head was ignored (#1075) AND no workflow
+#                              is skipped-only (that one keeps the #996 guard), else 0
 #         CI_FALLBACK_DETAIL  raw runs JSON for pass/fail/pending, or the
 #                              gh/jq error text for error
 #
@@ -405,12 +406,18 @@ ci_fallback_run_state() {
     # workflow, drop completed-skipped runs before taking the newest — unless
     # nothing else exists. A newer pending run is not skipped, so it still wins
     # over an older pass.
+    # Per workflow: a workflow whose runs are ALL completed-skipped is counted
+    # as "pass" by the state below on skipped runs alone, with no verdict. Such a
+    # workflow must keep the #996 "no lane ran" guard armed, so another
+    # workflow's masked success never lifts it (review of PR #1094).
     CI_FALLBACK_MASKED_SUCCESS="$(jq -r '
-        [group_by(.workflowName)[] | sort_by(.createdAt) |
+        (group_by(.workflowName) | map(sort_by(.createdAt))) as $wfs |
+        ([$wfs[] |
             (map(select(.status != "completed" or .conclusion != "skipped")) | last) as $real |
             select($real != null and $real.conclusion == "success" and
                 any(.[]; .status == "completed" and .conclusion == "skipped" and .createdAt > $real.createdAt))
-        ] | length > 0' <<<"$runs_json" 2>/dev/null || echo false)"
+        ] | length > 0) and
+        ([$wfs[] | select(all(.[]; .status == "completed" and .conclusion == "skipped"))] | length == 0)' <<<"$runs_json" 2>/dev/null || echo false)"
     [ "$CI_FALLBACK_MASKED_SUCCESS" = "true" ] && CI_FALLBACK_MASKED_SUCCESS=1 || CI_FALLBACK_MASKED_SUCCESS=0
     CI_FALLBACK_STATE="$(jq -r '
         (group_by(.workflowName) | map(
