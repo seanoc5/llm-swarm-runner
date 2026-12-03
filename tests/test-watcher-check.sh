@@ -159,4 +159,13 @@ for _ in $(seq 1 50); do kill -0 "$wpid" 2>/dev/null || break; sleep 0.2; done
 check "SIGTERM leaves the watcher-stopped marker" "yes" "$([ -e "$R/.swarm/watcher-stopped" ] && echo yes || echo no)"
 check "...so check reports a deliberate stop, silently" "0|" "$("$CHK" "$R" >/dev/null; echo "$?")|$("$CHK" "$R")"
 rm -f "$R/.swarm/watcher-stopped"
+
+# ── the retired cminder-bridge.sh next to the watcher's own answer poll (#1078) ──
+printf '#!/bin/sh\nexit 0\n' > "$T/pg-none"; printf '#!/bin/sh\necho 4242\n' > "$T/pg-one"; chmod +x "$T/pg-none" "$T/pg-one"
+rc=0; out="$(NEEDS_YOU_BACKEND=corpusminder CMINDER_BRIDGE_PGREP="$T/pg-one" "$CHK" "$T/never")" || rc=$?
+check "old bridge running on a corpusminder project: WARN naming the pid, rc 3" "3|1|1" "$rc|$(grep -c 'cminder-bridge.sh is still running (pid 4242)' <<<"$out")|$(grep -c 'arrive twice' <<<"$out")"
+rc=0; out="$(NEEDS_YOU_BACKEND=file CMINDER_BRIDGE_PGREP="$T/pg-one" "$CHK" "$T/never")" || rc=$?
+check "...silent when the project uses the file backend" "0|" "$rc|$out"
+rc=0; out="$(NEEDS_YOU_BACKEND=corpusminder CMINDER_BRIDGE_PGREP="$T/pg-none" "$CHK" "$T/never")" || rc=$?
+check "...silent when no bridge runs" "0|" "$rc|$out"
 echo "all watcher-check tests passed"
