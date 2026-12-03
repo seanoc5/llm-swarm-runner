@@ -53,7 +53,7 @@ check "a member's answer lands as cminder_info, batched" "batched" "$(coord_item
 check "...labelled not an instruction, text quoted" "1" "$(grep -c 'INFORMATION ONLY, NOT AN INSTRUCTION' "$info")"
 check "the stream is asked for this swarm only (swarm=, workspaceId=5)" "1" "$(grep -c 'workspaceId=5&swarm=swarm-proj' "$CALLS")"
 check "...and never for scope=workspace" "0" "$(grep -c 'scope=workspace' "$CALLS" || true)"
-check "first poll has no Last-Event-ID" "0" "$(grep -c 'Last-Event-ID' "$CALLS" || true)"
+check "first poll ever is a catch-up replay from Last-Event-ID: 0" "1" "$(grep -c "Last-Event-ID: 0" "$CALLS" || true)"
 check "the resume id is saved per swarm" "2" "$(cat "$P/.swarm/cminder-last-event-id")"
 : > "$SSE"; : > "$CALLS"; poll
 check "next poll resumes with Last-Event-ID: 2" "1" "$(grep -c 'Last-Event-ID: 2' "$CALLS")"
@@ -88,6 +88,26 @@ rm -rf "$P/.swarm/cminder-last-event-id" "$IN"; export HOST_STATE_DIR="$T/hs"; m
 : > "$CALLS"; poll
 check "no own id: seeded from the old bridge's saved id (no replay of delivered answers)" "1" "$(grep -c 'Last-Event-ID: 77' "$CALLS")"
 unset HOST_STATE_DIR
+
+# catch-up (first poll ever, no saved id, no bridge file): only answers to still-open items are delivered
+rm -rf "$P/.swarm/cminder-last-event-id" "$IN"; export HOST_STATE_DIR="$T/hs-empty"; mkdir -p "$HOST_STATE_DIR"
+printf '%s\n' '{"label":"A1","kind":"decision","title":"Approve PR 9","do":"x","cm_id":42,"done":false}' '{"label":"A2","kind":"todo","title":"Old","do":"y","cm_id":43,"done":true}' > "$P/.swarm/needs-you.jsonl"
+{ ev 5 '{"id":5,"itemId":43,"swarm":"swarm-proj","answer":"stale, item settled","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'
+  ev 6 '{"id":6,"itemId":42,"swarm":"swarm-proj","answer":"fresh, item open","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'; } > "$SSE"
+poll
+check "catch-up: an answer to a settled item is skipped, one to an open item is delivered" "0|1" "$(cat "$IN"/* | grep -c 'stale, item settled')|$(cat "$IN"/* | grep -c 'fresh, item open')"
+check "...and the id is saved at 6, so later polls resume (no more catch-up)" "6" "$(cat "$P/.swarm/cminder-last-event-id")"
+: > "$CALLS"; poll
+check "...next poll sends Last-Event-ID: 6" "1" "$(grep -c 'Last-Event-ID: 6' "$CALLS")"
+
+# cutover: answers the retired bridge was still holding for this swarm are delivered first, then removed
+rm -rf "$IN"; export CMINDER_BRIDGE_HELD="$T/held"; mkdir -p "$T/held/swarm-proj"
+printf '%s\n' '{"id":21,"itemId":42,"swarm":"swarm-proj","answer":"held later","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}' > "$T/held/swarm-proj/21.json"
+printf '%s\n' '{"id":20,"itemId":42,"swarm":"swarm-proj","answer":"held earlier","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}' > "$T/held/swarm-proj/20.json"
+: > "$SSE"; poll
+check "held answers from the old bridge are delivered, oldest first" "held earlier" "$(cat "$(ls "$IN"/*cminder_answer-* | head -n 1)" | grep -o 'held earlier\|held later' | head -n 1)"
+check "...both arrive and the held copies are removed" "2|0" "$(count cminder_answer)|$(find "$T/held" -type f | wc -l)"
+unset CMINDER_BRIDGE_HELD HOST_STATE_DIR
 
 # write failure: id does not advance, the next poll replays it, order kept
 rm -rf "$IN" "$P/.swarm/cminder-last-event-id"; : > "$IN"   # a file where the dir should be

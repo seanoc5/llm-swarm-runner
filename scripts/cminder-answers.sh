@@ -28,7 +28,12 @@
 # the poll and the next poll replays from the saved id: answers are never dropped
 # and stay in id order. With no saved id the id is seeded from the old host bridge's
 # file ($HOST_STATE_DIR/cminder-last-event-id) if there is one (no replay of answers
-# the bridge already delivered); otherwise the stream starts from now.
+# the bridge already delivered). With neither (a swarm's first poll ever) the stream is replayed
+# from id 0 as a CATCH-UP: only answers to still-open needs-you items (done=false in
+# .swarm/needs-you.jsonl) are delivered, so stale answers to settled items never re-instruct,
+# and nothing is lost to "start from now" (the id is only learned from an event).
+# Answers the old bridge still HELD for this swarm ($HOST_STATE_DIR/cminder-held/<swarm>/*.json)
+# are delivered first, then removed.
 #
 # Knobs: WATCH_CMINDER_EVENTS_SECS (30, 0 = off), CMINDER_ANSWERS_POLL_SECS (5).
 set -uo pipefail
@@ -114,12 +119,31 @@ deliver() {
     log "delivered answer $(jq -r .id <<<"$ev") as $kind ($(basename "$f"))"
 }
 
+# Cutover from the retired bridge: deliver what it was still holding for this swarm, oldest first.
+held_dir="${CMINDER_BRIDGE_HELD:-${HOST_STATE_DIR:-$HOME/.local/state/llm-swarm}/cminder-held}/$(printf '%s' "$swarm_name" | tr -c 'A-Za-z0-9._-' '_')"
+if [ -d "$held_dir" ]; then
+    seq=0
+    while IFS= read -r hf; do
+        [ -f "$hf" ] || continue
+        deliver "$(cat "$hf")" || { log "held answer $(basename "$hf") not written; keeping it"; exit 0; }
+        rm -f "$hf"
+    done < <(find "$held_dir" -maxdepth 1 -name '*.json' -printf '%f\n' | sort -n | sed "s|^|$held_dir/|")
+fi
+
+# open_item <itemId>: true when needs-you.jsonl has that corpusminder item still open (catch-up filter).
+open_item() {
+    [[ "$1" =~ ^[0-9]+$ ]] && [ -s "$swarm_dir/needs-you.jsonl" ] || return 1
+    [ "$(jq -r --argjson id "$1" 'select(.cm_id == $id and (.done | not)) | 1' "$swarm_dir/needs-you.jsonl" 2>/dev/null | tail -n 1)" = 1 ]
+}
+
+catchup=0
 read -r last < "$state" 2>/dev/null || last=""
 if ! [[ "$last" =~ ^[0-9]+$ ]]; then
     # First poll for this swarm: continue from where the old host bridge stopped, if it ever ran.
     legacy="${CMINDER_BRIDGE_STATE:-${HOST_STATE_DIR:-$HOME/.local/state/llm-swarm}/cminder-last-event-id}"
     read -r last < "$legacy" 2>/dev/null || last=""
     [[ "$last" =~ ^[0-9]+$ ]] || last=""
+    [ -n "$last" ] || { catchup=1; last=0; }
 fi
 
 args=(-sSN --fail --max-time "${CMINDER_ANSWERS_POLL_SECS:-5}" -H "Authorization: Bearer $CMINDER_API_KEY"
@@ -134,7 +158,11 @@ while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
         id:*)   id="${line#id:}"; id="${id# }" ;;
         data:*) data="${data:+$data$'\n'}${line#data:}"; data="${data# }" ;;
-        "")     if [ -n "$data" ]; then
+        "")     if [ -n "$data" ] && [ "$catchup" = 1 ] && ! open_item "$(jq -r '.itemId // empty' <<<"$data" 2>/dev/null)"; then
+                    log "catch-up: skipped answer $(jq -r .id <<<"$data" 2>/dev/null) (its item is not open here)"
+                    data=""
+                fi
+                if [ -n "$data" ]; then
                     if ! deliver "$data"; then
                         log "write failed; the next poll replays after ${last:-now}"
                         exit 0

@@ -43,9 +43,12 @@ sent as `Last-Event-ID`, so a watcher restart replays only what it missed. It ad
 answer's inbox file is written. A failed write (inbox unwritable) leaves the id alone and the next
 poll replays it, so answers are never dropped and stay in id order. A swarm with no saved id starts
 from the old host bridge's saved id (`~/.local/state/llm-swarm/cminder-last-event-id`) when that file
-exists (so already-delivered answers are not replayed); with neither, it starts from now, meaning an
-answer posted before the swarm's first successful poll (about 30s after the watcher starts) is not
-seen.
+exists, so already-delivered answers are not replayed. With neither (the swarm's first poll ever) it
+replays from id 0 as a catch-up and delivers only answers to items still open in
+`.swarm/needs-you.jsonl`, so stale answers to settled items never re-instruct; nothing is lost to a
+"start from now" (the id is only learned from an event). Answers the old bridge was still holding for
+this swarm (`~/.local/state/llm-swarm/cminder-held/<swarm>/`) are delivered on the first poll, then removed.
+Not yet confirmed against the live endpoint: that `Last-Event-ID: 0` replays history.
 
 | Author | Inbox kind | Wake | Text |
 |---|---|---|---|
