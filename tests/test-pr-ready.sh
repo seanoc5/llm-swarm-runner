@@ -283,13 +283,23 @@ gh_label_removed() { grep -qE -- "^pr edit 42 --remove-label $1\$" "$GH_LOG"; }
 label_on() { grep -qxF "$1" "$LABELS_FILE"; }
 
 run_pr_ready() {
+    # issue #1064: legacy tests (which set WORKER_SELF_REVIEW_MAX_ROUNDS and use 🟡
+    # bodies) keep their meaning: MEDIUM/LOW follow that value. Test 53 sets
+    # CAP_DEFAULTS=1 to run with the shipped per-rating defaults (MEDIUM/LOW unset),
+    # optionally overridden through TEST_MEDIUM.
+    ENVU=(-u WORKER_SELF_REVIEW_MAX_ROUNDS_MEDIUM -u WORKER_SELF_REVIEW_MAX_ROUNDS_LOW)
+    if [ "${CAP_DEFAULTS:-0}" = "1" ]; then
+        [ -z "${TEST_MEDIUM:-}" ] || ENVU+=("WORKER_SELF_REVIEW_MAX_ROUNDS_MEDIUM=$TEST_MEDIUM")
+    else
+        ENVU+=("WORKER_SELF_REVIEW_MAX_ROUNDS_MEDIUM=${WORKER_SELF_REVIEW_MAX_ROUNDS:-3}" "WORKER_SELF_REVIEW_MAX_ROUNDS_LOW=${WORKER_SELF_REVIEW_MAX_ROUNDS:-3}")
+    fi
     : > "$GH_LOG"
     rm -f "$EDITED_BODY" "$TEST_DIR/hold-late"
     [ "${KEEP_LABELS:-0}" = "1" ] || : > "$LABELS_FILE"
     : > "$FAKE_REVIEW_LOG"; : > "$FAKE_FLOOR_LOG"
     rc=0
     pushd "${PR_READY_CWD:-.}" >/dev/null
-    PATH="$SHIM_DIR:$PATH" SELF_REVIEW_SCRIPT="$FAKE_REVIEW" RISK_FLOOR_SCRIPT="$FAKE_FLOOR" WORKER_SELF_REVIEW="${WORKER_SELF_REVIEW:-1}" \
+    env ${ENVU[@]+"${ENVU[@]}"} PATH="$SHIM_DIR:$PATH" SELF_REVIEW_SCRIPT="$FAKE_REVIEW" RISK_FLOOR_SCRIPT="$FAKE_FLOOR" WORKER_SELF_REVIEW="${WORKER_SELF_REVIEW:-1}" \
         WORKER_SELF_REVIEW_MAX_ROUNDS="${WORKER_SELF_REVIEW_MAX_ROUNDS:-3}" \
         GH_ROUNDS_DONE="${GH_ROUNDS_DONE:-0}" GH_LATEST_VERDICT="${GH_LATEST_VERDICT:-}" \
         GH_COMMENTS_JSON="${GH_COMMENTS_JSON:-}" \
@@ -1415,6 +1425,68 @@ rc=0; GREEN_REVIEW=1 run_pr_ready || rc=$?
 grep -q -- '--model' "$FAKE_REVIEW_LOG" && red "🟡 must keep the default model, log: $(cat "$FAKE_REVIEW_LOG")"
 [ ! -s "$FAKE_FLOOR_LOG" ] || red "floor is only consulted for 🟢, log: $(cat "$FAKE_FLOOR_LOG")"
 green "🟡 unaffected"
+
+# ============================================================================
+heading "Test 53 (issue #1064): per-rating round caps — medium 1, high 3, low review-free"
+# ============================================================================
+CAP_DEFAULTS=1
+one_worker='{"comments":[{"body":"<!-- SWARM_SELF_REVIEW: APPROVE actor=worker -->\nok"}]}'
+one_worker_block='{"comments":[{"body":"<!-- SWARM_SELF_REVIEW: BLOCK actor=worker -->\nno"}]}'
+two_worker='{"comments":[{"body":"<!-- SWARM_SELF_REVIEW: APPROVE actor=worker -->\nok"},{"body":"<!-- SWARM_SELF_REVIEW: APPROVE actor=worker -->\nok"}]}'
+make_fake_review 0; make_fake_floor 0
+
+# 53a: medium, one worker round, default env -> no second call, readies
+printf '<!-- BLIND_MERGE_RISK: medium -->\nsource\n' > "$BODY_FILE"
+GH_COMMENTS_JSON="$one_worker"
+rc=0; run_pr_ready || rc=$?
+[ "$rc" -eq 0 ] || red "53a: expected exit 0, got $rc: $(cat "$TEST_DIR/out.log")"
+[ ! -s "$FAKE_REVIEW_LOG" ] || red "53a: medium must not get a 2nd worker round by default, log: $(cat "$FAKE_REVIEW_LOG")"
+grep -q 'WORKER_SELF_REVIEW_MAX_ROUNDS_MEDIUM=1' "$TEST_DIR/out.log" || red "53a: expected the MEDIUM cap named in output: $(cat "$TEST_DIR/out.log")"
+gh_ready_called || red "53a: expected gh pr ready"
+
+# 53b: medium capped, latest verdict BLOCK -> still refuses
+GH_COMMENTS_JSON="$one_worker_block"
+rc=0; run_pr_ready || rc=$?
+[ "$rc" -eq 2 ] || red "53b: expected exit 2 on a capped BLOCK, got $rc: $(cat "$TEST_DIR/out.log")"
+[ ! -s "$FAKE_REVIEW_LOG" ] || red "53b: no new round expected, log: $(cat "$FAKE_REVIEW_LOG")"
+# ... and -y escape hatch allows exactly one more round
+PR_READY_FLAGS=-y; rc=0; run_pr_ready || rc=$?; PR_READY_FLAGS=
+grep -q 'round 2/2' "$TEST_DIR/out.log" || red "53b: -y should allow round 2/2: $(cat "$TEST_DIR/out.log")"
+
+# 53c: medium with MEDIUM=3 behaves as before (round 2/3 runs)
+GH_COMMENTS_JSON="$one_worker"
+rc=0; TEST_MEDIUM=3 run_pr_ready || rc=$?
+grep -q 'round 2/3' "$TEST_DIR/out.log" || red "53c: MEDIUM=3 should run round 2/3: $(cat "$TEST_DIR/out.log")"
+grep -q '42 --post --force' "$FAKE_REVIEW_LOG" || red "53c: expected a review call"
+
+# 53d: high still gets 3 rounds (round 3/3 runs with two done; none with three)
+printf '<!-- BLIND_MERGE_RISK: high -->\nschema\n' > "$BODY_FILE"
+GH_COMMENTS_JSON="$two_worker"
+rc=0; run_pr_ready || rc=$?
+grep -q 'round 3/3' "$TEST_DIR/out.log" || red "53d: high should run round 3/3: $(cat "$TEST_DIR/out.log")"
+
+# 53e: low, default env -> zero review calls; GREEN_REVIEW=1 -> one round then capped
+printf '<!-- BLIND_MERGE_RISK: low -->\nsmall\n' > "$BODY_FILE"
+GH_COMMENTS_JSON=
+rc=0; run_pr_ready || rc=$?
+[ ! -s "$FAKE_REVIEW_LOG" ] || red "53e: low default must not review, log: $(cat "$FAKE_REVIEW_LOG")"
+rc=0; GREEN_REVIEW=1 run_pr_ready || rc=$?
+grep -q 'round 1/1' "$TEST_DIR/out.log" || red "53e: GREEN_REVIEW=1 should run round 1/1: $(cat "$TEST_DIR/out.log")"
+GH_COMMENTS_JSON="$one_worker"
+rc=0; GREEN_REVIEW=1 run_pr_ready || rc=$?
+[ ! -s "$FAKE_REVIEW_LOG" ] || red "53e: GREEN_REVIEW=1 after one round must be capped, log: $(cat "$FAKE_REVIEW_LOG")"
+
+# 53f: effective rating picks the cap: a floor-bumped low -> medium gets the medium cap
+printf '<!-- BLIND_MERGE_RISK: low -->\nsmall\n' > "$BODY_FILE"
+make_fake_floor 10
+GH_COMMENTS_JSON="$one_worker"
+rc=0; run_pr_ready || rc=$?
+[ ! -s "$FAKE_REVIEW_LOG" ] || red "53f: bumped low->medium must use the MEDIUM cap (1), log: $(cat "$FAKE_REVIEW_LOG")"
+grep -q 'WORKER_SELF_REVIEW_MAX_ROUNDS_MEDIUM=1' "$TEST_DIR/out.log" || red "53f: expected MEDIUM cap in output: $(cat "$TEST_DIR/out.log")"
+make_fake_floor 0
+GH_COMMENTS_JSON=
+CAP_DEFAULTS=0
+green "per-rating caps: medium 1 (BLOCK still refuses, -y works, MEDIUM=3 restores), high 3, low review-free / 1 under GREEN_REVIEW"
 
 # issue #494 (Tests 44-48): optional WORKER_PR_READY_CHECK_CMD gate. It only runs when
 # the caller's cwd HEAD is the PR head, so tests 45-47 run from a throwaway checkout
