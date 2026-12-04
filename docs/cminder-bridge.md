@@ -3,6 +3,8 @@
 Opt-in. A swarm with the default `NEEDS_YOU_BACKEND=file` behaves exactly as
 before and never contacts corpusminder.
 
+> **Architectural alignment (2026-12-03):** See [ADR 0009](adr/0009-lean-runner-corpusminder-ui-split.md) for the runner ↔ CorpusMinder split (`#1087` wake gate, `#1066` Manager Desk, keeping the runner's execution/safety bones while moving UI and coordinator judgment to CorpusMinder per `corpusminder-spring#3620`).
+
 ## Switch a swarm over
 
 1. In `<project>/.swarm/.env`: `NEEDS_YOU_BACKEND=corpusminder`, and
@@ -160,15 +162,23 @@ ringing to done only after the doorbell was delivered (`llm-start.sh` calls
 `cminder-wake-gate.sh commit` on rc 0); a failed or deferred delivery leaves them pending, so
 the next ring still carries the WAKE.
 
-Only a live claude or agy coordinator is gated. With another `COORDINATOR_CMD` (codex, gemini),
-`COORDINATOR_HEADLESS=1` or `COORD_MODE=split`, nothing would ever commit the items, so the
-gate stays off and the doorbell rings as before.
+A live claude or agy coordinator is gated at the doorbell. `COORD_MODE=split` is gated too
+(issue #1112), at the work-run launch instead of the doorbell (`coord_split_gate` in
+`coordinator-watch.sh`, called by `coord_split_tick` once a run is due): `wait` holds the run
+(the periodic split tick re-checks; the timeout fallback still applies), `record` runs
+`cminder-wake-gate.sh skip` and stamps `work-run/last-start` so the same items are not new on
+the next tick (they stay in the inbox for the next run), and `ring` starts
+`coord-work-run.sh` with the WAKE brief appended to the run prompt. `coord-work-run.sh`
+calls `cminder-wake-gate.sh commit` only after a run that finished ok, so a failed run's
+items are rung for again (the watcher's usual retry). A dry run never calls `ring`. With another
+`COORDINATOR_CMD` (codex, gemini) or `COORDINATOR_HEADLESS=1` outside split mode, nothing would
+ever commit the items, so the gate stays off and the doorbell rings as before.
 
 Not gated: the coordinator's own inbox waiter and Stop hook rings (`COORD_INBOX_WAITER`),
 and a wake already handed to the dirty-composer retry (it is not held a second
 time).
 
-Tests: `tests/test-cminder-wake-gate.sh` (curl is stubbed; no network).
+Tests: `tests/test-cminder-wake-gate.sh` (curl is stubbed; no network), `tests/test-split-wake-gate.sh` (split mode).
 
 ## Forum visibility and ownership (issue #1055)
 
