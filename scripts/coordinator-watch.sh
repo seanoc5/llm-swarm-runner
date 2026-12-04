@@ -2097,6 +2097,7 @@ CONFIG  (precedence: shell env > <project>/.swarm/.env > <sandbox>/.env.example)
     WATCH_TIMER_TICK_SECS 2      seconds between timer-loop ticks (tests shorten it; issue #823)
     WATCH_ORPHAN_SWEEP_SECS 3600  periodic reap-orphan-worktrees.sh sweep for window-less worktrees (0=off); see header comment
     WATCH_CONFLICT_BRIEF 1       an open PR (draft or ready, sidelined worker included; coordinator-held drafts excluded) that turns CONFLICTING gets swarm-merge.sh's resolve-conflicts brief, once per head commit (0=off; issues #656, #1081)
+    WATCH_SIDELINED_CI_NOTE 1    a ready PR with red CI whose worker is sidelined gets one ci_failing inbox note per head commit (0=off; issue #1081)
     WATCH_READY_SWEEP_SECS 300   periodic ready-sweep.sh: re-run pr-ready.sh on drafts refused only for CI pending/unreadable (0=off; issue #602)
     WATCH_STALE_WAIT_CHECK 1     ready-sweep also flags drafts whose **Next:** line waits on an already-merged #N; one coord-inbox note each (0=off; issue #635)
     WATCH_STALE_CHECKOUT_SECS 3600  warn (coord-inbox note) when the runner checkout this watcher executes from is behind origin/<default>; local ref only, no fetch (0=off; issue #641)
@@ -2819,6 +2820,7 @@ WATCH_ORPHAN_SWEEP_SECS="${WATCH_ORPHAN_SWEEP_SECS:-3600}"
 REAP_ORPHAN="${REAP_ORPHAN:-$LLM_SWARM_DIR/scripts/reap-orphan-worktrees.sh}"
 # issue #656: queue the resolve-conflicts brief when a ready PR turns CONFLICTING.
 WATCH_CONFLICT_BRIEF="${WATCH_CONFLICT_BRIEF:-1}"
+WATCH_SIDELINED_CI_NOTE="${WATCH_SIDELINED_CI_NOTE:-1}"   # issue #1081
 # issue #602: retry drafts that pr-ready.sh refused only for CI pending/unreadable.
 WATCH_READY_SWEEP_SECS="${WATCH_READY_SWEEP_SECS:-300}"
 READY_SWEEP="${READY_SWEEP:-$LLM_SWARM_DIR/scripts/ready-sweep.sh}"
@@ -5291,9 +5293,12 @@ pr_poll_pass() {
                 fi
                 pr_flag_apply "$issue" "$want" "$why pr=$pr_number"
                 [ "$why" != "pr_done_idle" ] || pr_ci_green_note "$issue" "$pr_number"
-                pr_open_details_load
-                sidelined_ci_failing_note "$issue" "$pr_number" "$is_draft" "$wt_dir"
+                if [ "$WATCH_SIDELINED_CI_NOTE" = "1" ] && [ -e "$wt_dir/.swarm/sidelined" ]; then
+                    pr_open_details_load
+                    sidelined_ci_failing_note "$issue" "$pr_number" "$is_draft" "$wt_dir"
+                fi
                 if [ "$WATCH_CONFLICT_BRIEF" = "1" ]; then
+                    pr_open_details_load
                     conflict_brief_pass_one "$issue" "$pr_number" "$wt_dir"
                 fi
                 ;;
