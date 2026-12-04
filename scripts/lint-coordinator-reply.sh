@@ -556,7 +556,7 @@ offer_hits() {
 }
 # ask-not-listed (issue #1017): see the rule text in the header.
 ask_hits() {
-    printf '%s\n' "$text" | awk -v fence="$FENCE_RE" '
+    printf '%s\n' "$text" | awk -v fence="$FENCE_RE" -v known="$(open_labels)" '
     $0 ~ fence { inf = !inf; next }
     inf { next }
     {
@@ -564,6 +564,8 @@ ask_hits() {
         if (l !~ /^[[:space:]]*(\*\*)?(pending your approval)(\*\*)?:/) next
         if (l ~ /nothing (needed|to do)/) next
         if ($0 ~ /(^|[^A-Za-z0-9])[A-Z][0-9]+([^A-Za-z0-9]|$)/) next
+        if ($0 ~ /(^|[^A-Za-z0-9])[0-9]+[a-z]([^A-Za-z0-9]|$)/) next   # issue-style label "3497a" (#1126)
+        nk = split(known, K, " "); for (k = 1; k <= nk; k++) if (l ~ ("(^|[^a-z0-9])" K[k] "([^a-z0-9]|$)")) next   # any open standing-list label (#1126)
         print "ask-not-listed: " $0
     }'
 }
