@@ -19,7 +19,7 @@ T="$(mktemp -d -t reply-lint-XXXXXX)"
 trap 'rm -rf "$T"' EXIT
 
 # lede-identifier has its own section below; the incident fixtures here are one-liners that may trip it
-rules() { "$LINT" < "$1" | grep -v '^lede-identifier:' | cut -d: -f1 | sort -u | paste -sd, -; }
+rules() { "$LINT" < "$1" | grep -v '^lede-identifier:\|^lede-action-trailing:' | cut -d: -f1 | sort -u | paste -sd, -; }
 
 # ── lint: the incidents from the issue, replayed ─────────────────────────────
 # dup-label: lettered lists that restart at A (operator, repeated many times)
@@ -394,6 +394,23 @@ check "lede: warn logs the hit" "yes" "$got"
 check "lede: off never blocks" "" "$(lstop2 env COORD_REPLY_LINT_LEDE=off)"
 rm -f "$H2/.swarm/coord-lint-blocked"
 check "lede: block mode blocks" "block" "$(lstop2 env COORD_REPLY_LINT_LEDE=block | jq -r .decision)"
+
+# ── lede-action-trailing (issue #1085) ───────────────────────────────────────
+act() { "$LINT" --only lede-action-trailing < "$1" | cut -d: -f1 | paste -sd, -; }
+for f in lede-action-hit-incident lede-action-hit-queued; do
+    check "lede-action: $f is a hit" "lede-action-trailing" "$(act "$FX/$f.txt")"
+done
+for f in lede-action-pass-rewrite lede-action-pass-later-paragraph lede-action-pass-no-action lede-action-pass-yes-first; do
+    check "lede-action: $f passes" "" "$(act "$FX/$f.txt")"
+done
+check "lede-action: --skip drops it" "" "$($LINT --skip lede-action-trailing < "$FX/lede-action-hit-incident.txt" | cut -d: -f1 | grep -x lede-action-trailing || true)"
+H3="$T/hact"; mkdir -p "$H3/.swarm/coord-inbox"
+astop() { jq -n --rawfile m "$FX/lede-action-hit-incident.txt" '{last_assistant_message: $m, stop_hook_active: false}' | CLAUDE_PROJECT_DIR="$H3" COORD_HOOK_STATE=0 "$@" "$HOOK" Stop; }
+check "lede-action: default (warn) never blocks" "" "$(astop env)"
+grep -q 'coord.reply_lint.hit rules=lede-action-trailing' "$H3/.swarm/events.log" && got=yes || got=no
+check "lede-action: warn logs the hit" "yes" "$got"
+rm -f "$H3/.swarm/coord-lint-blocked"
+check "lede-action: block mode blocks" "block" "$(astop env COORD_REPLY_LINT_ACTION=block | jq -r .decision)"
 
 # ── repeat-item (issue #980) ─────────────────────────────────────────────────
 rep() { "$LINT" --only repeat-item < "$1" | cut -d: -f1 | paste -sd, -; }

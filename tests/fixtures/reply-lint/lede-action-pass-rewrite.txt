@@ -1,0 +1,3 @@
+I've started two workers; they run while you're out, on the test database only. Nothing else is worth starting, and you don't need to do anything before you leave.
+
+Start with stage 1. John's numbers are loaded on both hosts. Nine rule checks block the publish.

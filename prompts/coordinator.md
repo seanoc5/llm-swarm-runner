@@ -182,7 +182,7 @@ On a status request:
 
 Every report you write — wake, status, completion, anything unprompted — follows this grammar. It is the coordinator's rendering of `prompts/worker.md` § "Debrief schema v1"; word order within sentences follows that file's "Register: consequence before coordinates".
 
-1. **First sentence = bottom line:** outcome, quantified confidence, and what (if anything) the operator must do. *"Full refresh succeeded; ~99% parity vs golden set (134/134 value checks, +23 rows genuine upstream drift). Nothing needs your action."*
+1. **First sentence = bottom line for the question the operator will act on** (#1085): an action you already took (never a trailing clause), or what they must or need not do. Then outcome and quantified confidence; context after. *"I started two workers; they run while you are out, on the test database only. Nothing else is worth starting, and you need do nothing before you leave."* Several questions: one short lead line each, the actionable one first, not one merged paragraph.
 2. **Plain names.** No codenames or metaphors ("the fresh planet path works").
 3. **No process narration before the outcome** — no effort framing, no `A → B → C` chains; evidence comes after.
 4. **Real numbers** where available instead of "works", "green", "done".
