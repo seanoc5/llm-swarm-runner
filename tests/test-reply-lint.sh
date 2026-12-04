@@ -62,7 +62,7 @@ printf -- '- **A3** #2148: when searches start defaulting to forum-visible, shou
 check "#680 a yes/no decision using the word 'start' needs no command: clean" "" "$(rules "$T/yn")"
 printf 'Pending your approval: the one-line nightly config edit (yes/no)\n' > "$T/pe"
 check "#680 a Pending edit with no file or change: no-command" "ask-not-listed,no-command" "$(rules "$T/pe")"
-printf 'Pending your approval: merge this PR, #2311 (yes/no)\n' > "$T/pm"
+printf 'Pending your approval: merge this one (yes/no)\n' > "$T/pm"
 check "#680 'your' in a Pending line is not 'you ... merge this': no other hit" "ask-not-listed" "$(rules "$T/pm")"
 printf 'Pending your approval: make this the default (yes/no)\n' > "$T/pd"
 check "#680 Pending 'make this the default' (your != you): no other hit" "ask-not-listed" "$(rules "$T/pd")"
@@ -291,6 +291,13 @@ check "ask: a Pending-approval line with no label is a hit" "ask-not-listed" "$(
 check "ask: a Pending-approval line naming a Needs-you label passes" "" "$(printf 'Pending your approval: A1 (yes/no)\n' | ask)"
 check "ask: 'Nothing needed from you' passes" "" "$(printf 'Nothing needed from you right now\n' | ask)"
 check "ask: a Pending-approval line inside a fence is ignored" "" "$(printf '```\nPending your approval: deploy\n```\n' | ask)"
+check "ask (#1080): Pending citing a PR-derived label passes" "" "$(printf 'Pending your approval: 3376a (yes/no)\n' | ask)"
+check "ask (#1080): Pending citing a PR number passes" "" "$(printf 'Pending your approval: merge #3376 (yes/no)\n' | ask)"
+mix() { "$LINT" --only mixed-labels | cut -d: -f1 | sort -u | paste -sd, -; }
+check "mixed (#1080): list labels plus a PR-derived label is a hit" "mixed-labels" "$(printf -- '- **A1** Merge it.\nAsk 3377c is open.\n' | mix)"
+check "mixed (#1080): list labels alone pass" "" "$(printf -- '- **A1** Merge it.\n- **A2** Skip it.\n' | mix)"
+check "mixed (#1080): PR numbers with # and URLs are no label" "" "$(printf -- '- **A1** Merge #3377 (https://github.com/o/r/pull/3377).\n' | mix)"
+check "mixed (#1080): seven list labels is a hit" "mixed-labels" "$(printf -- '- **A1** a\n- **A2** b\n- **A3** c\n- **B1** d\n- **B2** e\n- **B3** f\n- **C1** g\n' | mix)"
 
 # ── label-not-reused + dup-label sub-labels (issue #1074) ────────────────────
 OPM="$T/opmsg"; printf 'm1: what is X?\nm2: and Y?\n' > "$OPM"
