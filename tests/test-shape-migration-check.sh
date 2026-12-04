@@ -567,9 +567,27 @@ git -C "$STAMP_CLONE" push -q origin ts-dup
 set_pr 31 master ts-dup
 if OUT=$(MIGRATION_ORDER=timestamp "$CHECK" 31 2>&1); then RC=0; else RC=$?; fi
 [ "$RC" -eq 2 ] || red "identical timestamp must still collide, got $RC (output: $OUT)"
-echo "$OUT" | grep -qE "next free version: V[0-9]{14}" || red "recipe must suggest a 14-digit timestamp (output: $OUT)"
-echo "$OUT" | grep -qE "next free version: V2020010110000[0-9]" && red "recipe must not be max+1 of a timestamp (output: $OUT)"
+echo "$OUT" | grep -qE "next free version: V[0-9]{14}\b" || red "recipe must suggest a 14-digit timestamp when the base uses 14 (output: $OUT)"
+echo "$OUT" | grep -qE "next free version: V2020010110000[0-9]\b" && red "recipe must not be max+1 of a timestamp (output: $OUT)"
 green "identical timestamp → exit 2 with a timestamp-shaped remediation"
+
+heading "Test 10f2: 12-digit project (V<yyyyMMddHHmm>) — recipe stays 12 digits"
+S12_ORIGIN="$TEST_DIR/stamp12-origin.git"; S12_CLONE="$TEST_DIR/stamp12-clone"
+git init -q --bare -b master "$S12_ORIGIN"; git init -q -b master "$S12_CLONE"
+git -C "$S12_CLONE" remote add origin "$S12_ORIGIN"
+mkdir -p "$S12_CLONE/$MIG"; echo "select 1;" > "$S12_CLONE/$MIG/V202611261200__a.sql"
+git -C "$S12_CLONE" add -A; git -C "$S12_CLONE" -c user.email=t@t -c user.name=t commit -q -m base
+git -C "$S12_CLONE" push -q origin master
+git -C "$S12_CLONE" checkout -q -b s12-dup master
+echo "select 2;" > "$S12_CLONE/$MIG/V202611261200__dup.sql"
+git -C "$S12_CLONE" add -A; git -C "$S12_CLONE" -c user.email=t@t -c user.name=t commit -q -m dup
+git -C "$S12_CLONE" push -q origin s12-dup
+set_pr 32 master s12-dup
+cd "$S12_CLONE"
+if OUT=$(MIGRATION_ORDER=timestamp "$CHECK" 32 2>&1); then RC=0; else RC=$?; fi
+[ "$RC" -eq 2 ] || red "12-digit duplicate must collide, got $RC (output: $OUT)"
+echo "$OUT" | grep -qE "next free version: V[0-9]{12}\b" || red "recipe must stay 12 digits for a 12-digit project (output: $OUT)"
+green "12-digit project gets a 12-digit remediation"
 
 heading "Test 10g: sequential base is unchanged when MIGRATION_ORDER is unset (Test 8 still exits 3)"
 cd "$OOO_CLONE"

@@ -19,8 +19,9 @@
 #      HEAD_REF_FORCE_PUSHED events, newest first) has green CI at the
 #      run level (ci_fallback_run_state == pass, skipped lanes included)
 #   d. that earlier head and the current head carry the same PR diff: equal
-#      `git patch-id --stable` of `git diff origin/<base>...<head>`, so the
-#      push changed only where the commits sit, not what they change
+#      `git patch-id --stable` of `git diff origin/<base>...<head>` AND equal
+#      whitespace-exact changed lines, so the push changed only where the
+#      commits sit, not what they change (a re-indent does not match)
 # Anything unreadable fails closed (exit 1, a reason on stderr).
 #
 # Usage:
@@ -90,8 +91,18 @@ CANDS="$(gh api graphql -f query='
 
 # (d) PR-diff identity needs the objects locally.
 git fetch -q origin "$BASE" "refs/pull/$PR/head" 2>/dev/null || no "could not fetch origin/$BASE and PR #$PR's head"
-patch_id() {  # $1 = commit-ish; echoes the stable patch-id of origin/<base>...<commit>
-    git diff "origin/$BASE...$1" 2>/dev/null | git patch-id --stable | cut -d' ' -f1
+# fingerprint = git's stable patch-id AND a hash of the exact changed lines.
+# patch-id ignores whitespace, so on its own a re-indent-only push (which
+# changes YAML/Python meaning) would reuse the old green run; the changed-line
+# hash is position-independent but whitespace-exact, so a clean rebase matches
+# and a re-indent does not.
+patch_id() {  # $1 = commit-ish; echoes the fingerprint of origin/<base>...<commit>
+    local pid lines
+    pid="$(git diff "origin/$BASE...$1" 2>/dev/null | git patch-id --stable | cut -d' ' -f1)"
+    [ -n "$pid" ] || return 0
+    lines="$(git diff -U0 --no-color "origin/$BASE...$1" 2>/dev/null \
+        | awk '/^diff --git/{h=1;next} /^@@/{h=0;next} !h && /^[+-]/{print}' | git hash-object --stdin)"
+    echo "$pid-$lines"
 }
 HEAD_PID="$(patch_id "$HEAD")"
 [ -n "$HEAD_PID" ] || no "current head ${HEAD:0:7} has an empty diff against origin/$BASE"
@@ -106,7 +117,7 @@ while IFS= read -r old; do
     git fetch -q origin "$old" 2>/dev/null || { echo "ci-rebased-green: ${old:0:7} not fetchable, skipping" >&2; continue; }
     OLD_PID="$(patch_id "$old")"
     if [ -n "$OLD_PID" ] && [ "$OLD_PID" = "$HEAD_PID" ]; then
-        echo "ci-rebased-green: ${HEAD:0:7} is a clean rebase of ${old:0:7} (same patch-id ${HEAD_PID:0:12}), whose CI is green — accepting it, no new round."
+        echo "ci-rebased-green: ${HEAD:0:7} is a clean rebase of ${old:0:7} (same diff, patch-id ${HEAD_PID:0:12}), whose CI is green — accepting it, no new round."
         echo "ci-rebased-green: green-head=$old"
         echo "ci-rebased-green: verified-head=$HEAD"
         exit 0

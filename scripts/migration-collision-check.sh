@@ -509,8 +509,12 @@ compute_next_free() {
     if stamp_versions; then
         # Timestamp projects: hand out a fresh UTC stamp, never max+1 (which
         # would be a sequential number below every existing timestamp).
-        local now_ts
-        now_ts="$(date -u +%Y%m%d%H%M%S)"
+        # Same width as the project's own stamps: 14 digits (seconds) only if
+        # the highest existing version already has 14+, else 12 (yyyyMMddHHmm,
+        # corpusminder-spring). A wider stamp would outrank every later one.
+        local now_ts fmt='%Y%m%d%H%M'
+        [ "${#max_ver}" -ge 14 ] && fmt='%Y%m%d%H%M%S'
+        now_ts="$(date -u +"$fmt")"
         if [ "$now_ts" -gt "$next_ver" ]; then next_ver="$now_ts"; fi
     fi
 }

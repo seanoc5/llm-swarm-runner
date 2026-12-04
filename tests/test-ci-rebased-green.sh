@@ -96,6 +96,14 @@ GH_BEFORE_SHAS="$DIFF" bash -c "$RG 7" >"$TEST_DIR/rg.out" 2>&1 && red "a differ
 grep -q "not applicable" "$TEST_DIR/rg.out" || red "refusal reason missing"
 green "different patch-id refused"
 
+heading "R4b: whitespace-only change is not a clean rebase"
+git checkout -q -b ws-diff "$OLD" 2>/dev/null
+git rm -q --cached feature.txt; printf 'feature  \n' > feature.txt; git add -A; gc -m "trailing whitespace"
+WS="$(git rev-parse HEAD)"; git push -q origin "$WS:refs/old/f3"
+runs "$WS" completed success
+GH_BEFORE_SHAS="$WS" bash -c "$RG 7" >"$TEST_DIR/rg.out" 2>&1 && red "a whitespace-only difference must not be accepted" || true
+green "whitespace-different diff refused"
+
 heading "R5: conflicting / draft PR → refused; no force-push history → refused"
 if GH_MERGEABLE=CONFLICTING "$RG" 7 >/dev/null 2>&1; then red "CONFLICTING accepted"; fi
 if GH_DRAFT=true "$RG" 7 >/dev/null 2>&1; then red "draft accepted"; fi
