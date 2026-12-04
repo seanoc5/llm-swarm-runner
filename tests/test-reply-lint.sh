@@ -397,7 +397,7 @@ check "lede: block mode blocks" "block" "$(lstop2 env COORD_REPLY_LINT_LEDE=bloc
 
 # ── lede-action-trailing (issue #1085) ───────────────────────────────────────
 act() { "$LINT" --only lede-action-trailing < "$1" | cut -d: -f1 | paste -sd, -; }
-for f in lede-action-hit-incident lede-action-hit-queued; do
+for f in lede-action-hit-incident lede-action-hit-queued lede-action-hit-bang; do
     check "lede-action: $f is a hit" "lede-action-trailing" "$(act "$FX/$f.txt")"
 done
 for f in lede-action-pass-rewrite lede-action-pass-later-paragraph lede-action-pass-no-action lede-action-pass-yes-first; do

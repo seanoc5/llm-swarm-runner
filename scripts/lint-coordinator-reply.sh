@@ -451,7 +451,7 @@ action_lede_hits() {
     }
     END {
         if (para == "") exit
-        n = split(para, s, /\. /)
+        n = split(para, s, /[.!?] /)
         lead = 1
         if (split(s[1], w, /[[:space:]]+/) <= 3) lead = 2    # "Yes." answers, the next sentence is the lede
         for (i = 1; i <= lead && i <= n; i++) if (tolower(s[i]) ~ act) exit   # action already in the lede
