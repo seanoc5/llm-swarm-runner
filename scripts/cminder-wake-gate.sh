@@ -138,8 +138,8 @@ refresh_gate_state() {
     printf '%s %s\n' "$st" "$now" > "$state_file" 2>/dev/null || true
 }
 
-# One poll of the decisions feed, under a lock (the watcher's events pass and a
-# check may overlap). Writes "ok <epoch>" or "error <reason> <epoch>" to poll_file.
+# One poll of the decisions feed, under a lock (two events passes may overlap).
+# Writes "ok <epoch>" or "error <reason> <epoch>" to poll_file.
 poll() {
     local lock="$swarm_dir/cminder-wake-gate.lock"
     exec 8>"$lock" || return 0
