@@ -23,6 +23,8 @@ check "--only hides other rules" "" "$(printf 'see earlier\n' | "$LINT" --only b
 check "without --only other rules still fire" "backref" "$(printf 'see earlier\n' | "$LINT" | cut -d: -f1 | paste -sd, -)"
 
 export BARE_LIST_STATE_DIR="$T/state"
+printf '%s\n' '{"command":"/x/no-bare-numbered-lists.sh --remind"}' > "$T/settings.json"
+export BARE_LIST_SETTINGS="$T/settings.json"
 hook() {   # <json> [args] -> "<exit>|<stdout+stderr>"
     local out ec
     out="$(printf '%s' "$1" | "$HOOK" "${@:2}" 2>&1)"; ec=$?
@@ -62,4 +64,18 @@ check "hook through a symlink still finds the lint" "yes" "$(pending t4)"
 check "garbage stdin: allowed" "0" "$(printf 'not json' | "$HOOK" >/dev/null 2>&1; echo $?)"
 check "garbage stdin with --remind: allowed" "0" "$(printf 'not json' | "$HOOK" --remind >/dev/null 2>&1; echo $?)"
 check "session id with path characters stays inside the state dir" "yes" "$(hook "$(j $'1. a' '../../x')" >/dev/null; [ -s "$T/state/x" ] && echo yes || echo no)"
+# no session_id: nothing is written to a shared file
+nos() { printf '%s' '{"last_assistant_message":"1. a"}' | "$HOOK" >/dev/null 2>&1; ls -A "$T/state" | grep -c nosession || true; }
+check "no session_id: no shared nosession file" "0" "$(nos)"
+check "no session_id with --remind: allowed, prints nothing" "0|" "$(hook '{"prompt":"hi"}' --remind)"
+# stale reminders are pruned in Stop mode; fresh ones and the marker stay
+touch -d '3 days ago' "$T/state/old1"; touch "$T/state/fresh1"
+hook "$(j 'fine' s9)" >/dev/null
+check "Stop: reminder older than a day is deleted" "no" "$([ -e "$T/state/old1" ] && echo yes || echo no)"
+check "Stop: fresh reminder is kept" "yes" "$([ -e "$T/state/fresh1" ] && echo yes || echo no)"
+# warn once when no --remind entry is installed
+export BARE_LIST_SETTINGS="$T/none.json"; printf '{}' > "$T/none.json"
+w1="$(hook "$(j '1. a' w1)")"
+check "Stop-only install: warns via systemMessage" "yes" "$([[ "$w1" == '0|{"systemMessage":"bare-list hook: no --remind'* ]] && echo yes || echo no)"
+check "Stop-only install: warns only once" "0|" "$(hook "$(j '1. a' w2)")"
 echo "all passed"
