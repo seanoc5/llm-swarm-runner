@@ -121,9 +121,11 @@
 #                under fresh letters (issue #1074: operator wrote M1-M4, the coordinator
 #                answered under N1/N2/N3; "WTF is N1"). Needs --operator-msg FILE (the
 #                operator's last message); without it the rule is skipped. Operator labels =
-#                words matching [A-Za-z][0-9]+ (case-insensitive). A labelled list item in
-#                the reply ("- **N1**", "N1:", "N1)", "N1.") must start with one of those
-#                labels, optionally suffixed: M1.a, M1-b. Explanation bullets get no label.
+#                [A-Za-z][0-9]+ words that OPEN a line of that message ("m1:", "- M2"), case-insensitive;
+#                "v2" or "x86" mid-sentence is no label. Hit when the reply has labelled list
+#                items ("- **N1**", "N1:", "N1)", "N1.") with a label the operator did not
+#                write AND no item reuses an operator label (optionally suffixed: M1.a, M1-b),
+#                so a new A1 list beside answers under M1.a still passes. Explanation bullets get no label.
 #                Fix: answer under the operator's label (M1.a, M1.b); never invent a letter.
 #
 # Usage: lint-coordinator-reply.sh [--project DIR] [--operator-msg FILE] [--only RULE[,RULE]] [--skip RULE[,RULE]] [--gloss N] [--why] [file]
@@ -571,7 +573,7 @@ dup_label_hits() {
 label_reuse_hits() {
     [ -n "$OPMSG" ] && [ -r "$OPMSG" ] || return 0
     local labels
-    labels="$(grep -oE '(^|[^A-Za-z0-9])[A-Za-z][0-9]+([^A-Za-z0-9]|$)' "$OPMSG" | grep -oE '[A-Za-z][0-9]+' | tr 'a-z' 'A-Z' | sort -u | paste -sd, -)"
+    labels="$(grep -oiE '^[[:space:]]*([-*][[:space:]]+)?(\*\*)?[A-Za-z][0-9]+([^A-Za-z0-9]|$)' "$OPMSG" | grep -oE '[A-Za-z][0-9]+' | tr 'a-z' 'A-Z' | sort -u | paste -sd, -)"
     [ -n "$labels" ] || return 0
     printf '%s\n' "$text" | awk -v fence="$FENCE_RE" -v ops=",$labels," '
     $0 ~ fence { inf = !inf; next }
@@ -582,8 +584,10 @@ label_reuse_hits() {
         head = substr(line, RSTART, RLENGTH)
         if (head !~ /^[[:space:]]*[-*][[:space:]]/ && head !~ /\*\*/ && head !~ /[.):]/) next   # bare "H2 is slow" is prose
         lab = head; sub(/^[^A-Za-z]*/, "", lab); match(lab, /^[A-Za-z][0-9]+/); lab = toupper(substr(lab, 1, RLENGTH))
-        if (index(ops, "," lab ",") == 0) print "label-not-reused: " lab " is not one of the operator\x27s labels (" substr(ops, 2, length(ops) - 2) "); answer under theirs (e.g. " substr(ops, 2, index(substr(ops, 2), ",") - 1) ".a): " line
-    }'
+        if (index(ops, "," lab ",") > 0) reused = 1
+        else miss[++nm] = "label-not-reused: " lab " is not one of the operator\x27s labels (" substr(ops, 2, length(ops) - 2) "); answer under theirs (e.g. " substr(ops, 2, index(substr(ops, 2), ",") - 1) ".a): " line
+    }
+    END { if (!reused) for (i = 1; i <= nm; i++) print miss[i] }'
 }
 want() { { [ -z "$ONLY" ] || [[ "$ONLY" == *",$1,"* ]]; } && ! [[ "$SKIP" == *",$1,"* ]]; }
 stale=""; issue=""; carry=""; lede=""; repeat=""; offer=""; ask=""; dup=""; reuse=""
