@@ -363,6 +363,9 @@ rm -f "$H/.swarm/coord-inbox/b.md"
 jq -cn --rawfile m "$FX/incident-quiet-pointer.txt" '{type:"assistant",message:{content:[{type:"text",text:$m}]}}' > "$T/tr.jsonl"
 out="$(jq -n --arg p "$T/tr.jsonl" '{transcript_path: $p, stop_hook_active: false}' | CLAUDE_PROJECT_DIR="$H" COORD_HOOK_STATE=1 "$HOOK" Stop)"
 check "reads the last reply from the transcript when no last_assistant_message" "block" "$(jq -r .decision <<<"$out")"
+# an intentionally empty reply skips lint even when an earlier transcript reply would fail it
+out="$(jq -n --arg p "$T/tr.jsonl" '{transcript_path: $p, last_assistant_message: "", stop_hook_active: false}' | CLAUDE_PROJECT_DIR="$H" COORD_HOOK_STATE=1 "$HOOK" Stop)"
+check "empty last_assistant_message after a lint-failing earlier reply: no block" "" "$(jq -r '.decision // empty' <<<"$out")"
 # a pending doorbell and a lint hit share one block
 echo 1 > "$H/.swarm/coord-hook-rang"; echo "worker finished" > "$H/.swarm/coord-inbox/a.md"
 out="$(stop "$FX/incident-start-load.txt" false)"
@@ -498,6 +501,19 @@ echo two > "$LS/prompts/coordinator.md"
 case "$(lstop | jq -r .reason)" in *"Coordinator prompt changed"*"Standing list"*) got=yes ;; *) got=no ;; esac
 check "changed prompt: one nudge naming the Standing list" "yes" "$got"
 check "...and it does not repeat for the same change" "" "$(lstop)"
+
+# ── issue #1046 E: a label open in the standing list is defined; D: coord-handled.sh ──
+SP="$T/standing"; mkdir -p "$SP/.swarm"
+printf '%s\n' '{"label":"A2","done":false}' '{"label":"A3","done":true}' > "$SP/.swarm/needs-you.jsonl"
+REPLY='Handled 2 items. Still waiting on your A2.'
+check "#1046 E: 'your A2' with no standing list: carryover" "carryover" "$(printf '%s\n' "$REPLY" | "$LINT" --only carryover | cut -d: -f1 | sort -u)"
+check "#1046 E: 'your A2' open in the standing list: clean" "" "$(printf '%s\n' "$REPLY" | "$LINT" --project "$SP" --only carryover)"
+check "#1046 E: a closed label (A3) is still undefined" "carryover" "$(printf '%s\n' 'Handled 2 items. Still waiting on your A3.' | "$LINT" --project "$SP" --only carryover | cut -d: -f1 | sort -u)"
+HD="$ROOT/scripts/coord-handled.sh"
+check "#1046 D: coord-handled.sh logs a coord.handled line" "yes" "$("$HD" --project "$SP" "requeued #5, nothing for operator" >/dev/null && grep -q 'coord.handled .*requeued #5' "$SP/.swarm/events.log" && echo yes || echo no)"
+check "#1046 D: an empty summary exits 2" "2" "$("$HD" --project "$SP" '  ' >/dev/null 2>&1; echo $?)"
+check "#1046 D: a dir without .swarm exits 2" "2" "$("$HD" --project "$T" 'x' >/dev/null 2>&1; echo $?)"
+check "#1046 D: an empty reply lints clean" "" "$(printf '' | "$LINT" --project "$SP")"
 
 # ── issue #1091: one-line quiet wake when the list is unchanged ──────────────
 QW="$T/qwproj"; mkdir -p "$QW/.swarm"

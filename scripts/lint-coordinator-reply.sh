@@ -60,6 +60,10 @@
 #                see a coined phrase ("the keyboard overlay") or a bare "On #1378:" opener.
 #                Fix: restate the item (what it is, options, recommendation) on this screen.
 #
+#   (issue #1046 E) carryover treats a label that is OPEN in <project>/.swarm/needs-you.jsonl
+#                (needs --project) as defined: a reply cites a standing-list item by its label
+#                and states only new items and changed status, without restating it.
+#
 #   lede-identifier  the first sentence leads with identifiers, not plain words (issue #979;
 #                failure 1 of epic #488: SAMlytics 2026-09-26 opened with migration numbers,
 #                script names and PR numbers). "First sentence" = the first non-empty line
@@ -303,13 +307,25 @@ issue_merged_hits() {
     done < <(printf '%s\n' "$text" | awk -v fence="$FENCE_RE" '$0 ~ fence { f = !f; next } !f')
 }
 
+# open_labels (issue #1046 E): the labels of the open items in the standing list
+# (<project>/.swarm/needs-you.jsonl), space-separated, lowercase. A reply may cite one of
+# these by its label without restating the item: the operator sees the full item in the
+# standing list, and the reply carries only new items and changed status.
+open_labels() {
+    local store="${PROJECT:+$PROJECT/.swarm/needs-you.jsonl}"
+    [ -n "$store" ] && [ -s "$store" ] || return 0
+    jq -rs '[.[] | select(.done != true) | .label | ascii_downcase] | join(" ")' "$store" 2>/dev/null || true
+}
+
 # carryover (issue #646): see the rule text in the header. Fenced lines are skipped; code
 # spans and URLs are blanked before matching so a command or link never reads as a label.
 carryover_hits() {
-    printf '%s\n' "$text" | awk -v fence="$FENCE_RE" -v gloss="$GLOSS" -v dbg="$WHY" '
+    printf '%s\n' "$text" | awk -v fence="$FENCE_RE" -v gloss="$GLOSS" -v dbg="$WHY" -v known="$(open_labels)" '
     function nwords(s,   a) { return split(s, a, /[ \t]+/) - (s ~ /^[ \t]/) - (s ~ /[ \t]$/) }
     function skip_label(t) { return t ~ /^(q[1-4]|s3|v[0-9]+|x[0-9]+|p[0-3]|i18n|l10n)$/ }
     BEGIN {
+        # labels open in the standing list count as defined (issue #1046 E)
+        nk = split(known, K, " "); for (k = 1; k <= nk; k++) def[K[k]] = 1
         phrase = "§ ?[0-9]|from earlier|carried over|carry-over|carryover|as noted|noted (earlier|above|before)|as (discussed|mentioned)|(mentioned|discussed|described|listed) (earlier|before|previously)|(from|in) (an |the )?(earlier|previous|prior|last) (digest|report|reply|wake|session)"
         # A label is a letter+digits (A12, B3) and only counts with a reference cue: after "your" /
         # "see" / "per", or bare at the start of a line. Mid-sentence "H2 database", "p95", "G1 GC" are not labels.

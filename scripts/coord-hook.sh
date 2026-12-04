@@ -158,11 +158,13 @@ watcher_dead_warning() {
 }
 
 # reply_text: the coordinator's last reply, from the hook input (last_assistant_message,
-# else the last assistant text block of its transcript).
+# else the last assistant text block of its transcript). A last_assistant_message that is
+# present but empty is an intentionally empty reply: no fallback, so lint skips it rather
+# than judging an older reply.
 reply_text() {
     local text tp
     text="$(printf '%s' "$input" | jq -r '.last_assistant_message // empty' 2>/dev/null || true)"
-    if [ -z "$text" ]; then
+    if [ -z "$text" ] && ! printf '%s' "$input" | jq -e 'has("last_assistant_message") and (.last_assistant_message != null)' >/dev/null 2>&1; then
         tp="$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null || true)"
         [ -n "$tp" ] && [ -r "$tp" ] && text="$(jq -rs '[.[] | select(.type == "assistant") | [.message.content[]? | select(.type == "text") | .text] | select(length > 0) | join("\n")] | last // empty' "$tp" 2>/dev/null || true)"
     fi
