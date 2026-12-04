@@ -1,42 +1,15 @@
 #!/usr/bin/env bash
-# test-wake-report-score.sh — issue #863: score-wake-report.sh scores one known-good and
-# three known-bad wake-report fixtures; compare-wake-reports.sh pairs fixture reports by
-# trigger and prints per-pair and average scores; coord-report-record.sh keeps the reply
-# after a doorbell and cminder-events.sh posts it as a coordinator_report event.
+# test-coord-report-record.sh — coord-report-record.sh keeps the coordinator's reply after a
+# doorbell, cminder-events.sh sweep posts it as a coordinator_report event, and coord-hook.sh
+# Stop feeds accepted replies to the recorder (issues #863, #994). Split out of the removed
+# wake-report scoring test (#1119).
 set -euo pipefail
 green() { printf '\033[32m✓ %s\033[0m\n' "$*"; }
 red()   { printf '\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 check() { [ "$2" = "$3" ] && green "$1" || red "$1 (expected [$2] got [$3])"; }
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SCORE="$ROOT/scripts/score-wake-report.sh"; CMP="$ROOT/scripts/compare-wake-reports.sh"
-FX="$ROOT/tests/fixtures/wake-report"
-failed() { "$SCORE" "$FX/$1.txt" | jq -r '[.checks[] | select(.pass|not) | .id] | join(",")'; }
-score()  { "$SCORE" "$FX/$1.txt" | jq -r .score; }
-
-check "good report: score 100, nothing failed" "100|" "$(score good)|$(failed good)"
-check "bad lede + two endings: fails exactly those and the URL check" "bottom-line-first,one-do-now,full-urls" "$(failed bad-lede-and-endings)"
-check "bad lists + bare #N: fails lettered-lists and full-urls" "lettered-lists,full-urls" "$(failed bad-lists-and-urls)"
-check "bad back-reference: fails no-back-references only, score 80" "no-back-references|80" "$(failed bad-backref)|$(score bad-backref)"
-check "stdin works" "100" "$("$SCORE" - < "$FX/good.txt" | jq -r .score)"
-check "output shape: file, score, passed, total, 5 checks" "true" "$("$SCORE" "$FX/good.txt" | jq '(.checks|length)==5 and .total==5 and .passed==5 and (.file|type=="string")')"
-set +e; "$SCORE" /nonexistent >/dev/null 2>&1; a=$?; "$SCORE" >/dev/null 2>&1; b=$?; set -e
-check "unreadable file and no argument exit 2" "2 2" "$a $b"
-
-# compare: copy the fixtures so mtimes are fresh
-T="$(mktemp -d -t wake-report-XXXXXX)"; trap 'rm -rf "$T"' EXIT
-cp -r "$FX/claude" "$FX/shadow" "$T/"; touch "$T"/claude/* "$T"/shadow/*
-out="$("$CMP" --claude-dir "$T/claude" --shadow-dir "$T/shadow" --json)"
-check "compare: pairs by trigger, 1 Claude-only, 1 shadow-only" "ev-a,ev-b|ev-c|ev-d" \
-    "$(jq -r '"\([.pairs[].trigger]|join(","))|\(.claude_only|join(","))|\(.shadow_only|join(","))"' <<<"$out")"
-check "compare: per-pair scores" "100/60 80/100" "$(jq -r '.pairs | map("\(.claude.score)/\(.shadow.score)") | join(" ")' <<<"$out")"
-check "compare: averages and the shadow's recorded cost" "90 80 0.03" "$(jq -r '"\(.average.claude) \(.average.shadow) \(.average.shadow_cost_usd)"' <<<"$out")"
-txt="$("$CMP" --claude-dir "$T/claude" --shadow-dir "$T/shadow")"
-check "compare: text summary names pairs and the average" "yes" "$(grep -q '^ev-a ' <<<"$txt" && grep -q 'average: claude 90, shadow 80' <<<"$txt" && echo yes || echo no)"
-touch -d '30 days ago' "$T"/claude/ev-a.md
-check "compare: --since drops old reports" "1" "$("$CMP" --claude-dir "$T/claude" --shadow-dir "$T/shadow" --json | jq '.pairs|length')"
-check "compare: nothing paired is an answer, not an error" "Nothing paired yet." "$("$CMP" --claude-dir "$T/claude" --shadow-dir "$T/shadow" --since 0 | tail -n1)"
-set +e; "$CMP" >/dev/null 2>&1; a=$?; set -e
-check "compare: missing --shadow-dir exits 2" "2" "$a"
+FX="$ROOT/tests/fixtures/coord-report"
+T="$(mktemp -d -t coord-report-XXXXXX)"; trap 'rm -rf "$T"' EXIT
 
 # recorder + sweep
 mkdir -p "$T/sandbox" "$T/bin" "$T/home"; : > "$T/sandbox/.env.example"
