@@ -2096,7 +2096,8 @@ CONFIG  (precedence: shell env > <project>/.swarm/.env > <sandbox>/.env.example)
     WATCH_PR_POLL_SECS  60        periodic gh-poll backstop reap (0=off); see header comment
     WATCH_TIMER_TICK_SECS 2      seconds between timer-loop ticks (tests shorten it; issue #823)
     WATCH_ORPHAN_SWEEP_SECS 3600  periodic reap-orphan-worktrees.sh sweep for window-less worktrees (0=off); see header comment
-    WATCH_CONFLICT_BRIEF 1       an open PR (draft or ready; coordinator-held drafts excluded) that turns CONFLICTING gets swarm-merge.sh's resolve-conflicts brief, once per head commit (0=off; issue #656)
+    WATCH_CONFLICT_BRIEF 1       an open PR (draft or ready, sidelined worker included; coordinator-held drafts excluded) that turns CONFLICTING gets swarm-merge.sh's resolve-conflicts brief, once per head commit (0=off; issues #656, #1081)
+    WATCH_SIDELINED_CI_NOTE 1    a ready PR with red CI whose worker is sidelined gets one ci_failing inbox note per head commit (0=off; issue #1081)
     WATCH_READY_SWEEP_SECS 300   periodic ready-sweep.sh: re-run pr-ready.sh on drafts refused only for CI pending/unreadable (0=off; issue #602)
     WATCH_STALE_WAIT_CHECK 1     ready-sweep also flags drafts whose **Next:** line waits on an already-merged #N; one coord-inbox note each (0=off; issue #635)
     WATCH_STALE_CHECKOUT_SECS 3600  warn (coord-inbox note) when the runner checkout this watcher executes from is behind origin/<default>; local ref only, no fetch (0=off; issue #641)
@@ -2833,6 +2834,7 @@ WATCH_ORPHAN_SWEEP_SECS="${WATCH_ORPHAN_SWEEP_SECS:-3600}"
 REAP_ORPHAN="${REAP_ORPHAN:-$LLM_SWARM_DIR/scripts/reap-orphan-worktrees.sh}"
 # issue #656: queue the resolve-conflicts brief when a ready PR turns CONFLICTING.
 WATCH_CONFLICT_BRIEF="${WATCH_CONFLICT_BRIEF:-1}"
+WATCH_SIDELINED_CI_NOTE="${WATCH_SIDELINED_CI_NOTE:-1}"   # issue #1081
 # issue #602: retry drafts that pr-ready.sh refused only for CI pending/unreadable.
 WATCH_READY_SWEEP_SECS="${WATCH_READY_SWEEP_SECS:-300}"
 READY_SWEEP="${READY_SWEEP:-$LLM_SWARM_DIR/scripts/ready-sweep.sh}"
@@ -5159,8 +5161,10 @@ conflict_brief_pass_one() {
     # pr-ready.sh leaves a draft that conflicts after a sibling merges), but a
     # coordinator-held draft stays the coordinator's to resolve.
     [ "${PR_HOLD_CACHE[$pr]:-}" = "hold" ] && return 0
-    # A sidelined worker (issue #622) was set aside on purpose; a brief would wake it.
-    [ -e "$wt_dir/.swarm/sidelined" ] && return 0
+    # issue #1081: a sidelined worker (issue #622) is briefed too. Nothing else
+    # tells the coordinator its ready PR conflicts (five PRs sat 13-15h on
+    # corpusminder-spring), and the queued brief is exactly what
+    # sideline_wake_pass delivers when a slot is free. Once per head still holds.
     [ -n "$h" ] && [ "${CONFLICT_BRIEF_SENT[$pr]:-}" = "$h" ] && return 0
     worker_brief_pending "$wt_dir" && return 0
     # A comment-only hold (the body banner was rewritten away) counts too.
@@ -5175,6 +5179,42 @@ conflict_brief_pass_one() {
         2) log_event watch.conflict_brief "issue=$issue pr=$pr head=${h:0:8} action=already-queued" ;;
         *) log_event watch.conflict_brief "issue=$issue pr=$pr head=${h:0:8} action=requeue-failed" ;;
     esac
+}
+
+# sidelined_ci_failing_note <issue> <pr> <is_draft> <wt_dir> (issue #1081)
+#
+# A ready PR whose worker is sidelined (issue #622: no window, no brief) has
+# nobody watching its CI; ready_sweep_pass only notes parked DRAFTS, so a red
+# head sat 13-15h. Write ONE ci_failing inbox note per PR + head sha and queue
+# the doorbell file for ci_failing_ring_pass (never rings here). Drafts are
+# left to ready_sweep_pass, coordinator-held PRs to the coordinator. The dedup
+# entry drops when the head turns non-red or changes, so a re-broken PR notes
+# again. Caller has run pr_open_details_load.
+declare -gA SIDELINED_CI_NOTED=()   # issue #1081: pr -> head sha already noted red
+sidelined_ci_failing_note() {
+    local issue="$1" pr="$2" is_draft="$3" wt_dir="$4" m h b
+    [ -e "$wt_dir/.swarm/sidelined" ] || { unset "SIDELINED_CI_NOTED[$pr]" 2>/dev/null; return 0; }
+    [ "$is_draft" = "true" ] && return 0
+    if [ "${PR_CI_CACHE[$pr]:-none}" != "fail" ]; then
+        unset "SIDELINED_CI_NOTED[$pr]" 2>/dev/null
+        return 0
+    fi
+    [ "${PR_HOLD_CACHE[$pr]:-}" = "hold" ] && return 0
+    IFS=$'\t' read -r m h b <<< "${PR_MERGE_CACHE[$pr]:-}"
+    [[ "$h" =~ ^[0-9a-fA-F]{7,64}$ ]] || return 0
+    [ "${SIDELINED_CI_NOTED[$pr]:-}" = "$h" ] && return 0
+    if [ "$DRY_RUN" = "1" ]; then
+        echo "[DRY] would write coord-inbox ci_failing note for PR #$pr (sidelined iss-$issue, sha ${h:0:7})"
+        return 0
+    fi
+    if coord_inbox_write ci_failing "$(printf 'PR #%s (worker iss-%s, sidelined) has red CI on %s and nobody is watching it: the worker was sidelined, so no window or brief exists. Queue a fix brief with requeue.sh %s <brief-file> (the watcher wakes the worker when a slot is free) or push the fix yourself. One note per head sha.\n' "$pr" "$issue" "${h:0:7}" "$issue")"; then
+        log_event coord.inbox.write "trigger=ci_failing pr=$pr sha=$h sidelined=1"
+        mkdir -p "$CI_FAILING_RING_DIR" 2>/dev/null && : > "$CI_FAILING_RING_DIR/$pr-$h" 2>/dev/null || true
+        SIDELINED_CI_NOTED[$pr]="$h"
+    else
+        echo "[$(date +%T)] WARN: failed to write coord-inbox ci_failing note for sidelined PR #$pr" >&2
+    fi
+    return 0
 }
 
 pr_poll_pass() {
@@ -5270,12 +5310,17 @@ pr_poll_pass() {
                 fi
                 pr_flag_apply "$issue" "$want" "$why pr=$pr_number"
                 [ "$why" != "pr_done_idle" ] || pr_ci_green_note "$issue" "$pr_number"
+                if [ "$WATCH_SIDELINED_CI_NOTE" = "1" ] && [ -e "$wt_dir/.swarm/sidelined" ]; then
+                    pr_open_details_load
+                    sidelined_ci_failing_note "$issue" "$pr_number" "$is_draft" "$wt_dir"
+                fi
                 if [ "$WATCH_CONFLICT_BRIEF" = "1" ]; then
                     pr_open_details_load
                     conflict_brief_pass_one "$issue" "$pr_number" "$wt_dir"
                 fi
                 ;;
             MERGED|CLOSED)
+                unset "SIDELINED_CI_NOTED[$pr_number]" 2>/dev/null
                 pr_ci_green_markers_clear "$pr_number"
                 if ! pr_predates_worktree "$created_at" "$wt_dir"; then
                     clear_window_flag "iss-$issue" "🟡" "legacy_glyph pr=$pr_number"
