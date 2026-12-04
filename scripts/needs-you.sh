@@ -6,6 +6,7 @@
 #                    [--risk R] [--rec TEXT] [--default TEXT] [--url U] [--claim TEXT] (--check CMD | --check-source operator) [--project DIR]
 #   needs-you.sh done <label> [--project DIR]
 #   needs-you.sh verify <label> [--claim TEXT] [--project DIR]
+#                      (exit 4 = the label is already closed: not a passed check)
 #   needs-you.sh render [--json] [--write] [--project DIR]
 #   needs-you.sh check [--project DIR]
 #
@@ -276,7 +277,8 @@ next_letter() {
 
 # resolve_open <label-or-short>: sets label to the one open item it names.
 # 1. An exact full label (case-insensitive) acts on that item only: open -> it; already done -> say
-#    so, exit 0 (a retried `done` is a no-op, never a different item).
+#    so, exit 0 (a retried `done` is a no-op, never a different item). `verify` sets
+#    resolve_closed_ec=4 first: a closed item is not a passed check, so it exits 4.
 # 2. Only when no label matches exactly: short input = the LAST digits of the item number + the
 #    letter, prefix optional (42a, ui42a), among OPEN items only. Several matches: list them,
 #    exit 1; none: exit 2.
@@ -287,7 +289,8 @@ resolve_open() {
     state="$(jq -rs --arg l "$lc" '[.[] | select((.label | ascii_downcase) == $l)] | if length == 0 then "none" elif any(.[]; .done != true) then "open:" + (map(select(.done != true))[0].label) else "done" end' "$store")"
     case "$state" in
         open:*) label="${state#open:}"; return ;;
-        done) echo "needs-you.sh: $in is already done; nothing to do." >&2; exit 0 ;;
+        done) if [ "${resolve_closed_ec:-0}" -ne 0 ]; then echo "needs-you.sh: $in is already done, so there is nothing to verify (exit $resolve_closed_ec)." >&2; exit "$resolve_closed_ec"; fi
+              echo "needs-you.sh: $in is already done; nothing to do." >&2; exit 0 ;;
     esac
     m="$(jq -rs --arg i "$lc" '
         ($i | capture("^(?<p>[a-z]*)(?<n>[0-9]+)(?<l>[a-z]+)$")?) as $in
@@ -382,7 +385,7 @@ case "$cmd" in
         ;;
     verify)
         [ -n "$label" ] || die "verify needs a label (e.g. A1)"
-        resolve_open "$label"
+        resolve_closed_ec=4 resolve_open "$label"
         vcheck="$(jq -r --arg l "$label" 'select(.label == $l and .done != true) | .checkCmd // empty' "$store")"
         check_ec=0; check_out=""
         [ -z "$vcheck" ] || run_check "$vcheck"

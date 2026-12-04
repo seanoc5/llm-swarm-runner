@@ -112,6 +112,10 @@ check "...then ab" "500ab" "$(radd --url $SELF/pull/500)"
 "$NY" done 500aa --project "$R"
 check "a two-letter label closes by exact name and is not reused" "500ac" "$(radd --url $SELF/pull/500)"
 
+set +e; "$NY" verify 1042b --project "$R" >/dev/null 2>"$T/err"; ec=$?; set -e
+check "verify on a closed full label exits 4, not 0" "4" "$ec"
+check "...and says already done" "1" "$(grep -c 'already done' "$T/err")"
+
 "$NY" done A1 --project "$R"
 for l in $(rlabels | tr ',' ' '); do "$NY" done "$l" --project "$R"; done
 check "old labels still close by exact name" "" "$(rlabels)"
