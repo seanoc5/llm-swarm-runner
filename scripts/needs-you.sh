@@ -65,7 +65,7 @@
 # --url) and completes it on `done`. The local files are written either way, so
 # an outage never loses an item (a failed call warns on stderr and moves on).
 # Needs CMINDER_URL + CMINDER_API_KEY; optional CMINDER_FORUM_ID. The answers
-# come back through scripts/cminder-bridge.sh. render never calls corpusminder.
+# come back through scripts/cminder-answers.sh. render never calls corpusminder.
 set -euo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

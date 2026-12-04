@@ -2113,7 +2113,7 @@ CONFIG  (precedence: shell env > <project>/.swarm/.env > <sandbox>/.env.example)
     WATCH_STRANDED_BRIEF_SWEEP_SECS 60  periodic detection of a queued/claimed brief with no live iss-N window to drain it (0=off); see header comment (issue #448)
     WATCH_SIBLING_SWEEP_SECS 300  warn (coord-inbox watcher_dead) about sibling projects whose watcher died while they had recent workers (0=off); see header comment (issue #756)
     WATCH_RUNNER_HEALTH_SECS 300  flag an offline self-hosted CI runner while jobs queue: one coord-inbox runner_offline note per outage (0=off; issue #899)
-    WATCH_CMINDER_EVENTS_SECS 30  mirror coord-inbox items + worker outcomes to the swarm's corpusminder forum; only with NEEDS_YOU_BACKEND=corpusminder and CMINDER_EVENTS=1 (0=off; issue #862, docs/cminder-bridge.md)
+    WATCH_CMINDER_EVENTS_SECS 30  pull forum answers into the coord-inbox (NEEDS_YOU_BACKEND=corpusminder; issue #1078) and mirror inbox items + outcomes to the forum (also needs CMINDER_EVENTS=1; issue #862); 0=off, docs/cminder-bridge.md
     COORD_WAKE_LOCK_TIMEOUT_SECS 60  max wait to flock COORD_WAKE_LOCK before a wake gives up (see that lock's header comment)
     COORD_MODE          resident  resident = typed doorbell (default); split = the watcher starts short work runs via scripts/coord-work-run.sh and types nothing (issue #765, ADR 0006)
     COORD_SPLIT_TICK_SECS 5       split mode: how often the batch window / pending inbox is rechecked
@@ -2872,6 +2872,7 @@ CI_RUNNER_HEALTH="${CI_RUNNER_HEALTH:-$LLM_SWARM_DIR/scripts/ci-runner-health.sh
 # script itself checks, so the default path costs one process start per tick).
 WATCH_CMINDER_EVENTS_SECS="${WATCH_CMINDER_EVENTS_SECS:-30}"
 CMINDER_EVENTS_SCRIPT="${CMINDER_EVENTS_SCRIPT:-$LLM_SWARM_DIR/scripts/cminder-events.sh}"
+CMINDER_ANSWERS_SCRIPT="${CMINDER_ANSWERS_SCRIPT:-$LLM_SWARM_DIR/scripts/cminder-answers.sh}"
 # issue #622 — sidelining idle workers; see header comment.
 WATCH_SIDELINE_SECS="${WATCH_SIDELINE_SECS:-1800}"
 WATCH_SIDELINE_SWEEP_SECS="${WATCH_SIDELINE_SWEEP_SECS:-60}"
@@ -6253,9 +6254,15 @@ watcher_sibling_sweep_pass() {
 # slow or down corpusminder never delays this timer loop; it takes its own lock,
 # spools failed posts under .swarm/cminder-events-spool/ and retries them next time.
 cminder_events_pass() {
-    [ -x "$CMINDER_EVENTS_SCRIPT" ] || return 0
-    "$CMINDER_EVENTS_SCRIPT" sweep --project "$PROJECT_DIR" >/dev/null 2>&1 &
-    disown 2>/dev/null || true
+    if [ -x "$CMINDER_EVENTS_SCRIPT" ]; then
+        "$CMINDER_EVENTS_SCRIPT" sweep --project "$PROJECT_DIR" >/dev/null 2>&1 &
+        disown 2>/dev/null || true
+    fi
+    # issue #1078: the same tick pulls forum answers into the inbox (replaces cminder-bridge.sh).
+    if [ -x "$CMINDER_ANSWERS_SCRIPT" ]; then
+        "$CMINDER_ANSWERS_SCRIPT" poll --project "$PROJECT_DIR" >/dev/null 2>&1 &
+        disown 2>/dev/null || true
+    fi
 }
 
 # runner_health_sweep_pass
