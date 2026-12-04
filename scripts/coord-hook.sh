@@ -171,6 +171,15 @@ reply_text() {
     printf '%s' "$text"
 }
 
+# operator_text: the operator's last typed message from the transcript (string content or text
+# blocks; tool results are skipped), for the label-not-reused rule (issue #1074).
+operator_text() {
+    local tp
+    tp="$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null || true)"
+    [ -n "$tp" ] && [ -r "$tp" ] || return 0
+    jq -rs '[.[] | select(.type == "user") | .message.content | if type == "string" then . else ([.[]? | select(.type == "text") | .text] | join("\n")) end | select(length > 0)] | last // empty' "$tp" 2>/dev/null || true
+}
+
 # reply_lint_message: prints the block reason when the last reply fails
 # lint-coordinator-reply.sh (and logs the hit); nothing otherwise. The reply is
 # the hook input's last_assistant_message, else the last assistant text block
@@ -181,8 +190,19 @@ reply_lint_message() {
     [ "$active" = "true" ] || rm -f "$swarm/coord-lint-blocked" 2>/dev/null || true   # new reply chain
     text="$(reply_text)"
     [ -n "$text" ] || return 0
-    hits="$(printf '%s\n' "$text" | "$(cd "$(dirname "$0")" && pwd)/lint-coordinator-reply.sh" --project "$project" 2>/dev/null)" && return 0
+    local opfile="" opargs=()
+    if [ "${COORD_REPLY_LINT_LABEL:-block}" != "off" ]; then
+        opfile="$(mktemp "$swarm/.tmp.opmsg.XXXXXX" 2>/dev/null)" || opfile=""
+        if [ -n "$opfile" ]; then operator_text > "$opfile"; opargs=(--operator-msg "$opfile"); fi
+    fi
+    hits="$(printf '%s\n' "$text" | "$(cd "$(dirname "$0")" && pwd)/lint-coordinator-reply.sh" --project "$project" "${opargs[@]}" 2>/dev/null)" && { [ -z "$opfile" ] || rm -f "$opfile"; return 0; }
+    [ -z "$opfile" ] || rm -f "$opfile"
     [ -n "$hits" ] || return 0
+    # label-not-reused (issue #1074) blocks by default; COORD_REPLY_LINT_LABEL=warn logs only, off drops it.
+    if [ "${COORD_REPLY_LINT_LABEL:-block}" = "warn" ] && grep '^label-not-reused:' >/dev/null <<<"$hits"; then
+        log_event "coord.reply_lint.hit rules=label-not-reused"
+        hits="$(printf '%s\n' "$hits" | sed '/^label-not-reused:/d')"
+    fi
     # lede-identifier (issue #979), repeat-item (issue #980) and offer-to-act (issue #981) are warn-only by default:
     # warn logs the hit but never blocks; block treats it like any rule; off drops it.
     # COORD_REPLY_LINT_LEDE / COORD_REPLY_LINT_REPEAT / COORD_REPLY_LINT_OFFER / COORD_REPLY_LINT_ASK (ask-not-listed, issue #1017).
@@ -211,7 +231,7 @@ reply_lint_message() {
     fi
     : > "$blocked_file" 2>/dev/null || true
     log_event "coord.reply_lint.hit rules=$rules"
-    printf 'Reply lint failed (%s). The operator has already read your reply, so do NOT reprint it: answer with a short \"Correction:\" followed by only the fixed line(s) (if the screen changed wholesale, scripts/needs-you.sh render). Next time, check a draft first with scripts/lint-coordinator-reply.sh < draft. Rules: every operator action must carry its full command (fenced) or https URL plus click path in this reply; name the change itself (file, line, before and after), never "do it yourself" alone; never point at an earlier message, "above" or .swarm/needs-you.md; end with exactly one closing line. An issue never merges: write \"the fix PR for #N merges\" or \"#N closes\". Never use a bare \"1.\" list (the terminal renumbers it from 1): label every list A1, B1... Never refer to a carried-over item by a label, section number or \"from earlier\" alone: restate what it is, the options and your recommendation on this screen. Offending lines (fix only these): %s' \
+    printf 'Reply lint failed (%s). The operator has already read your reply, so do NOT reprint it: answer with a short \"Correction:\" followed by only the fixed line(s) (if the screen changed wholesale, scripts/needs-you.sh render). Next time, check a draft first with scripts/lint-coordinator-reply.sh < draft. Rules: every operator action must carry its full command (fenced) or https URL plus click path in this reply; name the change itself (file, line, before and after), never "do it yourself" alone; never point at an earlier message, "above" or .swarm/needs-you.md; end with exactly one closing line. An issue never merges: write \"the fix PR for #N merges\" or \"#N closes\". Never use a bare \"1.\" list (the terminal renumbers it from 1): label every list A1, B1... Answers to labelled items from the operator reuse their label (M1.a); explanation bullets get no label. Never refer to a carried-over item by a label, section number or \"from earlier\" alone: restate what it is, the options and your recommendation on this screen. Offending lines (fix only these): %s' \
         "$rules" "$(printf '%s' "$hits" | sed -n 1,3p | tr '\n' '|')"
 }
 

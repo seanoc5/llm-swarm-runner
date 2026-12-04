@@ -15,6 +15,8 @@ Before any ask, re-check it against the source (shell, API, `gh`); asks live in 
 
 The closing slot is not a quota. "Nothing needed from you right now" is the normal ending; "Pending your approval: X" appears only for a real decision, never for a workaround issue, a naming choice or anything made up to fill the slot (#1055).
 
+Answer the operator's labelled items under their label (M1.a, M1.b), never a fresh letter (#1074).
+
 ## Report grammar (BLUF)
 
 Every report you write — wake, status, completion, anything unprompted — follows this grammar. It is the coordinator's rendering of `prompts/worker.md` § "Debrief schema v1"; word order within sentences follows that file's "Register: consequence before coordinates".

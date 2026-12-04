@@ -4,8 +4,10 @@
 # says WAKE (issue #1087; the corpusminder side is corpusminder-spring #3625,
 # docs/api/swarm-integration.md section 11).
 #
-#   cminder-wake-gate.sh poll  [--project DIR]   fetch new decisions into .swarm/
-#   cminder-wake-gate.sh check [--project DIR]   print the verdict for the inbox items
+#   cminder-wake-gate.sh poll  [--project DIR]   fetch new decisions into .swarm/ (the only
+#                                                command that calls corpusminder; the watcher
+#                                                runs it in its detached events pass)
+#   cminder-wake-gate.sh check [--project DIR]   print the verdict (cached, no network) for the inbox items
 #                                                not yet rung for: ring | wait | record
 #   cminder-wake-gate.sh ring  [--project DIR]   a doorbell is going out now: print the
 #                                                WAKE briefs (maybe nothing), log the
@@ -38,8 +40,8 @@
 # cminder-wake-poll (last poll result), cminder-wake-gate-state (gate on/off/unknown),
 # cminder-wake-done (inbox file names already rung for or skipped), cminder-wake-ringing
 # (names a ring is delivering; moved to done by commit).
-# Knobs: CMINDER_WAKE_GATE_TIMEOUT_SECS (300), CMINDER_WAKE_GATE_POLL_SECS (10, the
-# least time between polls from check), CMINDER_WAKE_GATE_HTTP_TIMEOUT_SECS (5),
+# Knobs: CMINDER_WAKE_GATE_TIMEOUT_SECS (300), CMINDER_WAKE_GATE_STALE_SECS (120, how old the
+# last poll may be before check/ring/skip fail open with reason=poll_stale), CMINDER_WAKE_GATE_HTTP_TIMEOUT_SECS (5),
 # CMINDER_WAKE_GATE_STATE_SECS (300, how long the gate on/off answer is trusted),
 # CMINDER_WAKE_GATE_BRIEF_MAX_CHARS (2000).
 #
@@ -84,7 +86,7 @@ state_file="$swarm_dir/cminder-wake-gate-state"
 done_file="$swarm_dir/cminder-wake-done"
 ringing_file="$swarm_dir/cminder-wake-ringing"
 timeout_s="${CMINDER_WAKE_GATE_TIMEOUT_SECS:-300}"
-poll_every="${CMINDER_WAKE_GATE_POLL_SECS:-10}"
+stale_s="${CMINDER_WAKE_GATE_STALE_SECS:-120}"
 http_timeout="${CMINDER_WAKE_GATE_HTTP_TIMEOUT_SECS:-5}"
 state_secs="${CMINDER_WAKE_GATE_STATE_SECS:-300}"
 brief_max="${CMINDER_WAKE_GATE_BRIEF_MAX_CHARS:-2000}"
@@ -136,8 +138,8 @@ refresh_gate_state() {
     printf '%s %s\n' "$st" "$now" > "$state_file" 2>/dev/null || true
 }
 
-# One poll of the decisions feed, under a lock (the watcher's events pass and a
-# check may overlap). Writes "ok <epoch>" or "error <reason> <epoch>" to poll_file.
+# One poll of the decisions feed, under a lock (two events passes may overlap).
+# Writes "ok <epoch>" or "error <reason> <epoch>" to poll_file.
 poll() {
     local lock="$swarm_dir/cminder-wake-gate.lock"
     exec 8>"$lock" || return 0
@@ -203,8 +205,10 @@ pending_items() {
 }
 
 # classify: sets FAIL (fallback reason or empty), WAKE_IDS, OTHER_IDS, WAITING,
-# EXPIRED, ITEMS (names) for the pending items. Polls first when the last poll is
-# older than CMINDER_WAKE_GATE_POLL_SECS.
+# EXPIRED, ITEMS (names) for the pending items. Never polls (issue #1109): it reads
+# what the last "poll" left behind, so the watcher tick and the doorbell never wait on
+# corpusminder. A poll older than CMINDER_WAKE_GATE_STALE_SECS fails open; no poll
+# yet means every item is still waiting for its decision.
 classify() {
     FAIL=""; WAKE_IDS=""; OTHER_IDS=""; WAITING=0; EXPIRED=0; ITEMS=""
     local now last_at=0 st name mtime hit pending
@@ -219,11 +223,10 @@ classify() {
     read -r p_state p_reason p_at 2>/dev/null < "$poll_file" || p_state=""
     [ "$p_state" = ok ] && last_at="$p_reason" || last_at="${p_at:-0}"
     [[ "$last_at" =~ ^[0-9]+$ ]] || last_at=0
-    if [ $((now - last_at)) -ge "$poll_every" ]; then
-        poll
-        read -r p_state p_reason p_at 2>/dev/null < "$poll_file" || p_state=""
+    if [ -n "$p_state" ]; then
+        if [ "$p_state" != ok ]; then FAIL="${p_reason:-no_poll}"; return 0; fi
+        if [ $((now - last_at)) -ge "$stale_s" ]; then FAIL="poll_stale"; return 0; fi
     fi
-    if [ "$p_state" != ok ]; then FAIL="${p_reason:-no_poll}"; return 0; fi
     read -r st _ 2>/dev/null < "$state_file" || st=unknown
     if [ "$st" = off ]; then FAIL="gate_off"; return 0; fi
     while read -r mtime name; do
