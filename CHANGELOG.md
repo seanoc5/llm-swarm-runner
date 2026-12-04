@@ -10,6 +10,7 @@ style when they are written.
 ## [Unreleased]
 
 ### Added
+- Split mode now gives the operator a quiet signal when a work run adds a Needs-you item: `scripts/operator-signal.sh` sets the tmux option `@swarm_signal` (shown in the status line) and a `display-message` on attached clients, once per run and never in the conversation pane; the operator's next message clears it. `operator-signal.sh <project> --text LINE` does the same for a finished util-pane job. `COORD_SIGNAL=0` disables. (#1083)
 
 - The swarm no longer merges a PR with a failed check. corpusminder-spring #3204 was merged by a plain `swarm-merge.sh` call with Integration (Testcontainers) red on its final head: plain merges never looked at CI, and these repos' plan has no branch protection. New `scripts/merge-ci-gate.sh` runs in every merge path (`swarm-merge.sh` plain and `--auto-*` as Gate 13, `worker-merge.sh` as Gate 7) and refuses any check that ran on the head and failed (failure, timed out, startup failure, cancelled after it started); skipped and neutral don't count, and a passing re-run on the same head clears a flake. CI age is not checked (#1053: a clean rebase merges on the last green). Interim until merging moves into corpusminder (corpusminder-spring #3620, #1086). Raw `gh pr merge` and the web UI still bypass every gate.
 - `scripts/count-bare-list-replies.sh` reports how many saved Claude Code replies contain a bare numbered list (replies, bare count, percent; optional date window), so the Stop hook can be judged before vs after. (#800)

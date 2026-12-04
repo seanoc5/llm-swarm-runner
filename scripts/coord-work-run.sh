@@ -137,6 +137,8 @@ finish() {
     # An ok run clears the retry marker written at the start; anything else
     # leaves it for the watcher's back-off retry.
     [ "$status" = ok ] && rm -f "$RUN_DIR/retry-from"
+    # One quiet operator signal per run (issue #1083), after the run left its list: tmux only, never a pane.
+    [ -x "$SCRIPT_DIR/operator-signal.sh" ] && "$SCRIPT_DIR/operator-signal.sh" "$PROJECT_DIR" 9>&- >/dev/null 2>&1 || true
     [ -n "$SYS_FILE" ] && rm -f "$SYS_FILE"
     [ -n "${FIFO_DIR:-}" ] && rm -rf "$FIFO_DIR"
     return 0

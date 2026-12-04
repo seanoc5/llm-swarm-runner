@@ -44,7 +44,7 @@ GH_TIMEOUT="${GH_TIMEOUT:-10}"
 # render time. <iss>/<pr>/<today>/<time> are substituted by us. Angle
 # brackets (not braces) so the literal default below doesn't get eaten
 # by bash's ${...} parameter expansion.
-STATUS_FORMAT="${STATUS_FORMAT:-#[fg=cyan]iss:<iss> #[fg=green]pr:<pr> #[fg=yellow]closed-today:<today> #[fg=default]<time> }"
+STATUS_FORMAT="${STATUS_FORMAT:-#[fg=red,bold]#{@swarm_signal} #[default]#[fg=cyan]iss:<iss> #[fg=green]pr:<pr> #[fg=yellow]closed-today:<today> #[fg=default]<time> }"
 
 # --- Validation --------------------------------------------------------------
 command -v gh >/dev/null   || { echo "ERROR: gh not on PATH"   >&2; exit 1; }
