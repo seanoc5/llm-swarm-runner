@@ -110,7 +110,7 @@ rings no doorbell, so nothing is recorded there.
 
 The wake-report scoring scripts (`score-wake-report.sh`, `compare-wake-reports.sh`, #863) were removed in #1119; recover them from git history at commit b5e34ed.
 
-Tests: `tests/test-cminder-backend.sh` (curl is stubbed; no network).
+Tests: `tests/test-cminder-backend.sh` (curl is stubbed; no network), `tests/test-coord-report-record.sh` (recorder, sweep, Stop hook).
 
 ## Wake gate: ring the coordinator only when corpusminder says WAKE (issue #1087)
 
