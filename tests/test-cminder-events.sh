@@ -124,3 +124,5 @@ check "the failure is logged" "1" "$(grep -c 'rejected with 422' "$P/.swarm/cmin
 echo ok > "$STATUS_FILE"
 "$EV" sweep --project "$P"
 check "a rejected item is not retried" "8" "$(calls)"
+# issue #1097: the API key must never appear in curl's argv (visible in ps / systemctl status)
+check "the API key is not in any curl argv" "0" "$(grep -c "test-api-key-0001\|Bearer" "$CALLS" || true)"
