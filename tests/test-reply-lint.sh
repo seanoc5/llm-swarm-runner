@@ -443,7 +443,7 @@ check "offer: block mode blocks" "block" "$(ostop env COORD_REPLY_LINT_OFFER=blo
 W="$T/wproj"; mkdir -p "$W/.swarm"; printf '# Needs you\n- **A1** stub\n' > "$W/.swarm/needs-you.md"
 wstop() {   # <stop_hook_active>
     jq -n --rawfile m "$FX/clean-render.txt" --argjson a "$1" '{last_assistant_message: $m, stop_hook_active: $a}' \
-        | CLAUDE_PROJECT_DIR="$W" COORD_HOOK_STATE=0 "$HOOK" Stop
+        | env -u NEEDS_YOU_BACKEND ${BK:+NEEDS_YOU_BACKEND=$BK} CLAUDE_PROJECT_DIR="$W" COORD_HOOK_STATE=0 "$HOOK" Stop
 }
 out="$(wstop false)"
 check "hand-written needs-you.md blocks the stop" "block" "$(jq -r .decision <<<"$out")"
@@ -455,6 +455,14 @@ check "file backend: no forum sentence" "no" "$got"
 printf 'NEEDS_YOU_BACKEND=corpusminder\n' > "$W/.swarm/.env"
 case "$(jq -r .reason <<<"$(wstop false)")" in *"never reaches the forum"*) got=yes ;; *) got=no ;; esac
 check "corpusminder backend: reason says the forum sees nothing (#1055)" "yes" "$got"
+for form in 'NEEDS_YOU_BACKEND=corpusminder' 'export NEEDS_YOU_BACKEND=corpusminder' 'NEEDS_YOU_BACKEND="corpusminder"' "NEEDS_YOU_BACKEND='corpusminder'"; do
+    printf '%s\n' "$form" > "$W/.swarm/.env"
+    case "$(jq -r .reason <<<"$(wstop false)")" in *"never reaches the forum"*) got=yes ;; *) got=no ;; esac
+    check "corpusminder from .env form [$form] (#1062)" "yes" "$got"
+done
+rm -f "$W/.swarm/.env"
+case "$(jq -r .reason <<<"$(BK=corpusminder wstop false)")" in *"never reaches the forum"*) got=yes ;; *) got=no ;; esac
+check "corpusminder from the environment variable (#1062)" "yes" "$got"
 rm -f "$W/.swarm/.env"
 check "...but never blocks the continuation (no loop)" "" "$(wstop true)"
 rm -f "$W/.swarm/needs-you.md"
