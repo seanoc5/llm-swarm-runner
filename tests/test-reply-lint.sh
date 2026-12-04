@@ -298,6 +298,8 @@ check "mixed (#1080): list labels plus a PR-derived label is a hit" "mixed-label
 check "mixed (#1080): list labels alone pass" "" "$(printf -- '- **A1** Merge it.\n- **A2** Skip it.\n' | mix)"
 check "mixed (#1080): PR numbers with # and URLs are no label" "" "$(printf -- '- **A1** Merge #3377 (https://github.com/o/r/pull/3377).\n' | mix)"
 check "mixed (#1080): seven list labels is a hit" "mixed-labels" "$(printf -- '- **A1** a\n- **A2** b\n- **A3** c\n- **B1** d\n- **B2** e\n- **B3** f\n- **C1** g\n' | mix)"
+check "mixed (#1080): durations like 24h or 500ms are no label" "" "$(printf -- '- **A1** Wait 24h or 500ms.\n' | mix)"
+check "ask (#1080): a unit (5pm) or line #3 is no PR reference" "ask-not-listed" "$(printf 'Pending your approval: restart at 5pm, line #3 (yes/no)\n' | ask)"
 
 # ── label-not-reused + dup-label sub-labels (issue #1074) ────────────────────
 OPM="$T/opmsg"; printf 'm1: what is X?\nm2: and Y?\n' > "$OPM"
