@@ -292,6 +292,22 @@ check "ask: a Pending-approval line naming a Needs-you label passes" "" "$(print
 check "ask: 'Nothing needed from you' passes" "" "$(printf 'Nothing needed from you right now\n' | ask)"
 check "ask: a Pending-approval line inside a fence is ignored" "" "$(printf '```\nPending your approval: deploy\n```\n' | ask)"
 
+# ── label-not-reused + dup-label sub-labels (issue #1074) ────────────────────
+OPM="$T/opmsg"; printf 'm1: what is X?\nm2: and Y?\n' > "$OPM"
+reuse() { "$LINT" --only label-not-reused --operator-msg "$OPM" | cut -d: -f1 | sort -u | paste -sd, -; }
+check "label-not-reused: answering m1 with N1 is a hit" "label-not-reused" "$(printf -- '- **N1** X is fine\n' | reuse)"
+check "label-not-reused: 'N1:' head is a hit" "label-not-reused" "$(printf 'N1: X is fine\n' | reuse)"
+check "label-not-reused: M1.a passes" "" "$(printf -- '- **M1.a** X is fine\nM2-b: Y too\nM1.b: more\n' | reuse)"
+check "label-not-reused: bare prose 'H2 is slow' is no label" "" "$(printf 'H2 is slow today.\n' | reuse)"
+check "label-not-reused: fenced N1 ignored" "" "$(printf '```\nN1: x\n```\n' | reuse)"
+check "label-not-reused: skipped without --operator-msg" "" "$(printf -- '- **N1** x\n' | "$LINT" --only label-not-reused)"
+check "label-not-reused: M1.a answers plus a new A1 list passes" "" "$(printf -- '- **M1.a** x\n- **A1** decide Z\n' | reuse)"
+printf 'your B2 - yes, and see v2 and x86\n' > "$OPM"
+check "label-not-reused: operator 'your B2' / mid-line v2 are no labels" "" "$(printf -- '- **A1** new decision\n' | reuse)"
+printf 'please explain\n' > "$OPM"
+check "label-not-reused: operator used no labels -> any list passes" "" "$(printf -- '- **A1** x\n' | reuse)"
+check "dup-label: M1.a and M1.b in one reply pass" "" "$(printf -- '- **M1.a** x\n- **M1.b** y\nM1.a2: z\n' | "$LINT" --only dup-label)"
+
 # ── Stop hook ────────────────────────────────────────────────────────────────
 H="$T/hproj"; mkdir -p "$H/.swarm/coord-inbox"
 stop() {   # <fixture> <stop_hook_active>  (mode from HM: resident|split)
