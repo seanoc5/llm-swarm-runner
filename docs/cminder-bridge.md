@@ -144,9 +144,12 @@ above needs, including `CMINDER_EVENTS=1`) the watcher follows those decisions:
 
 How it works: `scripts/cminder-wake-gate.sh` matches each unarchived coord-inbox file
 (by file name, the `eventKey` the mirror posted) to a decision's `eventKeys`. It polls
-`GET /api/v1/forums/$CMINDER_FORUM_ID/swarm-wake-decisions?after=<cursor>` right after
-each events sweep and, at most every `CMINDER_WAKE_GATE_POLL_SECS` (10), when a doorbell
-is about to ring. The cursor is rewound 10 seconds per poll and rows are de-duplicated by
+`GET /api/v1/forums/$CMINDER_FORUM_ID/swarm-wake-decisions?after=<cursor>` only in the
+watcher's detached events pass, right after each events sweep. The doorbell path (`check`,
+`ring`, `skip`) never calls corpusminder: it reads the cached result, so a slow corpusminder
+cannot stall the watcher loop (issue #1109). A cached poll older than
+`CMINDER_WAKE_GATE_STALE_SECS` (120) or a failed one fails open (`poll_stale`, or the error
+reason); before the first poll, new items simply wait for their decision. The cursor is rewound 10 seconds per poll and rows are de-duplicated by
 id. The doorbell check sits in the watcher's single hold gate (`coord_wake_hold_reason`), so
 every wake path that announces inbox items is covered; `llm-start.sh` adds the brief at
 delivery. State lives in `.swarm/`: `cminder-wake-cursor`, `cminder-wake-decisions.jsonl`
