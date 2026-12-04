@@ -429,6 +429,18 @@ approval_reminder_pass; approval_reminder_pass; approval_reminder_pass
 check "#1046 B: watcher restarted 8h into an approval: ONE catch-up reminder, not a burst" "1" "$(wc -l < "$T/remind-out" | tr -d ' ')"
 APPROVAL_AGE=""; approval_reminder_pass
 check "#1046 B: answered approval clears the schedule" "no" "$([ -e "$APPROVAL_REMIND_STATE_FILE" ] && echo yes || echo no)"
+# #1049: a command with arguments works, and a failing command is logged
+rm -f "$APPROVAL_REMIND_STATE_FILE" "$T/remind-out"; : > "$EV"
+printf '#!/bin/sh\necho "$1 $2|$3" >> "%s"\n' "$T/remind-out" > "$RC"
+WATCH_OPERATOR_REMIND_CMD="$RC -u critical"
+APPROVAL_AGE=28800; approval_reminder_pass
+check "#1049: reminder command with arguments receives its args and the message" "1" "$(grep -c '^-u critical|Approval waiting' "$T/remind-out" 2>/dev/null || true)"
+check "#1049: successful reminder command logs no failure" "0" "$(grep -c watch.remind_cmd_failed "$EV" || true)"
+rm -f "$APPROVAL_REMIND_STATE_FILE"; : > "$EV"
+WATCH_OPERATOR_REMIND_CMD="$T/no-such-cmd -u critical"
+approval_reminder_pass
+check "#1049: failing reminder command logs watch.remind_cmd_failed" "1" "$(grep -c watch.remind_cmd_failed "$EV" || true)"
+APPROVAL_AGE=""; approval_reminder_pass
 WATCH_OPERATOR_REMIND_CMD=""
 
 # ── #1046 C: merged PR clears blocked:pr-N ───────────────────────────────────

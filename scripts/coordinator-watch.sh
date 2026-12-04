@@ -2035,7 +2035,8 @@
 #                           approval ages WAKE_SECS x1, x2, x4, x8 (45 min, 1.5 h, 3 h,
 #                           6 h), then every 6 h: approval.reminder event,
 #                           .swarm/approval-reminders.log, and WATCH_OPERATOR_REMIND_CMD
-#                           "<message>" when set (a push/mail hook). 0=off.
+#                           "<message>" when set (a push/mail hook; run via sh, so it may
+#                           carry arguments; failure logs watch.remind_cmd_failed). 0=off.
 #   WATCH_BLOCKED_PR_SWEEP_SECS=600
 #                           (#1046 C) When PR N of a `blocked:pr-N` issue label is merged,
 #                           remove it (and `blocked` once no blocked:pr-* is left) and ring
@@ -13036,7 +13037,13 @@ approval_reminder_pass() {
         echo "[DRY] would remind operator: $msg"
     else
         printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$msg" >> "$APPROVAL_REMIND_LOG" 2>/dev/null || true
-        [ -z "${WATCH_OPERATOR_REMIND_CMD:-}" ] || timeout 30 "$WATCH_OPERATOR_REMIND_CMD" "$msg" >/dev/null 2>&1 || true
+        # Run via sh so a value with arguments ("notify-send -u critical") works; the
+        # message is passed as $1, never spliced into the command text (#1049).
+        if [ -n "${WATCH_OPERATOR_REMIND_CMD:-}" ]; then
+            local rc=0
+            timeout 30 sh -c "$WATCH_OPERATOR_REMIND_CMD \"\$1\"" sh "$msg" >/dev/null 2>&1 || rc=$?
+            [ "$rc" = 0 ] || log_event watch.remind_cmd_failed "exit=$rc cmd=$WATCH_OPERATOR_REMIND_CMD"
+        fi
     fi
     printf '%s %s\n' "$start" "$sent" > "$state" 2>/dev/null || true
 }
