@@ -64,7 +64,10 @@
 # `SWARM_SELF_REVIEW` marker comments already posted on the PR (one per
 # prior round — self-review-pr.sh --post --force always adds a fresh
 # comment, never edits one in place). Once that count reaches
-# WORKER_SELF_REVIEW_MAX_ROUNDS (default 3), this script stops calling
+# the cap for the PR's effective rating (issue #1064: high =
+# WORKER_SELF_REVIEW_MAX_ROUNDS default 3; medium =
+# WORKER_SELF_REVIEW_MAX_ROUNDS_MEDIUM default 1; low, only reviewed under
+# GREEN_REVIEW=1, = WORKER_SELF_REVIEW_MAX_ROUNDS_LOW default 1), this script stops calling
 # self-review-pr.sh — the fand-etl PR #1063 incident (2026-09-25/26) ran ~15
 # rounds over 2h15m for 23 mostly-cosmetic follow-up commits with no stop
 # condition. The worker is expected to fold any remaining findings into the
@@ -635,7 +638,14 @@ case "$REVIEW_KIND" in
             echo "pr-ready: WARN: no BLIND_MERGE_RISK marker found on PR #$PR's body — treating as medium (fail toward requiring review)" >&2
             RISK="medium"
         fi
-        MAX_ROUNDS="${WORKER_SELF_REVIEW_MAX_ROUNDS:-3}"
+        # issue #1064: the cap follows the EFFECTIVE rating ($RISK, already
+        # bumped by risk-floor.sh --apply): high keeps WORKER_SELF_REVIEW_MAX_ROUNDS
+        # (3), medium and low (only reviewed under GREEN_REVIEW=1) default to 1.
+        case "$RISK" in
+            low)    CAP_VAR=WORKER_SELF_REVIEW_MAX_ROUNDS_LOW;    MAX_ROUNDS="${WORKER_SELF_REVIEW_MAX_ROUNDS_LOW:-1}" ;;
+            medium) CAP_VAR=WORKER_SELF_REVIEW_MAX_ROUNDS_MEDIUM; MAX_ROUNDS="${WORKER_SELF_REVIEW_MAX_ROUNDS_MEDIUM:-1}" ;;
+            *)      CAP_VAR=WORKER_SELF_REVIEW_MAX_ROUNDS;        MAX_ROUNDS="${WORKER_SELF_REVIEW_MAX_ROUNDS:-3}" ;;
+        esac
         if [ "${WORKER_SELF_REVIEW:-1}" = "0" ]; then
             # Checked HERE, before ever invoking self-review-pr.sh, rather
             # than relying on its own exit-4 "skipped" path: --force below
@@ -649,7 +659,7 @@ case "$REVIEW_KIND" in
             # its actual job once we've already decided to run.
             echo "pr-ready: self-review skipped (WORKER_SELF_REVIEW=0) — readying anyway. Flag this in your handoff."
         elif [ "$MAX_ROUNDS" = "0" ]; then
-            echo "pr-ready: self-review disabled (WORKER_SELF_REVIEW_MAX_ROUNDS=0) — readying anyway. Flag this in your handoff."
+            echo "pr-ready: self-review disabled ($CAP_VAR=0) — readying anyway. Flag this in your handoff."
         else
             # Round count is read from the PR itself (prior SWARM_SELF_REVIEW
             # marker comments), not from this process's own memory — each
@@ -684,7 +694,7 @@ case "$REVIEW_KIND" in
                 MAX_ROUNDS=$((ROUNDS_DONE + 1))
             fi
             if [ "$ROUNDS_DONE" -ge "$MAX_ROUNDS" ]; then
-                echo "pr-ready: self-review round cap reached ($ROUNDS_DONE/$MAX_ROUNDS rounds already posted on PR #$PR, WORKER_SELF_REVIEW_MAX_ROUNDS=$MAX_ROUNDS) — not running another round."
+                echo "pr-ready: self-review round cap reached ($ROUNDS_DONE/$MAX_ROUNDS rounds already posted on PR #$PR, $CAP_VAR=$MAX_ROUNDS) — not running another round."
                 echo "          Move any remaining findings into the PR body's ## Follow-up suggestions block instead of another commit."
                 # Skipping the round must not also skip the gate: check the
                 # LATEST posted verdict (same capture pattern as

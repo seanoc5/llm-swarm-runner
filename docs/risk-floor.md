@@ -34,7 +34,7 @@ All raise the floor to 🟡. Patterns are extended regexes on the repo-relative 
 
 ## Optional 🟢 review
 
-`GREEN_REVIEW=1` (default `0`) makes `pr-ready.sh` run the same self-review for a 🟢 PR that it runs for 🟡, using `GREEN_REVIEW_MODEL` (default `haiku`). BLOCK refuses to ready; caveats are posted but don't block. It shares the 🟡 machinery, so `WORKER_SELF_REVIEW=0` and `WORKER_SELF_REVIEW_MAX_ROUNDS` still apply. With the setting off, behaviour is unchanged.
+`GREEN_REVIEW=1` (default `0`) makes `pr-ready.sh` run the same self-review for a 🟢 PR that it runs for 🟡, using `GREEN_REVIEW_MODEL` (default `haiku`). BLOCK refuses to ready; caveats are posted but don't block. It shares the 🟡 machinery, so `WORKER_SELF_REVIEW=0` still applies, and it is capped by `WORKER_SELF_REVIEW_MAX_ROUNDS_LOW` (default 1 round, issue #1064). Round caps follow the effective rating (after the floor): 🔴 `WORKER_SELF_REVIEW_MAX_ROUNDS` (3), 🟡 `WORKER_SELF_REVIEW_MAX_ROUNDS_MEDIUM` (1), 🟢 `..._LOW` (1, only with `GREEN_REVIEW=1`; by default a 🟢 gets no LLM review at all). With the setting off, behaviour is unchanged.
 
 ## Trying new rules on history
 

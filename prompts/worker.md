@@ -422,8 +422,7 @@ review. The verdict's first line is `APPROVE`, `APPROVE_WITH_CAVEATS: <text>`
 unavailable, pipe `$LLM_SWARM_DIR/prompts/skill-self-review.md` + the PR
 title/body + `gh pr diff <N>` into `claude -p` and read the first line.
 
-**Round cap:** capped at `WORKER_SELF_REVIEW_MAX_ROUNDS` (standard env
-precedence; default 3, 0 = disabled). `pr-ready.sh` counts prior
+**Round cap:** 🔴 3 rounds, 🟡 1 (`WORKER_SELF_REVIEW_MAX_ROUNDS[_MEDIUM]`; 0 = off). `pr-ready.sh` counts prior
 `SWARM_SELF_REVIEW` marker comments and refuses another round past the
 cap. Past the cap, fold remaining findings into `## Follow-up
 suggestions` instead of more commits (issue #473: a fand-etl PR ran ~15

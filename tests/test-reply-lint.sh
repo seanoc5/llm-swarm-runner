@@ -459,7 +459,7 @@ check "offer: block mode blocks" "block" "$(ostop env COORD_REPLY_LINT_OFFER=blo
 W="$T/wproj"; mkdir -p "$W/.swarm"; printf '# Needs you\n- **A1** stub\n' > "$W/.swarm/needs-you.md"
 wstop() {   # <stop_hook_active>
     jq -n --rawfile m "$FX/clean-render.txt" --argjson a "$1" '{last_assistant_message: $m, stop_hook_active: $a}' \
-        | CLAUDE_PROJECT_DIR="$W" COORD_HOOK_STATE=0 "$HOOK" Stop
+        | env -u NEEDS_YOU_BACKEND ${BK:+NEEDS_YOU_BACKEND=$BK} CLAUDE_PROJECT_DIR="$W" COORD_HOOK_STATE=0 "$HOOK" Stop
 }
 out="$(wstop false)"
 check "hand-written needs-you.md blocks the stop" "block" "$(jq -r .decision <<<"$out")"
@@ -471,6 +471,14 @@ check "file backend: no forum sentence" "no" "$got"
 printf 'NEEDS_YOU_BACKEND=corpusminder\n' > "$W/.swarm/.env"
 case "$(jq -r .reason <<<"$(wstop false)")" in *"never reaches the forum"*) got=yes ;; *) got=no ;; esac
 check "corpusminder backend: reason says the forum sees nothing (#1055)" "yes" "$got"
+for form in 'NEEDS_YOU_BACKEND=corpusminder' 'export NEEDS_YOU_BACKEND=corpusminder' 'NEEDS_YOU_BACKEND="corpusminder"' "NEEDS_YOU_BACKEND='corpusminder'"; do
+    printf '%s\n' "$form" > "$W/.swarm/.env"
+    case "$(jq -r .reason <<<"$(wstop false)")" in *"never reaches the forum"*) got=yes ;; *) got=no ;; esac
+    check "corpusminder from .env form [$form] (#1062)" "yes" "$got"
+done
+rm -f "$W/.swarm/.env"
+case "$(jq -r .reason <<<"$(BK=corpusminder wstop false)")" in *"never reaches the forum"*) got=yes ;; *) got=no ;; esac
+check "corpusminder from the environment variable (#1062)" "yes" "$got"
 rm -f "$W/.swarm/.env"
 check "...but never blocks the continuation (no loop)" "" "$(wstop true)"
 rm -f "$W/.swarm/needs-you.md"
@@ -490,4 +498,28 @@ echo two > "$LS/prompts/coordinator.md"
 case "$(lstop | jq -r .reason)" in *"Coordinator prompt changed"*"Standing list"*) got=yes ;; *) got=no ;; esac
 check "changed prompt: one nudge naming the Standing list" "yes" "$got"
 check "...and it does not repeat for the same change" "" "$(lstop)"
+
+# ── issue #1091: one-line quiet wake when the list is unchanged ──────────────
+QW="$T/qwproj"; mkdir -p "$QW/.swarm"
+"$NY" add --check-source operator --background "$BG" --project "$QW" --title "Review the carve plan" --do 'Say `go`' >/dev/null
+"$NY" render --write --project "$QW" >/dev/null   # the last full render stamps .swarm/needs-you.rendered
+check "#1091 unchanged list, one-line quiet wake: clean (whole lint)" "" "$("$LINT" --project "$QW" < "$FX/clean-quiet-wake.txt")"
+check "#1091 the quiet wake is 2 lines" "2" "$(grep -c . "$FX/clean-quiet-wake.txt")"
+sleep 1; "$NY" add --check-source operator --background "$BG" --project "$QW" --title "Second item" --do 'Say `no`' >/dev/null   # list changes after the render
+check "#1091 list changed since the last render + 'unchanged' claim: quiet-stale" "quiet-stale" "$("$LINT" --project "$QW" < "$FX/clean-quiet-wake.txt" | cut -d: -f1 | sort -u)"
+"$NY" render --project "$QW" >/dev/null
+check "#1091 after a full render the quiet wake is clean again" "" "$("$LINT" --project "$QW" < "$FX/clean-quiet-wake.txt")"
+# verify rewrites needs-you.md (new timestamps) but the list is unchanged: a quiet wake stays clean
+sleep 1; "$NY" verify A1 --project "$QW" >/dev/null 2>&1 || "$NY" verify "$("$NY" render --json --project "$QW" | jq -r '.[0].label')" --project "$QW" >/dev/null
+check "#1091 render, then verify, then quiet wake: clean" "" "$("$LINT" --project "$QW" < "$FX/clean-quiet-wake.txt")"
+"$NY" done "$("$NY" render --json --project "$QW" | jq -r '.[1].label')" --project "$QW" >/dev/null
+check "#1091 an item closed after the render: quiet-stale" "quiet-stale" "$("$LINT" --project "$QW" < "$FX/clean-quiet-wake.txt" | cut -d: -f1 | sort -u)"
+check "#1091 quiet-stale without --project stays silent" "" "$("$LINT" < "$FX/clean-quiet-wake.txt")"
+# the hook logs a lint-clean 2-line "Woke for:" reply as coord.reply.quiet, and a full reply is not logged
+QH="$T/qhook"; mkdir -p "$QH/.swarm/coord-inbox"
+qstop() { jq -n --rawfile m "$1" '{last_assistant_message: $m, stop_hook_active: false}' | CLAUDE_PROJECT_DIR="$QH" COORD_HOOK_STATE=0 "$HOOK" Stop >/dev/null; }
+qstop "$FX/clean-quiet-wake.txt"
+check "#1091 hook logs one coord.reply.quiet for the quiet wake" "1" "$(grep -c 'coord.reply.quiet' "$QH/.swarm/events.log" 2>/dev/null || echo 0)"
+qstop "$FX/clean-render.txt"
+check "#1091 a full render reply adds no quiet line" "1" "$(grep -c 'coord.reply.quiet' "$QH/.swarm/events.log")"
 echo "all reply-lint checks passed"

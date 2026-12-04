@@ -79,16 +79,10 @@ fi
 echo "$$" > "$lock/pid"
 trap 'rm -rf "$lock"' EXIT
 
-# Lines that look like credentials. Dropped whole; never sent, never spooled.
-SECRET_RE='(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{12,}|xox[abprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY|[Bb]earer +[A-Za-z0-9._~+/=-]{12,}|([Tt]oken|[Ss]ecret|[Pp]assword|[Pp]asswd|[Aa]pi[_-]?[Kk]ey|[Aa]uthorization|[Cc]redential)[A-Za-z_]*[ \t]*[:=])'
-scrub() {
-    local line
-    while IFS= read -r line || [ -n "$line" ]; do
-        [[ "$line" =~ $SECRET_RE ]] && continue
-        [ "${#CMINDER_API_KEY}" -ge 8 ] && [[ "$line" == *"$CMINDER_API_KEY"* ]] && continue
-        printf '%s\n' "$line"
-    done
-}
+# SECRET_RE and cminder_scrub: the shared credential filter (also used by cminder-wake-gate.sh).
+# shellcheck source=scripts/_cminder-scrub.sh
+. "$SELF_DIR/_cminder-scrub.sh"
+scrub() { cminder_scrub; }
 
 # first_num <ERE with one group> <string>: the group's first match, or nothing.
 # (Built-ins, not `| head -1`: an early-exit reader races SIGPIPE under pipefail.)

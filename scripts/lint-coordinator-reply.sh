@@ -116,6 +116,11 @@
 #                local to one reply and restart at A every reply, so a session counter that
 #                ran past Z is the only source (issue #1080). Fix: one letter per list, digits
 #                per item: A1-A3 for the first list, B1-B2 for the next; next reply starts at A.
+#   quiet-stale  a reply says the Needs-you list is "unchanged" while the open list's content
+#                signature (`needs-you.sh signature`) differs from .swarm/needs-you.rendered (written by
+#                `needs-you.sh render`): the one-line quiet wake (#1091) is only honest when the list
+#                content has not changed since the last full render. `verify` timestamps don't count.
+#                Needs --project; silent with no stamp. Fix: paste `scripts/needs-you.sh render`.
 #
 #   label-not-reused  the operator labelled their own items (M1, M2...) and the reply answers
 #                under fresh letters (issue #1074: operator wrote M1-M4, the coordinator
@@ -589,8 +594,25 @@ label_reuse_hits() {
     }
     END { if (!reused) for (i = 1; i <= nm; i++) print miss[i] }'
 }
+# quiet-stale (issue #1091): a one-line quiet wake may say the Needs-you list is unchanged only while
+# the open list's content signature (`needs-you.sh signature`) matches .swarm/needs-you.rendered, which the
+# last full `needs-you.sh render` wrote. Timestamp-only rewrites (`verify`) don't change it. Needs --project;
+# with no stamp the rule stays silent.
+quiet_stale_hits() {
+    [ -n "$PROJECT" ] || return 0
+    local stamp="$PROJECT/.swarm/needs-you.rendered" now
+    [ -f "$stamp" ] || return 0
+    now="$("$(dirname "${BASH_SOURCE[0]}")/needs-you.sh" signature --project "$PROJECT" 2>/dev/null)" || return 0
+    [ -n "$now" ] && [ "$now" != "$(cat "$stamp")" ] || return 0
+    printf '%s\n' "$text" | awk -v fence="$FENCE_RE" '
+    $0 ~ fence { inf = !inf; next }
+    inf { next }
+    tolower($0) ~ /(needs[- ]you|list)[^.]{0,30}unchanged|unchanged \([0-9]+ items?\)/ {
+        print "quiet-stale: list changed since the last full render; paste needs-you.sh render: " $0; exit
+    }'
+}
 want() { { [ -z "$ONLY" ] || [[ "$ONLY" == *",$1,"* ]]; } && ! [[ "$SKIP" == *",$1,"* ]]; }
-stale=""; issue=""; carry=""; lede=""; repeat=""; offer=""; ask=""; dup=""; reuse=""
+stale=""; issue=""; carry=""; lede=""; repeat=""; offer=""; ask=""; dup=""; reuse=""; quiet=""
 want stale-window && stale="$(stale_window_hits)"
 want issue-merged && issue="$(issue_merged_hits)"
 want carryover && carry="$(carryover_hits)"
@@ -600,7 +622,8 @@ want offer-to-act && offer="$(offer_hits)"
 want ask-not-listed && ask="$(ask_hits)"
 want dup-label && dup="$(dup_label_hits)"
 want label-not-reused && reuse="$(label_reuse_hits)"
-all="$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "$hits" "$stale" "$issue" "$carry" "$lede" "$repeat" "$offer" "$ask" "$dup" "$reuse" | sed '/^$/d')"
+want quiet-stale && quiet="$(quiet_stale_hits)"
+all="$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "$hits" "$stale" "$issue" "$carry" "$lede" "$repeat" "$offer" "$ask" "$dup" "$reuse" "$quiet" | sed '/^$/d')"
 if [ -n "$ONLY" ]; then
     all="$(printf '%s\n' "$all" | awk -v only="$ONLY" '{ split($0, p, ":"); if (index(only, "," p[1] ",")) print }')"
 fi
