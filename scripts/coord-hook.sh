@@ -224,7 +224,7 @@ coord_notices() {
     if [ "$rc" = "3" ]; then
         log_event "coord.needs_you.handwritten"
         fwd=""
-        backend="${NEEDS_YOU_BACKEND:-$(grep -hE '^(export +)?NEEDS_YOU_BACKEND=' "$swarm/.env" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "\"' ")}"
+        backend="${NEEDS_YOU_BACKEND:-$(grep -hE '^[[:space:]]*(export[[:space:]]+)?NEEDS_YOU_BACKEND=' "$swarm/.env" 2>/dev/null | tail -1 | sed -E 's/^[^=]*=//; s/[[:space:]]+#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//; s/^"(.*)"$/\1/; s/^\x27(.*)\x27$/\1/')}"
         if [ "$backend" = "corpusminder" ]; then
             fwd=" This swarm files asks in corpusminder: a hand-written list never reaches the forum, so the operator sees nothing there."
         fi
