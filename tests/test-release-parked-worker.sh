@@ -16,7 +16,8 @@ T="$(mktemp -d -t release-parked-XXXXXX)"
 MAIN="$T/proj"
 SESSION="llm-proj"
 cleanup() { tmux kill-session -t "$SESSION" 2>/dev/null || true; rm -rf "$T"; }
-trap cleanup EXIT
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/tmux-isolate.sh"
+trap 'cleanup; tmux_isolate_cleanup' EXIT
 
 git init -q "$MAIN" && git -C "$MAIN" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
 git clone -q --bare "$MAIN" "$T/origin.git"

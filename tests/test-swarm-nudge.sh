@@ -15,7 +15,8 @@ T="$(mktemp -d -t swarm-nudge-XXXXXX)"
 PROJ="$T/nudgeproj"; mkdir -p "$PROJ"
 SOCK="swarm-nudgeproj"; SESS="llm-nudgeproj"
 cleanup() { tmux -L "$SOCK" kill-server 2>/dev/null || true; rm -rf "$T"; }
-trap cleanup EXIT
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/tmux-isolate.sh"
+trap 'cleanup; tmux_isolate_cleanup' EXIT
 
 # Window runs a script that draws a pane, then echoes whatever it is sent.
 cat > "$T/pane.sh" <<'PANE'

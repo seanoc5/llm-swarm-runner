@@ -19,7 +19,8 @@ command -v tmux >/dev/null 2>&1 || red "tmux not found"
 
 TEST_DIR="$(mktemp -d -t coord-viewer-XXXXXX)"
 SOCK="viewer-test-$$"; SESSION_NAME="viewer-test"
-trap 'command tmux -L "$SOCK" kill-server 2>/dev/null || true; rm -rf "$TEST_DIR"' EXIT
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/tmux-isolate.sh"
+trap 'command tmux -L "$SOCK" kill-server 2>/dev/null || true; rm -rf "$TEST_DIR"; tmux_isolate_cleanup' EXIT
 tmux() { command tmux -L "$SOCK" "$@"; }
 . "$ROOT/scripts/_coord-layout.sh"
 

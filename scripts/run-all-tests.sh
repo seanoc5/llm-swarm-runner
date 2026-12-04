@@ -109,11 +109,24 @@ for f in "${SUITES[@]}"; do
         continue
     fi
 
+    # issue #1088: each suite gets its own tmux socket dir, so a failed,
+    # timed-out or killed suite cannot leave sockets in the operator's real
+    # /tmp/tmux-$UID (where `sa` lists them as stale swarms). The runner owns
+    # cleanup, so it holds even when the suite never reaches its EXIT trap.
+    TMUX_ISOLATE_DIR="$(mktemp -d -t tmux-iso-XXXXXX)"
+    export TMUX_ISOLATE_DIR TMUX_TMPDIR="$TMUX_ISOLATE_DIR"
+    export TMUX_ISOLATE_OWNER=runner
+    unset TMUX
+
     start=$SECONDS
     set +e
     timeout "$TEST_TIMEOUT" bash "$f" 2>&1 | tee "$log"
     rc="${PIPESTATUS[0]}"
     set -e
+    for sock in "$TMUX_ISOLATE_DIR"/tmux-*/*; do
+        { [ -S "$sock" ] && tmux -S "$sock" kill-server 2>/dev/null; } || true
+    done
+    rm -rf "$TMUX_ISOLATE_DIR"
     DURATIONS+=("$((SECONDS - start))s")
 
     if [ "$rc" -eq 0 ]; then

@@ -47,7 +47,8 @@ cleanup() {
         rm -rf "$TEST_DIR"
     fi
 }
-trap cleanup EXIT
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/tmux-isolate.sh"
+trap 'cleanup; tmux_isolate_cleanup' EXIT
 
 # ─────────────────────── Shims: tmux (private socket) + gh ──────────────────
 # kill-finished-workers.sh calls bare `tmux` and `gh`; a PATH shim dir
