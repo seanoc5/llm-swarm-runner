@@ -7,15 +7,39 @@
 # Never prints the key. Exit codes: 0 ok, 2 missing variable, 3 HTTP 401/403
 # (bad or revoked key), 4 any other failure (network, non-2xx, bad JSON).
 #
-# Variables: CM_KDEYOGA_URL + CM_KDEYOGA_API_KEY, else CM_AGENT_URL +
-# CM_AGENT_API_KEY (the host-free names). Not the runner's CMINDER_* key.
+# Variables: CM_KDEYOGA_URL + CM_KDEYOGA_API_KEY (the pair the committed
+# .mcp.json reads), else CM_AGENT_URL + CM_AGENT_API_KEY (host-free names).
+# URL and key must come from the SAME pair: a half-set CM_KDEYOGA pair is an
+# error, never completed from CM_AGENT_*. The CM_AGENT_* pair checks the REST
+# API only; .mcp.json does not read it, so the MCP server stays unconnected
+# until the repo's .mcp.json references those names (a note says so).
+# Not the runner's CMINDER_* key.
 set -uo pipefail
 
-url="${CM_KDEYOGA_URL:-${CM_AGENT_URL:-}}"
-key="${CM_KDEYOGA_API_KEY:-${CM_AGENT_API_KEY:-}}"
+# Pick up CM_* from <cwd>/.swarm/.env when run from a host checkout (the shell
+# env wins; inside a worker container the values already arrive as env).
+# shellcheck source=scripts/_load-env.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_load-env.sh" "$PWD"
 
-if [ -z "$url" ] || [ -z "$key" ]; then
-    echo "cminder-smoke: set CM_KDEYOGA_URL and CM_KDEYOGA_API_KEY (or CM_AGENT_URL and CM_AGENT_API_KEY)" >&2
+k_url="${CM_KDEYOGA_URL:-}"; k_key="${CM_KDEYOGA_API_KEY:-}"
+a_url="${CM_AGENT_URL:-}";   a_key="${CM_AGENT_API_KEY:-}"
+usage="set CM_KDEYOGA_URL and CM_KDEYOGA_API_KEY (or CM_AGENT_URL and CM_AGENT_API_KEY)"
+
+if [ -n "$k_url" ] || [ -n "$k_key" ]; then
+    if [ -z "$k_url" ] || [ -z "$k_key" ]; then
+        echo "cminder-smoke: only one of CM_KDEYOGA_URL / CM_KDEYOGA_API_KEY is set; $usage" >&2
+        exit 2
+    fi
+    url="$k_url"; key="$k_key"
+elif [ -n "$a_url" ] || [ -n "$a_key" ]; then
+    if [ -z "$a_url" ] || [ -z "$a_key" ]; then
+        echo "cminder-smoke: only one of CM_AGENT_URL / CM_AGENT_API_KEY is set; $usage" >&2
+        exit 2
+    fi
+    url="$a_url"; key="$a_key"
+    echo "cminder-smoke: note: using CM_AGENT_*; the committed .mcp.json reads only CM_KDEYOGA_*, so the MCP server will report missing variables" >&2
+else
+    echo "cminder-smoke: $usage" >&2
     exit 2
 fi
 url="${url%/}"
