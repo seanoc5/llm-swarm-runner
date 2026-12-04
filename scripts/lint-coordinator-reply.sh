@@ -78,6 +78,18 @@
 #                by default (COORD_REPLY_LINT_LEDE=warn|block|off).
 #                Fix: open with the outcome in plain words; identifiers come after it.
 #
+#   lede-action-trailing  the first paragraph reports an action the coordinator already took ("I've
+#                (just) started/queued/filed/dispatched/merged/opened/sent...") only after its first
+#                sentence (issue #1085: "...Nine checks block that publish. I've just started workers on
+#                the other two, so those run while you're out." answered the context question first; the
+#                operator asked "did you answer the anything-we-can-start question?"). First paragraph =
+#                first non-empty block outside a code fence (a "Woke for:" line is skipped; a heading or
+#                table row ends it). Hit when the lede (sentence 1, or 2 after a "Yes."-style opener of up to 3 words) has no such phrase but a later sentence does.
+#                Narrow on purpose: it sees only first-person action verbs, not a buried "you need do
+#                nothing", and not the multi-question case. coord-hook.sh runs it warn-only by default
+#                (COORD_REPLY_LINT_ACTION=warn|block|off). Fix: lead with the action and what the operator
+#                must or need not do; the context sentence follows.
+#
 #   repeat-item  one action item is asked for twice in one reply (issue #980; failure 2 of epic
 #                #488: the same pending item sat in the lede, body, Needs-you list and close).
 #                An ask is a Needs-you bullet ("- **A1**"), a "Do now:" line or a "Pending your
@@ -437,6 +449,32 @@ lede_hits() {
     }'
 }
 
+# lede-action-trailing (issue #1085): see the rule text in the header.
+action_lede_hits() {
+    printf '%s\n' "$text" | awk -v fence="$FENCE_RE" '
+    BEGIN {
+        verbs = "(started|queued|filed|dispatched|merged|opened|requeued|launched|kicked off|spawned|sent|posted|pushed|closed|fixed|restarted|paused)"
+        act = "(^|[^a-z])i(\047ve|’ve| have)?( just)? " verbs "([^a-z]|$)"
+    }
+    $0 ~ fence { inf = !inf; next }
+    inf { next }
+    {
+        if (!para && $0 ~ /^[[:space:]]*$/) next
+        if (!para && !seen_woke && tolower($0) ~ /^[[:space:]*_>-]*woke for:/) { seen_woke = 1; next }
+        if ($0 ~ /^[[:space:]]*$/) exit            # end of the first paragraph
+        if ($0 ~ /^[[:space:]]*(#|\||```)/) exit    # heading, table: no prose lede
+        para = para (para == "" ? "" : " ") $0
+    }
+    END {
+        if (para == "") exit
+        n = split(para, s, /[.!?] /)
+        lead = 1
+        if (split(s[1], w, /[[:space:]]+/) <= 3) lead = 2    # "Yes." answers, the next sentence is the lede
+        for (i = 1; i <= lead && i <= n; i++) if (tolower(s[i]) ~ act) exit   # action already in the lede
+        for (i = lead + 1; i <= n; i++) if (tolower(s[i]) ~ act) { print "lede-action-trailing: " s[i]; exit }
+    }'
+}
+
 # repeat-item (issue #980): see the rule text in the header.
 repeat_hits() {
     printf '%s\n' "$text" | awk -v fence="$FENCE_RE" '
@@ -628,18 +666,19 @@ quiet_stale_hits() {
     }'
 }
 want() { { [ -z "$ONLY" ] || [[ "$ONLY" == *",$1,"* ]]; } && ! [[ "$SKIP" == *",$1,"* ]]; }
-stale=""; issue=""; carry=""; lede=""; repeat=""; offer=""; ask=""; dup=""; reuse=""; quiet=""
+stale=""; issue=""; carry=""; lede=""; actlede=""; repeat=""; offer=""; ask=""; dup=""; reuse=""; quiet=""
 want stale-window && stale="$(stale_window_hits)"
 want issue-merged && issue="$(issue_merged_hits)"
 want carryover && carry="$(carryover_hits)"
 want lede-identifier && lede="$(lede_hits)"
+want lede-action-trailing && actlede="$(action_lede_hits)"
 want repeat-item && repeat="$(repeat_hits)"
 want offer-to-act && offer="$(offer_hits)"
 want ask-not-listed && ask="$(ask_hits)"
 want dup-label && dup="$(dup_label_hits)"
 want label-not-reused && reuse="$(label_reuse_hits)"
 want quiet-stale && quiet="$(quiet_stale_hits)"
-all="$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "$hits" "$stale" "$issue" "$carry" "$lede" "$repeat" "$offer" "$ask" "$dup" "$reuse" "$quiet" | sed '/^$/d')"
+all="$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "$hits" "$stale" "$issue" "$carry" "$lede" "$actlede" "$repeat" "$offer" "$ask" "$dup" "$reuse" "$quiet" | sed '/^$/d')"
 if [ -n "$ONLY" ]; then
     all="$(printf '%s\n' "$all" | awk -v only="$ONLY" '{ split($0, p, ":"); if (index(only, "," p[1] ",")) print }')"
 fi

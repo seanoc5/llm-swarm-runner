@@ -1,0 +1,3 @@
+Start with stage 1. John's numbers are loaded on both hosts, so the next data step is publishing our stage-1 corrections on top of them. Nine rule checks block that publish. Seven of the nine already have a PR or one of your pending decisions behind them. I've just started workers on the other two, so those run while you're out.
+
+Here are the nine checks and what clears each one.

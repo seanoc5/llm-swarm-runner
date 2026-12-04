@@ -1,0 +1,3 @@
+Nine rule checks block the stage-1 publish. Seven already have a PR or a pending decision of yours behind them.
+
+I've just started workers on the other two.
