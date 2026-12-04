@@ -51,7 +51,8 @@ command -v tmux >/dev/null 2>&1 || red "tmux not found — required by this feat
 TEST_DIR=$(mktemp -d -t llm-start-tmux-bootstrap-XXXXXX)
 SOCK="test-bootstrap-$$"
 cleanup() { command tmux -L "$SOCK" kill-server 2>/dev/null || true; rm -rf "$TEST_DIR"; }
-trap cleanup EXIT
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/tmux-isolate.sh"
+trap 'cleanup; tmux_isolate_cleanup' EXIT
 
 # kill-server returns before the dying server has stopped accepting connections.
 # A new-session started in that window attaches to the dying server and prints

@@ -6,7 +6,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 command -v tmux >/dev/null || { echo "SKIP: no tmux"; exit 0; }
 T="$(mktemp -d)"; SOCK="t660-$$"; SOCK3="t660c-$$"
-trap 'command tmux -L "$SOCK" kill-server 2>/dev/null || true; command tmux -L "$SOCK3" kill-server 2>/dev/null || true; rm -rf "$T"' EXIT
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/tmux-isolate.sh"
+trap 'command tmux -L "$SOCK" kill-server 2>/dev/null || true; command tmux -L "$SOCK3" kill-server 2>/dev/null || true; rm -rf "$T"; tmux_isolate_cleanup' EXIT
 mkdir -p "$T/sb" "$T/proj/.swarm"
 echo 'SANDBOX_KOTLIN_DAEMON_XMX=1536m' > "$T/sb/.env.example"
 echo 'SANDBOX_KOTLIN_DAEMON_XMX=4096m' > "$T/proj/.swarm/.env"

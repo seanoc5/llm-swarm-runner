@@ -45,7 +45,8 @@ cleanup() {
         rm -rf "$TEST_DIR"
     fi
 }
-trap cleanup EXIT
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/tmux-isolate.sh"
+trap 'cleanup; tmux_isolate_cleanup' EXIT
 
 . "$(dirname "${BASH_SOURCE[0]}")/../scripts/_coord-layout.sh"   # coord_pane_is_viewer (#785)
 extract_fn() {

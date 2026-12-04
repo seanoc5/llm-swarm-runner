@@ -38,7 +38,8 @@ cleanup() {
         rm -rf "$TEST_DIR"
     fi
 }
-trap cleanup EXIT
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/tmux-isolate.sh"
+trap 'cleanup; tmux_isolate_cleanup' EXIT
 
 # A bare `set -e` death prints nothing, and scripts/run-all-tests.sh can then only
 # report "exited 1" (issue #1000). Name the failing line and command instead.

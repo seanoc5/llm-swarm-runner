@@ -10,7 +10,8 @@ cleanup() {
     tmux -L "$SOCKET" kill-server 2>/dev/null || true
     rm -rf "$TEST_DIR"
 }
-trap cleanup EXIT
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/tmux-isolate.sh"
+trap 'cleanup; tmux_isolate_cleanup' EXIT
 mkdir -p "$PROJECT" "$TEST_DIR/bin"
 git -C "$PROJECT" init -q
 cat > "$TEST_DIR/bin/codex" <<'EOF'

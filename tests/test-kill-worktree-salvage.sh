@@ -43,7 +43,8 @@ cleanup() {
         rm -rf "$TEST_DIR"
     fi
 }
-trap cleanup EXIT
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/tmux-isolate.sh"
+trap 'cleanup; tmux_isolate_cleanup' EXIT
 
 # Each sub-test gets its own project + worktree fixture so the reap of one
 # doesn't disturb another. Repeated below for issues 51 (salvage), 52

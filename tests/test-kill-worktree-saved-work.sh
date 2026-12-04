@@ -37,7 +37,8 @@ cleanup() {
         rm -rf "$TEST_DIR"
     fi
 }
-trap cleanup EXIT
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/tmux-isolate.sh"
+trap 'cleanup; tmux_isolate_cleanup' EXIT
 
 SHIM_DIR="$TEST_DIR/shims"
 mkdir -p "$SHIM_DIR"

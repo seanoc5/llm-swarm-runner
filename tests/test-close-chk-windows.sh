@@ -26,7 +26,8 @@ command -v tmux >/dev/null 2>&1 || red "tmux not found — required by this feat
 
 SOCK="test-chk-windows-$$"
 cleanup() { tmux -L "$SOCK" kill-server 2>/dev/null || true; }
-trap cleanup EXIT
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/tmux-isolate.sh"
+trap 'cleanup; tmux_isolate_cleanup' EXIT
 
 tmux() { command tmux -L "$SOCK" "$@"; }
 

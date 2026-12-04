@@ -22,7 +22,11 @@ red()    { printf '\033[31m%s\033[0m\n' "$*"; }
 TEST_DIR="/tmp/swarm-e2e-$(date +%s)"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" &> /dev/null && pwd)"
 LLM_SWARM_DIR="${LLM_SWARM_DIR:-$(dirname "$SCRIPT_DIR")}"
-TMUX_SOCKET="swarm-main-repo"
+# Private tmux dir + a name outside the real `swarm-` prefix (issue #1088).
+. "$SCRIPT_DIR/lib/tmux-isolate.sh"
+# KEEP_ALIVE=1 leaves the session for attaching, so keep its directory too.
+[ "${KEEP_ALIVE:-0}" != "1" ] || trap - EXIT
+TMUX_SOCKET="test-e2e-main-repo"
 tmux_swarm() { command tmux -L "$TMUX_SOCKET" "$@"; }
 
 echo "=== Swarm E2E Test ==="
@@ -106,7 +110,7 @@ export COORDINATOR_HEADLESS=1
 
 echo ""
 yellow "Waiting up to 90 seconds for workers to complete their tasks..."
-echo "You can open another terminal and run 'tmux -L $TMUX_SOCKET a -t llm-main-repo' to watch them work!"
+echo "You can open another terminal and run 'TMUX_TMPDIR=$TMUX_TMPDIR tmux -L $TMUX_SOCKET a -t llm-main-repo' to watch them work!"
 
 # Poll for success
 MAX_WAITS=30
@@ -181,7 +185,7 @@ done
 
 echo ""
 red "✗ Timeout. The workers did not complete the tasks in time."
-red "Please attach to the tmux session (tmux -L $TMUX_SOCKET a -t llm-main-repo) to see where it got stuck."
+red "Please attach to the tmux session (TMUX_TMPDIR=$TMUX_TMPDIR tmux -L $TMUX_SOCKET a -t llm-main-repo) to see where it got stuck."
 if [ "${KEEP_ALIVE:-0}" != "1" ]; then
     tmux_swarm kill-session -t "llm-main-repo" 2>/dev/null || true
 fi
