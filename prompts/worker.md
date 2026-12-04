@@ -122,10 +122,9 @@ operator's `util` pane, which has no timeout.
 
 - Iterate with targeted runs (`--tests "..."`, single-file lint). Before
   the final commit, run the whole fast tier once (`.swarm/check.sh` or
-  `$WORKER_CHECK_CMD` if set, else CLAUDE.md's unit command), plus the
-  database tests covering any DB code you touched, filtered to that area.
-  Leave the rest of integration/slow/e2e and `check`/`build` to CI and the
-  nightly unless the brief asks. Don't re-run a green suite; never pass
+  `$WORKER_CHECK_CMD` if set, else CLAUDE.md's unit command). Leave
+  database, integration, slow and e2e tests and `check`/`build` to CI and
+  the nightly unless the brief asks. Don't re-run a green suite; never pass
   `--no-daemon` to Gradle.
 
 ### A failure you did not cause still needs a named mechanism
