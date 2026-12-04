@@ -290,6 +290,7 @@ ask() { "$LINT" --only ask-not-listed | cut -d: -f1 | sort -u | paste -sd, -; }
 check "ask: a Pending-approval line with no label is a hit" "ask-not-listed" "$(printf 'Done.\nPending your approval: deploy fand-app to kdeyoga (yes/no)\n' | ask)"
 check "ask: a Pending-approval line naming a Needs-you label passes" "" "$(printf 'Pending your approval: A1 (yes/no)\n' | ask)"
 check "ask: 'Nothing needed from you' passes" "" "$(printf 'Nothing needed from you right now\n' | ask)"
+check "ask: issue-style label 3497a passes (#1126)" "" "$(printf 'Pending your approval: 3497a (yes/no).\n' | ask)"
 check "ask: a Pending-approval line inside a fence is ignored" "" "$(printf '```\nPending your approval: deploy\n```\n' | ask)"
 check "ask (#1080): Pending citing a PR-derived label passes" "" "$(printf 'Pending your approval: 3376a (yes/no)\n' | ask)"
 check "ask (#1080): Pending citing a PR number passes" "" "$(printf 'Pending your approval: merge #3376 (yes/no)\n' | ask)"
