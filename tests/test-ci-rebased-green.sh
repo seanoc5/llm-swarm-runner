@@ -94,6 +94,16 @@ if OUT=$("$RG" 7 2>&1); then RC=0; else RC=$?; fi
 runs "$OLD" completed success
 green "all-skipped predecessor refused"
 
+heading "R3c: one workflow green, another all-skipped → refused (green lint must not mask tests)"
+printf '[{"status":"completed","conclusion":"success","workflowName":"Lint","createdAt":"2026-11-23T09:00:00Z"},{"status":"completed","conclusion":"skipped","workflowName":"Tests","createdAt":"2026-11-23T09:00:00Z"}]' > "$TEST_DIR/runs/$OLD"
+if OUT=$("$RG" 7 2>&1); then RC=0; else RC=$?; fi
+[ "$RC" -eq 1 ] || red "green+all-skipped workflows must refuse, got $RC ($OUT)"
+printf '[{"status":"completed","conclusion":"success","workflowName":"Lint","createdAt":"2026-11-23T09:00:00Z"},{"status":"completed","conclusion":"success","workflowName":"Tests","createdAt":"2026-11-23T09:00:00Z"},{"status":"completed","conclusion":"skipped","workflowName":"Tests","createdAt":"2026-11-23T09:05:00Z"}]' > "$TEST_DIR/runs/$OLD"
+if OUT=$("$RG" 7 2>&1); then RC=0; else RC=$?; fi
+[ "$RC" -eq 0 ] || red "both workflows with a success run must accept, got $RC ($OUT)"
+runs "$OLD" completed success
+green "per-workflow success required"
+
 heading "R4: predecessor with a different diff → refused"
 git checkout -q -b other-diff "$OLD" 2>/dev/null
 echo changed >> feature.txt; git add -A; gc -m "different content"

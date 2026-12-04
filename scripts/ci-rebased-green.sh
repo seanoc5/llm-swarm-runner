@@ -18,7 +18,9 @@
 #   c. an earlier head of this PR (the "before" side of one of its last
 #      HEAD_REF_FORCE_PUSHED events, newest first) has green CI at the
 #      run level (ci_fallback_run_state == pass) AND at least one completed
-#      `success` run (an all-skipped head is not green: #996 no-lane-ran)
+#      `success` run in EVERY workflow that has runs (a workflow whose runs
+#      were all skipped makes the head not green, even if another workflow
+#      is green: #996 no-lane-ran)
 #   d. that earlier head and the current head carry the same PR diff: equal
 #      `git patch-id --stable` of `git diff origin/<base>...<head>` AND equal
 #      whitespace-exact changed lines, so the push changed only where the
@@ -120,9 +122,11 @@ while IFS= read -r old; do
     ci_fallback_run_state "$old" "${REPO_ARGS[@]}" || continue
     [ "$CI_FALLBACK_STATE" = "pass" ] || continue
     # "pass" also covers a head whose runs were ALL skipped (e.g. draft pushes);
-    # that is no verdict (#996 "no lane ran" guard). Require a real success run.
-    jq -e 'any(.[]; .status == "completed" and .conclusion == "success")' <<<"$CI_FALLBACK_DETAIL" >/dev/null 2>&1 \
-        || { echo "ci-rebased-green: ${old:0:7} has no successful run (all skipped?), skipping" >&2; continue; }
+    # that is no verdict (#996 "no lane ran" guard). Require a real success run
+    # in EVERY workflow that has runs: an unrelated green workflow (labeler,
+    # lint) must not mask a test workflow whose runs were all skipped.
+    jq -e '[.[]] | length > 0 and (group_by(.workflowName) | all(.[]; any(.[]; .status == "completed" and .conclusion == "success")))' <<<"$CI_FALLBACK_DETAIL" >/dev/null 2>&1 \
+        || { echo "ci-rebased-green: ${old:0:7} has a workflow with no successful run (all skipped?), skipping" >&2; continue; }
     git fetch -q origin "$old" 2>/dev/null || { echo "ci-rebased-green: ${old:0:7} not fetchable, skipping" >&2; continue; }
     OLD_PID="$(patch_id "$old")"
     if [ -n "$OLD_PID" ] && [ "$OLD_PID" = "$HEAD_PID" ]; then
