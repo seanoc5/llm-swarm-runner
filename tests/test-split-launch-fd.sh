@@ -37,6 +37,7 @@ log_event() { echo "$*" >> "$EVENTS"; }
 coord_split_active() { return 0; }
 coord_split_decide() { SPLIT_TRIGGER="$1"; SPLIT_SINCE=0; return 0; }   # a run is due
 coord_split_start_run() { echo "start-run-ran" >> "$T/started"; return 0; }
+coord_split_gate() { return 0; }   # issue #1112: the wake gate is off here
 ERR="$T/stderr"
 (
     exec 2>"$ERR"

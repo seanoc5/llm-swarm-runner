@@ -6345,8 +6345,9 @@ coord_wake_gate_verdict() {
         printf 'ring\n'; return 0
     fi
     # Only the live claude/agy REPL path in llm-start.sh calls "ring" and "commit"; a
-    # codex, gemini or headless coordinator, or COORD_MODE=split, never would, so its
+    # codex, gemini or headless coordinator never would, so its
     # items would stay pending forever. The gate stays off (always ring) for those.
+    # COORD_MODE=split has its own path (coord_split_gate, issue #1112).
     case "${COORDINATOR_CMD:-claude}" in claude|agy) ;; *) printf 'ring\n'; return 0 ;; esac
     [ "${COORDINATOR_HEADLESS:-0}" != "1" ] || { printf 'ring\n'; return 0; }
     [ "$(coord_mode "$PROJECT_DIR" 2>/dev/null)" != "split" ] || { printf 'ring\n'; return 0; }
@@ -12622,6 +12623,48 @@ coord_split_run_busy() {
     ! ( flock -n 8 ) 8>"$COORD_WORK_RUN_LOCK" 2>/dev/null
 }
 
+# coord_split_gate_cmd <subcommand>: run cminder-wake-gate.sh with the watcher's
+# paths. Prints its stdout; its exit status is the script's.
+coord_split_gate_cmd() {
+    EVENTS_LOG="$EVENTS_LOG" COORD_INBOX_DIR="$COORD_INBOX_DIR" "$CMINDER_WAKE_GATE_SCRIPT" "$1" --project "$PROJECT_DIR" 2>/dev/null
+}
+
+# coord_split_gate (issue #1112): corpusminder's wake gate for a split-mode work
+# run that is due. Returns 0 to start the run, 1 to hold off. Off (the default,
+# CMINDER_WAKE_GATE unset or 0) or any script failure returns 0: the gate only
+# ever fails open. Sets SPLIT_GATE_BRIEF to the WAKE brief (maybe empty).
+#   - wait   an item has no decision yet: no run now; the periodic tick re-checks
+#            and the gate rings anyway once CMINDER_WAKE_GATE_TIMEOUT_SECS passes.
+#   - record every item was decided RECORD / ASK_OPERATOR: log it (gate_skip),
+#            mark the items done and stamp last-start so the same items are not
+#            "new" on the next tick. They stay in the inbox for the next run.
+#   - ring   start the run; "ring" logs the decision (or the fallback reason) and
+#            remembers the items, which coord-work-run.sh commits once the run is ok.
+# Called under the launch lock, so the last-start stamp cannot race a launch.
+coord_split_gate() {
+    SPLIT_GATE_BRIEF=""
+    if [ "${CMINDER_WAKE_GATE:-0}" != "1" ] || [ ! -x "$CMINDER_WAKE_GATE_SCRIPT" ]; then
+        return 0
+    fi
+    local v
+    v="$(coord_split_gate_cmd check)" || v=ring
+    case "$v" in
+        wait) return 1 ;;
+        record)
+            if coord_split_gate_cmd skip >/dev/null; then
+                mkdir -p "$COORD_WORK_RUN_DIR" 2>/dev/null || true
+                printf '%s\n' "$(( $(date +%s) - 1 ))" > "$COORD_WORK_RUN_DIR/last-start"
+                : > "$COORD_WORK_RUN_DIR/last-start.mark"
+                return 1
+            fi
+            # Verdict changed since check (new item or decision): run as usual.
+            ;;
+    esac
+    # A dry run must not log a decision or remember items it never ran for.
+    [ "$DRY_RUN" = "1" ] || SPLIT_GATE_BRIEF="$(coord_split_gate_cmd ring)" || SPLIT_GATE_BRIEF=""
+    return 0
+}
+
 # coord_split_tick <trigger>
 #
 # Decides whether a work run is due and starts one. Due = the shared batching
@@ -12651,12 +12694,15 @@ coord_split_tick() {
     # would redirect this process's stderr for good and swallow every later ERROR:.
     if ! { exec {COORD_SPLIT_LOCK_FD}>"$COORD_WORK_RUN_DIR/launch.lock"; } 2>/dev/null; then
         COORD_SPLIT_LOCK_FD=""
+        coord_split_gate || return 0
         coord_split_start_run "$SPLIT_TRIGGER" "$SPLIT_SINCE"
         return $?
     fi
     if flock -w "${COORD_SPLIT_LAUNCH_LOCK_SECS:-30}" "$COORD_SPLIT_LOCK_FD" 2>/dev/null; then
         if coord_split_decide "$trigger"; then
-            coord_split_start_run "$SPLIT_TRIGGER" "$SPLIT_SINCE" || rc=$?
+            if coord_split_gate; then
+                coord_split_start_run "$SPLIT_TRIGGER" "$SPLIT_SINCE" || rc=$?
+            fi
         fi
     else
         log_event coord.workrun.busy "trigger=$trigger reason=launch_lock_timeout"
@@ -12738,6 +12784,7 @@ coord_split_start_run() {
     n="$(coord_inbox_count)"
     woke="$(coord_woke_for "$COORD_INBOX_DIR" "$last")"
     prompt="${COORD_INBOX_NUDGE_TEMPLATE//%N/$n}${woke:+ Woke for: $woke.}"
+    [ -z "${SPLIT_GATE_BRIEF:-}" ] || prompt="$prompt"$'\n'"$SPLIT_GATE_BRIEF"
     log_event coord.workrun.start "trigger=$trigger urgent=$CIB_URGENT batched=$CIB_BATCHED items=$n"
     if [ "$DRY_RUN" = "1" ]; then
         echo "[DRY] would: $COORD_WORK_RUN $PROJECT_DIR \"$prompt\""
