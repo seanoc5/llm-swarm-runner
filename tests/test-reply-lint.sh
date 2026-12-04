@@ -347,6 +347,9 @@ rm -f "$H/.swarm/coord-inbox/b.md"
 jq -cn --rawfile m "$FX/incident-quiet-pointer.txt" '{type:"assistant",message:{content:[{type:"text",text:$m}]}}' > "$T/tr.jsonl"
 out="$(jq -n --arg p "$T/tr.jsonl" '{transcript_path: $p, stop_hook_active: false}' | CLAUDE_PROJECT_DIR="$H" COORD_HOOK_STATE=1 "$HOOK" Stop)"
 check "reads the last reply from the transcript when no last_assistant_message" "block" "$(jq -r .decision <<<"$out")"
+# an intentionally empty reply skips lint even when an earlier transcript reply would fail it
+out="$(jq -n --arg p "$T/tr.jsonl" '{transcript_path: $p, last_assistant_message: "", stop_hook_active: false}' | CLAUDE_PROJECT_DIR="$H" COORD_HOOK_STATE=1 "$HOOK" Stop)"
+check "empty last_assistant_message after a lint-failing earlier reply: no block" "" "$(jq -r '.decision // empty' <<<"$out")"
 # a pending doorbell and a lint hit share one block
 echo 1 > "$H/.swarm/coord-hook-rang"; echo "worker finished" > "$H/.swarm/coord-inbox/a.md"
 out="$(stop "$FX/incident-start-load.txt" false)"
