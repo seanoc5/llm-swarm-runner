@@ -56,6 +56,10 @@ done
 
 REPO_ARGS=()
 [ -z "$REPO" ] || REPO_ARGS=(--repo "$REPO")
+# Project .swarm/.env may set CI_REBASED_GREEN_MAX_CANDIDATES (env-reload rule).
+PROJECT_DIR="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+# shellcheck source=/dev/null
+. "$SCRIPT_DIR/_load-env.sh" "$PROJECT_DIR"
 MAX_CANDIDATES="${CI_REBASED_GREEN_MAX_CANDIDATES:-5}"
 
 no() { echo "ci-rebased-green: not applicable — $*" >&2; exit 1; }
