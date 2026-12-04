@@ -474,4 +474,17 @@ echo two > "$LS/prompts/coordinator.md"
 case "$(lstop | jq -r .reason)" in *"Coordinator prompt changed"*"Standing list"*) got=yes ;; *) got=no ;; esac
 check "changed prompt: one nudge naming the Standing list" "yes" "$got"
 check "...and it does not repeat for the same change" "" "$(lstop)"
+
+# ── issue #1046 E: a label open in the standing list is defined; D: coord-handled.sh ──
+SP="$T/standing"; mkdir -p "$SP/.swarm"
+printf '%s\n' '{"label":"A2","done":false}' '{"label":"A3","done":true}' > "$SP/.swarm/needs-you.jsonl"
+REPLY='Handled 2 items. Still waiting on your A2.'
+check "#1046 E: 'your A2' with no standing list: carryover" "carryover" "$(printf '%s\n' "$REPLY" | "$LINT" --only carryover | cut -d: -f1 | sort -u)"
+check "#1046 E: 'your A2' open in the standing list: clean" "" "$(printf '%s\n' "$REPLY" | "$LINT" --project "$SP" --only carryover)"
+check "#1046 E: a closed label (A3) is still undefined" "carryover" "$(printf '%s\n' 'Handled 2 items. Still waiting on your A3.' | "$LINT" --project "$SP" --only carryover | cut -d: -f1 | sort -u)"
+HD="$ROOT/scripts/coord-handled.sh"
+check "#1046 D: coord-handled.sh logs a coord.handled line" "yes" "$("$HD" --project "$SP" "requeued #5, nothing for operator" >/dev/null && grep -q 'coord.handled .*requeued #5' "$SP/.swarm/events.log" && echo yes || echo no)"
+check "#1046 D: an empty summary exits 2" "2" "$("$HD" --project "$SP" '  ' >/dev/null 2>&1; echo $?)"
+check "#1046 D: a dir without .swarm exits 2" "2" "$("$HD" --project "$T" 'x' >/dev/null 2>&1; echo $?)"
+check "#1046 D: an empty reply lints clean" "" "$(printf '' | "$LINT" --project "$SP")"
 echo "all reply-lint checks passed"

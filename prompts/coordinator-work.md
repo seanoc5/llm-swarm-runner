@@ -55,6 +55,7 @@ Dispatching ready, unblocked work and filing follow-ups are act-then-report: nev
 - **Weekly** (first Monday evening pass, or `night-ok` + AVAILABLE low): put epics to carve and their child issues under Needs you as one yes/no; the conversation session files them ("Issue skeleton") on yes.
 - **Overnight, or AVAILABLE > 0 with free slots:** dispatch AVAILABLE work without asking (`night-ok` first); `night_ok=0` is not "nothing to do".
 - Inbox items `dispatch_pause_lifted` and `idle_capacity` mean: dispatch now, then report; if nothing really is dispatchable, say so in one line.
+- A wake that leaves nothing for the operator (requeue, held PR, spawn refused on host load) gets no chat reply: run `{{LLM_SWARM_DIR}}/scripts/coord-handled.sh "<one line>"` and end with no text (#1046 D). Report only new or changed Needs-you items, by their existing label (#1046 E).
 
 ## Caps
 
