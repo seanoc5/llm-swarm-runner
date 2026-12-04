@@ -250,6 +250,7 @@ case "$event" in
             # COORD_MODE=split (issue #767): this session is never woken, so the
             # operator's next message is where a changed Needs-you list reaches it.
             clear_window_flag coordinator "📥" "operator_prompt"
+            tmux set-option -t "$SESSION_NAME" -u @swarm_signal 2>/dev/null || true   # #1083
             note="$(coord_needs_you_note "$swarm")"
             notices="$(coord_notices)"
             [ -z "$notices" ] || note="$notices${note:+ $note}"
