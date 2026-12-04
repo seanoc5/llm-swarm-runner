@@ -48,8 +48,9 @@ done
 [ "$cmd" = sweep ] || die "unknown command $cmd (only: sweep)"
 project="$(cd "$project" && pwd)" || die "no such project $project"
 
-# shellcheck source=scripts/_load-env.sh
+# shellcheck source=scripts/_cminder-auth.sh
 . "$SELF_DIR/_cminder-auth.sh"
+# shellcheck source=scripts/_load-env.sh
 . "$SELF_DIR/_load-env.sh" "$project"
 
 # Gate: the default path makes zero calls and touches nothing.

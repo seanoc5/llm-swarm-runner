@@ -103,8 +103,9 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-# shellcheck source=scripts/_load-env.sh
+# shellcheck source=scripts/_cminder-auth.sh
 . "$SELF_DIR/_cminder-auth.sh"
+# shellcheck source=scripts/_load-env.sh
 . "$SELF_DIR/_load-env.sh" "$project"
 backend="${NEEDS_YOU_BACKEND:-file}"
 case "$backend" in file|corpusminder) ;; *) die "NEEDS_YOU_BACKEND is file or corpusminder, not '$backend'" ;; esac
