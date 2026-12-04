@@ -87,6 +87,13 @@ if OUT=$("$RG" 7 2>&1); then RC=0; else RC=$?; fi
 runs "$OLD" completed success
 green "non-green predecessor refused"
 
+heading "R3b: predecessor whose runs were all skipped → refused (no lane ran)"
+runs "$OLD" completed skipped
+if OUT=$("$RG" 7 2>&1); then RC=0; else RC=$?; fi
+[ "$RC" -eq 1 ] || red "all-skipped predecessor must refuse, got $RC ($OUT)"
+runs "$OLD" completed success
+green "all-skipped predecessor refused"
+
 heading "R4: predecessor with a different diff → refused"
 git checkout -q -b other-diff "$OLD" 2>/dev/null
 echo changed >> feature.txt; git add -A; gc -m "different content"
