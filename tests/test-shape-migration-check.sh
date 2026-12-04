@@ -533,37 +533,37 @@ cd "$OOO_CLONE"
 # ============================================================================
 heading "Test 10e: timestamp versions (#1053) — older timestamp below base max is never out-of-order"
 # ============================================================================
-TS_ORIGIN="$TEST_DIR/ts-origin.git"
-TS_CLONE="$TEST_DIR/ts-clone"
-git init -q --bare -b master "$TS_ORIGIN"
-git init -q -b master "$TS_CLONE"
-git -C "$TS_CLONE" remote add origin "$TS_ORIGIN"
-ts_commit() { git -C "$TS_CLONE" -c user.email=t@t -c user.name=t commit -q -m "$1"; }
-mkdir -p "$TS_CLONE/$MIG"
-echo "select 1;" > "$TS_CLONE/$MIG/V20200101090000__a.sql"
-echo "select 2;" > "$TS_CLONE/$MIG/V20200101100000__b.sql"
-git -C "$TS_CLONE" add -A; ts_commit "base: two timestamp migrations"
-git -C "$TS_CLONE" push -q origin master
+STAMP_ORIGIN="$TEST_DIR/stamp-origin.git"
+STAMP_CLONE="$TEST_DIR/stamp-clone"
+git init -q --bare -b master "$STAMP_ORIGIN"
+git init -q -b master "$STAMP_CLONE"
+git -C "$STAMP_CLONE" remote add origin "$STAMP_ORIGIN"
+stamp_commit() { git -C "$STAMP_CLONE" -c user.email=t@t -c user.name=t commit -q -m "$1"; }
+mkdir -p "$STAMP_CLONE/$MIG"
+echo "select 1;" > "$STAMP_CLONE/$MIG/V20200101090000__a.sql"
+echo "select 2;" > "$STAMP_CLONE/$MIG/V20200101100000__b.sql"
+git -C "$STAMP_CLONE" add -A; stamp_commit "base: two timestamp migrations"
+git -C "$STAMP_CLONE" push -q origin master
 
-git -C "$TS_CLONE" checkout -q -b ts-older master
-echo "select 3;" > "$TS_CLONE/$MIG/V20200101093000__older.sql"
-git -C "$TS_CLONE" add -A; ts_commit "worker started earlier: timestamp below base max"
-git -C "$TS_CLONE" push -q origin ts-older
+git -C "$STAMP_CLONE" checkout -q -b ts-older master
+echo "select 3;" > "$STAMP_CLONE/$MIG/V20200101093000__older.sql"
+git -C "$STAMP_CLONE" add -A; stamp_commit "worker started earlier: timestamp below base max"
+git -C "$STAMP_CLONE" push -q origin ts-older
 set_pr 30 master ts-older
-cd "$TS_CLONE"
-# Auto-detected from the 14-digit base max, and explicit via the flag.
+cd "$STAMP_CLONE"
+# Without the flag (and no outOfOrder config in this fixture) the check is unchanged: exit 3.
 if OUT=$("$CHECK" 30 2>&1); then RC=0; else RC=$?; fi
-[ "$RC" -eq 0 ] || red "auto-detected timestamp base: expected exit 0, got $RC (output: $OUT)"
-echo "$OUT" | grep -q "verdict: clean" || red "expected verdict clean (output: $OUT)"
+[ "$RC" -eq 3 ] || red "flag unset, no outOfOrder config: expected exit 3, got $RC (output: $OUT)"
 if OUT=$(MIGRATION_ORDER=timestamp "$CHECK" 30 2>&1); then RC=0; else RC=$?; fi
 [ "$RC" -eq 0 ] || red "MIGRATION_ORDER=timestamp: expected exit 0, got $RC (output: $OUT)"
-green "timestamp below base max → clean (auto-detected and explicit)"
+echo "$OUT" | grep -q "verdict: clean" || red "expected verdict clean (output: $OUT)"
+green "timestamp below base max → clean with MIGRATION_ORDER=timestamp, unchanged without"
 
 heading "Test 10f: timestamp collision still refuses, recipe hands out a timestamp not max+1"
-git -C "$TS_CLONE" checkout -q -b ts-dup master
-echo "select 9;" > "$TS_CLONE/$MIG/V20200101100000__dup.sql"
-git -C "$TS_CLONE" add -A; ts_commit "same timestamp as base"
-git -C "$TS_CLONE" push -q origin ts-dup
+git -C "$STAMP_CLONE" checkout -q -b ts-dup master
+echo "select 9;" > "$STAMP_CLONE/$MIG/V20200101100000__dup.sql"
+git -C "$STAMP_CLONE" add -A; stamp_commit "same timestamp as base"
+git -C "$STAMP_CLONE" push -q origin ts-dup
 set_pr 31 master ts-dup
 if OUT=$(MIGRATION_ORDER=timestamp "$CHECK" 31 2>&1); then RC=0; else RC=$?; fi
 [ "$RC" -eq 2 ] || red "identical timestamp must still collide, got $RC (output: $OUT)"

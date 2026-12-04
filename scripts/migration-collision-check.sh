@@ -91,17 +91,13 @@
 #              0           never allow (exit 3 even if the config says so)
 #            Duplicate versions (exit 2) are never affected by this.
 #   Timestamp versions (#1053): a project that versions migrations by
-#            timestamp (V20261123094501__x.sql — 12+ digit versions, so two
-#            PRs never fight over "the next number") sets
-#            MIGRATION_ORDER=timestamp in <project>/.swarm/.env. Duplicate
-#            detection is unchanged (an identical timestamp is a real
-#            collision), but the out-of-order verdict is never raised
-#            (any order is valid; Flyway outOfOrder is the project's
-#            setting) and the remediation recipe hands out a fresh UTC
-#            timestamp instead of max+1. With the flag unset, a base tip
-#            whose max version already has 12+ digits is treated the same
-#            way, so a PR that reaches the gate with a small sequential
-#            number is not flagged "below base max" by mistake.
+#            timestamp (V20261123094501__x.sql, so two PRs never fight over
+#            "the next number") sets MIGRATION_ORDER=timestamp in
+#            <project>/.swarm/.env. Duplicate detection is unchanged (an
+#            identical timestamp is a real collision), but the out-of-order
+#            verdict is never raised. Remediation hands out a fresh UTC
+#            timestamp instead of max+1, also when the flag is unset and the
+#            base tip's max version has 12+ digits.
 #   Alembic  Revision files under a `versions/` directory in that same
 #            union. Static parse of `revision = ...` / `down_revision = ...`
 #            assignments — no project venv or DB required. The same
@@ -510,7 +506,7 @@ compute_next_free() {
         fi
     done < <(printf '%s\n%s\n' "$FLYWAY_FILES" "$OTHER_PR_FILES")
     next_ver=$((max_ver + 1))
-    if timestamp_mode; then
+    if stamp_versions; then
         # Timestamp projects: hand out a fresh UTC stamp, never max+1 (which
         # would be a sequential number below every existing timestamp).
         local now_ts
@@ -535,14 +531,15 @@ if [ -z "$REF" ] && [ -n "$FLYWAY_FILES" ]; then
     done <<< "$BASE_FLYWAY"
 fi
 
-# timestamp_mode (#1053): true when the project versions migrations by
-# timestamp, so "below the base tip's max" carries no meaning. Explicit via
-# MIGRATION_ORDER=timestamp; otherwise inferred from a base tip whose max
-# version's integer part already has 12+ digits (YYYYMMDDHHMM...).
-timestamp_mode() {
-    [ "$MIGRATION_ORDER" = "timestamp" ] && return 0
-    [ "$MIGRATION_ORDER" = "sequential" ] || return 1   # unknown value: never guess
-    [[ "${BASE_TIP_MAX_VER%%.*}" =~ ^[0-9]{12,}$ ]]
+# timestamp_mode (#1053): the project versions migrations by timestamp, so
+# "below the base tip's max" carries no meaning. Explicit only
+# (MIGRATION_ORDER=timestamp); #1069's outOfOrder auto-detect covers the
+# rest and keeps its "Allowed:" note.
+timestamp_mode() { [ "$MIGRATION_ORDER" = "timestamp" ]; }
+# stamp_versions: remediation hands out a UTC stamp, not max+1, when the flag
+# is set or the base tip's max version already has 12+ digits.
+stamp_versions() {
+    timestamp_mode || [[ "${BASE_TIP_MAX_VER%%.*}" =~ ^[0-9]{12,}$ ]]
 }
 
 # --- Flyway: concrete remediation recipe for a collision (PR mode only) ----
