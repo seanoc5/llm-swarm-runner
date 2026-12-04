@@ -3,6 +3,8 @@
 Opt-in. A swarm with the default `NEEDS_YOU_BACKEND=file` behaves exactly as
 before and never contacts corpusminder.
 
+> **Architectural alignment (2026-12-03):** See [ADR 0009](adr/0009-lean-runner-corpusminder-ui-split.md) for the runner ↔ CorpusMinder split (`#1087` wake gate, `#1066` Manager Desk, keeping the runner's execution/safety bones while moving UI and coordinator judgment to CorpusMinder per `corpusminder-spring#3620`).
+
 ## Switch a swarm over
 
 1. In `<project>/.swarm/.env`: `NEEDS_YOU_BACKEND=corpusminder`, and
@@ -118,6 +120,65 @@ rings no doorbell, so nothing is recorded there.
 Tests: `tests/test-wake-report-score.sh` (fixtures in `tests/fixtures/wake-report/`).
 
 Tests: `tests/test-cminder-backend.sh` (curl is stubbed; no network).
+
+## Wake gate: ring the coordinator only when corpusminder says WAKE (issue #1087)
+
+Opt-in, off by default. Corpusminder reads each batch of mirrored events and decides
+`RECORD` (nothing for the coordinator), `WAKE` (with a short brief) or `ASK_OPERATOR`
+(it files a Needs-you item itself). The rules are corpusminder's (`SwarmWakeRules`,
+corpusminder-spring #3625, contract in its `docs/api/swarm-integration.md` section 11).
+With `CMINDER_WAKE_GATE=1` in `<project>/.swarm/.env` (plus everything the events mirror
+above needs, including `CMINDER_EVENTS=1`) the watcher follows those decisions:
+
+- **WAKE:** the doorbell rings as before, and the brief is appended to the doorbell text
+  ("corpusminder wake brief: ..."). Logged `coord.wake.gate_wake decisions=<ids>`.
+- **RECORD / ASK_OPERATOR:** no doorbell. The items stay in the coord-inbox for the next
+  wake. Logged `coord.wake.gate_skip decisions=<ids>`.
+- **No decision yet:** the doorbell is held (hold reason `wake_gate_wait`) and re-checked
+  on the usual hold-retry tick.
+- **Fail open:** the doorbell rings as before, logged `coord.wake.gate_fallback reason=...`,
+  when no decision covers an item within `CMINDER_WAKE_GATE_TIMEOUT_SECS` (default 300),
+  corpusminder is unreachable (`unreachable`), answers 4xx/5xx (`http_<code>`) or not a JSON
+  list (`bad_json`), reports the gate off (`gate_off`, read from `GET .../swarm-wake-gate`,
+  which only answers an ADMIN key; for any other key the timeout decides), or a setting is
+  missing (`events_off`, `cminder_settings_missing`). With the switch at 0 nothing is called
+  or logged.
+
+How it works: `scripts/cminder-wake-gate.sh` matches each unarchived coord-inbox file
+(by file name, the `eventKey` the mirror posted) to a decision's `eventKeys`. It polls
+`GET /api/v1/forums/$CMINDER_FORUM_ID/swarm-wake-decisions?after=<cursor>` only in the
+watcher's detached events pass, right after each events sweep. The doorbell path (`check`,
+`ring`, `skip`) never calls corpusminder: it reads the cached result, so a slow corpusminder
+cannot stall the watcher loop (issue #1109). A cached poll older than
+`CMINDER_WAKE_GATE_STALE_SECS` (120) or a failed one fails open (`poll_stale`, or the error
+reason); before the first poll, new items simply wait for their decision. The cursor is rewound 10 seconds per poll and rows are de-duplicated by
+id. The doorbell check sits in the watcher's single hold gate (`coord_wake_hold_reason`), so
+every wake path that announces inbox items is covered; `llm-start.sh` adds the brief at
+delivery. State lives in `.swarm/`: `cminder-wake-cursor`, `cminder-wake-decisions.jsonl`
+(briefs pass the same credential filter as outgoing events, `scripts/_cminder-scrub.sh`),
+`cminder-wake-poll`, `cminder-wake-gate-state`, `cminder-wake-ringing` (items a doorbell is
+delivering) and `cminder-wake-done` (items already rung for or skipped). Items move from
+ringing to done only after the doorbell was delivered (`llm-start.sh` calls
+`cminder-wake-gate.sh commit` on rc 0); a failed or deferred delivery leaves them pending, so
+the next ring still carries the WAKE.
+
+A live claude or agy coordinator is gated at the doorbell. `COORD_MODE=split` is gated too
+(issue #1112), at the work-run launch instead of the doorbell (`coord_split_gate` in
+`coordinator-watch.sh`, called by `coord_split_tick` once a run is due): `wait` holds the run
+(the periodic split tick re-checks; the timeout fallback still applies), `record` runs
+`cminder-wake-gate.sh skip` and stamps `work-run/last-start` so the same items are not new on
+the next tick (they stay in the inbox for the next run), and `ring` starts
+`coord-work-run.sh` with the WAKE brief appended to the run prompt. `coord-work-run.sh`
+calls `cminder-wake-gate.sh commit` only after a run that finished ok, so a failed run's
+items are rung for again (the watcher's usual retry). A dry run never calls `ring`. With another
+`COORDINATOR_CMD` (codex, gemini) or `COORDINATOR_HEADLESS=1` outside split mode, nothing would
+ever commit the items, so the gate stays off and the doorbell rings as before.
+
+Not gated: the coordinator's own inbox waiter and Stop hook rings (`COORD_INBOX_WAITER`),
+and a wake already handed to the dirty-composer retry (it is not held a second
+time).
+
+Tests: `tests/test-cminder-wake-gate.sh` (curl is stubbed; no network), `tests/test-split-wake-gate.sh` (split mode).
 
 ## Forum visibility and ownership (issue #1055)
 

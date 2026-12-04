@@ -60,6 +60,10 @@
 #                see a coined phrase ("the keyboard overlay") or a bare "On #1378:" opener.
 #                Fix: restate the item (what it is, options, recommendation) on this screen.
 #
+#   (issue #1046 E) carryover treats a label that is OPEN in <project>/.swarm/needs-you.jsonl
+#                (needs --project) as defined: a reply cites a standing-list item by its label
+#                and states only new items and changed status, without restating it.
+#
 #   lede-identifier  the first sentence leads with identifiers, not plain words (issue #979;
 #                failure 1 of epic #488: SAMlytics 2026-09-26 opened with migration numbers,
 #                script names and PR numbers). "First sentence" = the first non-empty line
@@ -116,8 +120,24 @@
 #                local to one reply and restart at A every reply, so a session counter that
 #                ran past Z is the only source (issue #1080). Fix: one letter per list, digits
 #                per item: A1-A3 for the first list, B1-B2 for the next; next reply starts at A.
+#   quiet-stale  a reply says the Needs-you list is "unchanged" while the open list's content
+#                signature (`needs-you.sh signature`) differs from .swarm/needs-you.rendered (written by
+#                `needs-you.sh render`): the one-line quiet wake (#1091) is only honest when the list
+#                content has not changed since the last full render. `verify` timestamps don't count.
+#                Needs --project; silent with no stamp. Fix: paste `scripts/needs-you.sh render`.
 #
-# Usage: lint-coordinator-reply.sh [--project DIR] [--only RULE[,RULE]] [--skip RULE[,RULE]] [--gloss N] [--why] [file]
+#   label-not-reused  the operator labelled their own items (M1, M2...) and the reply answers
+#                under fresh letters (issue #1074: operator wrote M1-M4, the coordinator
+#                answered under N1/N2/N3; "WTF is N1"). Needs --operator-msg FILE (the
+#                operator's last message); without it the rule is skipped. Operator labels =
+#                [A-Za-z][0-9]+ words that OPEN a line of that message ("m1:", "- M2"), case-insensitive;
+#                "v2" or "x86" mid-sentence is no label. Hit when the reply has labelled list
+#                items ("- **N1**", "N1:", "N1)", "N1.") with a label the operator did not
+#                write AND no item reuses an operator label (optionally suffixed: M1.a, M1-b),
+#                so a new A1 list beside answers under M1.a still passes. Explanation bullets get no label.
+#                Fix: answer under the operator's label (M1.a, M1.b); never invent a letter.
+#
+# Usage: lint-coordinator-reply.sh [--project DIR] [--operator-msg FILE] [--only RULE[,RULE]] [--skip RULE[,RULE]] [--gloss N] [--why] [file]
 # --gloss N sets the carryover threshold; --why prints the matched reference for each carryover hit to stderr.
 # --only keeps just the named rules (and skips the slow gh/worktree passes when
 # their rule is not named); the Stop hook uses --only bare-list.
@@ -128,10 +148,10 @@
 # Fixtures: tests/fixtures/reply-lint/.
 set -uo pipefail
 
-PROJECT=""; FILE=""; ONLY=""; SKIP=""; GLOSS=12; WHY=""
+PROJECT=""; FILE=""; ONLY=""; SKIP=""; GLOSS=12; WHY=""; OPMSG=""
 while [ $# -gt 0 ]; do
     case "$1" in
-        -h|--help) sed -n "3,110p" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n "3,120p" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         --project) [ $# -ge 2 ] || { echo "--project needs a value" >&2; exit 2; }; PROJECT="$2"; shift 2 ;;
         --only) [ $# -ge 2 ] || { echo "--only needs a value" >&2; exit 2; }; ONLY=",$2,"; shift 2 ;;
         --only=*) ONLY=",${1#*=},"; shift ;;
@@ -139,6 +159,8 @@ while [ $# -gt 0 ]; do
         --skip=*) SKIP=",${1#*=},"; shift ;;
         --gloss) [ $# -ge 2 ] && [[ "$2" =~ ^[0-9]+$ ]] || { echo "--gloss needs a number" >&2; exit 2; }; GLOSS="$2"; shift 2 ;;
         --why) WHY=1; shift ;;
+        --operator-msg) [ $# -ge 2 ] || { echo "--operator-msg needs a value" >&2; exit 2; }; OPMSG="$2"; shift 2 ;;
+        --operator-msg=*) OPMSG="${1#*=}"; shift ;;
         --project=*) PROJECT="${1#*=}"; shift ;;
         -*) echo "unknown option $1" >&2; exit 2 ;;
         *) [ -z "$FILE" ] || exit 2; FILE="$1"; shift ;;
@@ -285,13 +307,25 @@ issue_merged_hits() {
     done < <(printf '%s\n' "$text" | awk -v fence="$FENCE_RE" '$0 ~ fence { f = !f; next } !f')
 }
 
+# open_labels (issue #1046 E): the labels of the open items in the standing list
+# (<project>/.swarm/needs-you.jsonl), space-separated, lowercase. A reply may cite one of
+# these by its label without restating the item: the operator sees the full item in the
+# standing list, and the reply carries only new items and changed status.
+open_labels() {
+    local store="${PROJECT:+$PROJECT/.swarm/needs-you.jsonl}"
+    [ -n "$store" ] && [ -s "$store" ] || return 0
+    jq -rs '[.[] | select(.done != true) | .label | ascii_downcase] | join(" ")' "$store" 2>/dev/null || true
+}
+
 # carryover (issue #646): see the rule text in the header. Fenced lines are skipped; code
 # spans and URLs are blanked before matching so a command or link never reads as a label.
 carryover_hits() {
-    printf '%s\n' "$text" | awk -v fence="$FENCE_RE" -v gloss="$GLOSS" -v dbg="$WHY" '
+    printf '%s\n' "$text" | awk -v fence="$FENCE_RE" -v gloss="$GLOSS" -v dbg="$WHY" -v known="$(open_labels)" '
     function nwords(s,   a) { return split(s, a, /[ \t]+/) - (s ~ /^[ \t]/) - (s ~ /[ \t]$/) }
     function skip_label(t) { return t ~ /^(q[1-4]|s3|v[0-9]+|x[0-9]+|p[0-3]|i18n|l10n)$/ }
     BEGIN {
+        # labels open in the standing list count as defined (issue #1046 E)
+        nk = split(known, K, " "); for (k = 1; k <= nk; k++) def[K[k]] = 1
         phrase = "§ ?[0-9]|from earlier|carried over|carry-over|carryover|as noted|noted (earlier|above|before)|as (discussed|mentioned)|(mentioned|discussed|described|listed) (earlier|before|previously)|(from|in) (an |the )?(earlier|previous|prior|last) (digest|report|reply|wake|session)"
         # A label is a letter+digits (A12, B3) and only counts with a reference cue: after "your" /
         # "see" / "per", or bare at the start of a line. Mid-sentence "H2 database", "p95", "G1 GC" are not labels.
@@ -556,8 +590,45 @@ dup_label_hits() {
         seen[lab] = 1
     }'
 }
+# label-not-reused (issue #1074): see the rule text in the header.
+label_reuse_hits() {
+    [ -n "$OPMSG" ] && [ -r "$OPMSG" ] || return 0
+    local labels
+    labels="$(grep -oiE '^[[:space:]]*([-*][[:space:]]+)?(\*\*)?[A-Za-z][0-9]+([^A-Za-z0-9]|$)' "$OPMSG" | grep -oE '[A-Za-z][0-9]+' | tr 'a-z' 'A-Z' | sort -u | paste -sd, -)"
+    [ -n "$labels" ] || return 0
+    printf '%s\n' "$text" | awk -v fence="$FENCE_RE" -v ops=",$labels," '
+    $0 ~ fence { inf = !inf; next }
+    inf { next }
+    {
+        line = $0
+        if (!match(line, /^[[:space:]]*([-*][[:space:]]+)?(\*\*)?[A-Za-z][0-9]+([.-][a-z]+)?[.):]?(\*\*)?([[:space:]]|$)/)) next
+        head = substr(line, RSTART, RLENGTH)
+        if (head !~ /^[[:space:]]*[-*][[:space:]]/ && head !~ /\*\*/ && head !~ /[.):]/) next   # bare "H2 is slow" is prose
+        lab = head; sub(/^[^A-Za-z]*/, "", lab); match(lab, /^[A-Za-z][0-9]+/); lab = toupper(substr(lab, 1, RLENGTH))
+        if (index(ops, "," lab ",") > 0) reused = 1
+        else miss[++nm] = "label-not-reused: " lab " is not one of the operator\x27s labels (" substr(ops, 2, length(ops) - 2) "); answer under theirs (e.g. " substr(ops, 2, index(substr(ops, 2), ",") - 1) ".a): " line
+    }
+    END { if (!reused) for (i = 1; i <= nm; i++) print miss[i] }'
+}
+# quiet-stale (issue #1091): a one-line quiet wake may say the Needs-you list is unchanged only while
+# the open list's content signature (`needs-you.sh signature`) matches .swarm/needs-you.rendered, which the
+# last full `needs-you.sh render` wrote. Timestamp-only rewrites (`verify`) don't change it. Needs --project;
+# with no stamp the rule stays silent.
+quiet_stale_hits() {
+    [ -n "$PROJECT" ] || return 0
+    local stamp="$PROJECT/.swarm/needs-you.rendered" now
+    [ -f "$stamp" ] || return 0
+    now="$("$(dirname "${BASH_SOURCE[0]}")/needs-you.sh" signature --project "$PROJECT" 2>/dev/null)" || return 0
+    [ -n "$now" ] && [ "$now" != "$(cat "$stamp")" ] || return 0
+    printf '%s\n' "$text" | awk -v fence="$FENCE_RE" '
+    $0 ~ fence { inf = !inf; next }
+    inf { next }
+    tolower($0) ~ /(needs[- ]you|list)[^.]{0,30}unchanged|unchanged \([0-9]+ items?\)/ {
+        print "quiet-stale: list changed since the last full render; paste needs-you.sh render: " $0; exit
+    }'
+}
 want() { { [ -z "$ONLY" ] || [[ "$ONLY" == *",$1,"* ]]; } && ! [[ "$SKIP" == *",$1,"* ]]; }
-stale=""; issue=""; carry=""; lede=""; repeat=""; offer=""; ask=""; dup=""
+stale=""; issue=""; carry=""; lede=""; repeat=""; offer=""; ask=""; dup=""; reuse=""; quiet=""
 want stale-window && stale="$(stale_window_hits)"
 want issue-merged && issue="$(issue_merged_hits)"
 want carryover && carry="$(carryover_hits)"
@@ -566,7 +637,9 @@ want repeat-item && repeat="$(repeat_hits)"
 want offer-to-act && offer="$(offer_hits)"
 want ask-not-listed && ask="$(ask_hits)"
 want dup-label && dup="$(dup_label_hits)"
-all="$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "$hits" "$stale" "$issue" "$carry" "$lede" "$repeat" "$offer" "$ask" "$dup" | sed '/^$/d')"
+want label-not-reused && reuse="$(label_reuse_hits)"
+want quiet-stale && quiet="$(quiet_stale_hits)"
+all="$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "$hits" "$stale" "$issue" "$carry" "$lede" "$repeat" "$offer" "$ask" "$dup" "$reuse" "$quiet" | sed '/^$/d')"
 if [ -n "$ONLY" ]; then
     all="$(printf '%s\n' "$all" | awk -v only="$ONLY" '{ split($0, p, ":"); if (index(only, "," p[1] ",")) print }')"
 fi

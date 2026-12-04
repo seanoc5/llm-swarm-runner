@@ -292,6 +292,22 @@ check "ask: a Pending-approval line naming a Needs-you label passes" "" "$(print
 check "ask: 'Nothing needed from you' passes" "" "$(printf 'Nothing needed from you right now\n' | ask)"
 check "ask: a Pending-approval line inside a fence is ignored" "" "$(printf '```\nPending your approval: deploy\n```\n' | ask)"
 
+# ── label-not-reused + dup-label sub-labels (issue #1074) ────────────────────
+OPM="$T/opmsg"; printf 'm1: what is X?\nm2: and Y?\n' > "$OPM"
+reuse() { "$LINT" --only label-not-reused --operator-msg "$OPM" | cut -d: -f1 | sort -u | paste -sd, -; }
+check "label-not-reused: answering m1 with N1 is a hit" "label-not-reused" "$(printf -- '- **N1** X is fine\n' | reuse)"
+check "label-not-reused: 'N1:' head is a hit" "label-not-reused" "$(printf 'N1: X is fine\n' | reuse)"
+check "label-not-reused: M1.a passes" "" "$(printf -- '- **M1.a** X is fine\nM2-b: Y too\nM1.b: more\n' | reuse)"
+check "label-not-reused: bare prose 'H2 is slow' is no label" "" "$(printf 'H2 is slow today.\n' | reuse)"
+check "label-not-reused: fenced N1 ignored" "" "$(printf '```\nN1: x\n```\n' | reuse)"
+check "label-not-reused: skipped without --operator-msg" "" "$(printf -- '- **N1** x\n' | "$LINT" --only label-not-reused)"
+check "label-not-reused: M1.a answers plus a new A1 list passes" "" "$(printf -- '- **M1.a** x\n- **A1** decide Z\n' | reuse)"
+printf 'your B2 - yes, and see v2 and x86\n' > "$OPM"
+check "label-not-reused: operator 'your B2' / mid-line v2 are no labels" "" "$(printf -- '- **A1** new decision\n' | reuse)"
+printf 'please explain\n' > "$OPM"
+check "label-not-reused: operator used no labels -> any list passes" "" "$(printf -- '- **A1** x\n' | reuse)"
+check "dup-label: M1.a and M1.b in one reply pass" "" "$(printf -- '- **M1.a** x\n- **M1.b** y\nM1.a2: z\n' | "$LINT" --only dup-label)"
+
 # ── Stop hook ────────────────────────────────────────────────────────────────
 H="$T/hproj"; mkdir -p "$H/.swarm/coord-inbox"
 stop() {   # <fixture> <stop_hook_active>  (mode from HM: resident|split)
@@ -347,6 +363,9 @@ rm -f "$H/.swarm/coord-inbox/b.md"
 jq -cn --rawfile m "$FX/incident-quiet-pointer.txt" '{type:"assistant",message:{content:[{type:"text",text:$m}]}}' > "$T/tr.jsonl"
 out="$(jq -n --arg p "$T/tr.jsonl" '{transcript_path: $p, stop_hook_active: false}' | CLAUDE_PROJECT_DIR="$H" COORD_HOOK_STATE=1 "$HOOK" Stop)"
 check "reads the last reply from the transcript when no last_assistant_message" "block" "$(jq -r .decision <<<"$out")"
+# an intentionally empty reply skips lint even when an earlier transcript reply would fail it
+out="$(jq -n --arg p "$T/tr.jsonl" '{transcript_path: $p, last_assistant_message: "", stop_hook_active: false}' | CLAUDE_PROJECT_DIR="$H" COORD_HOOK_STATE=1 "$HOOK" Stop)"
+check "empty last_assistant_message after a lint-failing earlier reply: no block" "" "$(jq -r '.decision // empty' <<<"$out")"
 # a pending doorbell and a lint hit share one block
 echo 1 > "$H/.swarm/coord-hook-rang"; echo "worker finished" > "$H/.swarm/coord-inbox/a.md"
 out="$(stop "$FX/incident-start-load.txt" false)"
@@ -443,7 +462,7 @@ check "offer: block mode blocks" "block" "$(ostop env COORD_REPLY_LINT_OFFER=blo
 W="$T/wproj"; mkdir -p "$W/.swarm"; printf '# Needs you\n- **A1** stub\n' > "$W/.swarm/needs-you.md"
 wstop() {   # <stop_hook_active>
     jq -n --rawfile m "$FX/clean-render.txt" --argjson a "$1" '{last_assistant_message: $m, stop_hook_active: $a}' \
-        | CLAUDE_PROJECT_DIR="$W" COORD_HOOK_STATE=0 "$HOOK" Stop
+        | env -u NEEDS_YOU_BACKEND ${BK:+NEEDS_YOU_BACKEND=$BK} CLAUDE_PROJECT_DIR="$W" COORD_HOOK_STATE=0 "$HOOK" Stop
 }
 out="$(wstop false)"
 check "hand-written needs-you.md blocks the stop" "block" "$(jq -r .decision <<<"$out")"
@@ -455,6 +474,14 @@ check "file backend: no forum sentence" "no" "$got"
 printf 'NEEDS_YOU_BACKEND=corpusminder\n' > "$W/.swarm/.env"
 case "$(jq -r .reason <<<"$(wstop false)")" in *"never reaches the forum"*) got=yes ;; *) got=no ;; esac
 check "corpusminder backend: reason says the forum sees nothing (#1055)" "yes" "$got"
+for form in 'NEEDS_YOU_BACKEND=corpusminder' 'export NEEDS_YOU_BACKEND=corpusminder' 'NEEDS_YOU_BACKEND="corpusminder"' "NEEDS_YOU_BACKEND='corpusminder'"; do
+    printf '%s\n' "$form" > "$W/.swarm/.env"
+    case "$(jq -r .reason <<<"$(wstop false)")" in *"never reaches the forum"*) got=yes ;; *) got=no ;; esac
+    check "corpusminder from .env form [$form] (#1062)" "yes" "$got"
+done
+rm -f "$W/.swarm/.env"
+case "$(jq -r .reason <<<"$(BK=corpusminder wstop false)")" in *"never reaches the forum"*) got=yes ;; *) got=no ;; esac
+check "corpusminder from the environment variable (#1062)" "yes" "$got"
 rm -f "$W/.swarm/.env"
 check "...but never blocks the continuation (no loop)" "" "$(wstop true)"
 rm -f "$W/.swarm/needs-you.md"
@@ -474,4 +501,41 @@ echo two > "$LS/prompts/coordinator.md"
 case "$(lstop | jq -r .reason)" in *"Coordinator prompt changed"*"Standing list"*) got=yes ;; *) got=no ;; esac
 check "changed prompt: one nudge naming the Standing list" "yes" "$got"
 check "...and it does not repeat for the same change" "" "$(lstop)"
+
+# ── issue #1046 E: a label open in the standing list is defined; D: coord-handled.sh ──
+SP="$T/standing"; mkdir -p "$SP/.swarm"
+printf '%s\n' '{"label":"A2","done":false}' '{"label":"A3","done":true}' > "$SP/.swarm/needs-you.jsonl"
+REPLY='Handled 2 items. Still waiting on your A2.'
+check "#1046 E: 'your A2' with no standing list: carryover" "carryover" "$(printf '%s\n' "$REPLY" | "$LINT" --only carryover | cut -d: -f1 | sort -u)"
+check "#1046 E: 'your A2' open in the standing list: clean" "" "$(printf '%s\n' "$REPLY" | "$LINT" --project "$SP" --only carryover)"
+check "#1046 E: a closed label (A3) is still undefined" "carryover" "$(printf '%s\n' 'Handled 2 items. Still waiting on your A3.' | "$LINT" --project "$SP" --only carryover | cut -d: -f1 | sort -u)"
+HD="$ROOT/scripts/coord-handled.sh"
+check "#1046 D: coord-handled.sh logs a coord.handled line" "yes" "$("$HD" --project "$SP" "requeued #5, nothing for operator" >/dev/null && grep -q 'coord.handled .*requeued #5' "$SP/.swarm/events.log" && echo yes || echo no)"
+check "#1046 D: an empty summary exits 2" "2" "$("$HD" --project "$SP" '  ' >/dev/null 2>&1; echo $?)"
+check "#1046 D: a dir without .swarm exits 2" "2" "$("$HD" --project "$T" 'x' >/dev/null 2>&1; echo $?)"
+check "#1046 D: an empty reply lints clean" "" "$(printf '' | "$LINT" --project "$SP")"
+
+# ── issue #1091: one-line quiet wake when the list is unchanged ──────────────
+QW="$T/qwproj"; mkdir -p "$QW/.swarm"
+"$NY" add --check-source operator --background "$BG" --project "$QW" --title "Review the carve plan" --do 'Say `go`' >/dev/null
+"$NY" render --write --project "$QW" >/dev/null   # the last full render stamps .swarm/needs-you.rendered
+check "#1091 unchanged list, one-line quiet wake: clean (whole lint)" "" "$("$LINT" --project "$QW" < "$FX/clean-quiet-wake.txt")"
+check "#1091 the quiet wake is 2 lines" "2" "$(grep -c . "$FX/clean-quiet-wake.txt")"
+sleep 1; "$NY" add --check-source operator --background "$BG" --project "$QW" --title "Second item" --do 'Say `no`' >/dev/null   # list changes after the render
+check "#1091 list changed since the last render + 'unchanged' claim: quiet-stale" "quiet-stale" "$("$LINT" --project "$QW" < "$FX/clean-quiet-wake.txt" | cut -d: -f1 | sort -u)"
+"$NY" render --project "$QW" >/dev/null
+check "#1091 after a full render the quiet wake is clean again" "" "$("$LINT" --project "$QW" < "$FX/clean-quiet-wake.txt")"
+# verify rewrites needs-you.md (new timestamps) but the list is unchanged: a quiet wake stays clean
+sleep 1; "$NY" verify A1 --project "$QW" >/dev/null 2>&1 || "$NY" verify "$("$NY" render --json --project "$QW" | jq -r '.[0].label')" --project "$QW" >/dev/null
+check "#1091 render, then verify, then quiet wake: clean" "" "$("$LINT" --project "$QW" < "$FX/clean-quiet-wake.txt")"
+"$NY" done "$("$NY" render --json --project "$QW" | jq -r '.[1].label')" --project "$QW" >/dev/null
+check "#1091 an item closed after the render: quiet-stale" "quiet-stale" "$("$LINT" --project "$QW" < "$FX/clean-quiet-wake.txt" | cut -d: -f1 | sort -u)"
+check "#1091 quiet-stale without --project stays silent" "" "$("$LINT" < "$FX/clean-quiet-wake.txt")"
+# the hook logs a lint-clean 2-line "Woke for:" reply as coord.reply.quiet, and a full reply is not logged
+QH="$T/qhook"; mkdir -p "$QH/.swarm/coord-inbox"
+qstop() { jq -n --rawfile m "$1" '{last_assistant_message: $m, stop_hook_active: false}' | CLAUDE_PROJECT_DIR="$QH" COORD_HOOK_STATE=0 "$HOOK" Stop >/dev/null; }
+qstop "$FX/clean-quiet-wake.txt"
+check "#1091 hook logs one coord.reply.quiet for the quiet wake" "1" "$(grep -c 'coord.reply.quiet' "$QH/.swarm/events.log" 2>/dev/null || echo 0)"
+qstop "$FX/clean-render.txt"
+check "#1091 a full render reply adds no quiet line" "1" "$(grep -c 'coord.reply.quiet' "$QH/.swarm/events.log")"
 echo "all reply-lint checks passed"

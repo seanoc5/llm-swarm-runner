@@ -134,9 +134,16 @@ finish() {
     printf '%s start=%s secs=%s exit=%s status=%s cost_usd=%s in=%s out=%s cache_read=%s log=%s\n' \
         "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TS" "$secs" "$RC" "$status" \
         "$cost" "$in_t" "$out_t" "$cache_t" "$(basename "$LOG")" >> "$RUN_DIR/runs.log"
+    # Issue #1112: an ok run handled every inbox item, so the items the watcher
+    # rang the wake gate for count as rung (a failed run leaves them pending).
+    if [ "$status" = ok ] && [ "${CMINDER_WAKE_GATE:-0}" = 1 ] && [ -x "$SCRIPT_DIR/cminder-wake-gate.sh" ]; then
+        COORD_INBOX_DIR="${COORD_INBOX_DIR:-}" "$SCRIPT_DIR/cminder-wake-gate.sh" commit --project "$PROJECT_DIR" 9>&- >/dev/null 2>&1 || true
+    fi
     # An ok run clears the retry marker written at the start; anything else
     # leaves it for the watcher's back-off retry.
     [ "$status" = ok ] && rm -f "$RUN_DIR/retry-from"
+    # One quiet operator signal per run (issue #1083), after the run left its list: tmux only, never a pane.
+    [ -x "$SCRIPT_DIR/operator-signal.sh" ] && "$SCRIPT_DIR/operator-signal.sh" "$PROJECT_DIR" 9>&- >/dev/null 2>&1 || true
     [ -n "$SYS_FILE" ] && rm -f "$SYS_FILE"
     [ -n "${FIFO_DIR:-}" ] && rm -rf "$FIFO_DIR"
     return 0

@@ -32,9 +32,9 @@
 #                use <dir>/.swarm/events.log). Counts coord.wake (typed
 #                doorbell), coord.wake.waiter_rang and coord.wake.hook_rang,
 #                the same set docs/quiet-wakes.md uses; items/urgent/batched
-#                sum the ring lines' counters. Quiet vs full replies are NOT
-#                derivable: no event records which reply form the coordinator
-#                chose (issue #738), so the output says so.
+#                sum the ring lines' counters. QUIET counts coord.reply.quiet lines
+#                (a one-line wake reply, logged by coord-hook.sh since #1091);
+#                it is not part of WAKES, and older logs have none.
 #   --night [YYYY-MM-DD]
 #                per-hour row for one night (00:00-09:00 LOCAL, per $TZ) from
 #                events.log: PRs created, worker starts, wakes delivered, wakes
@@ -159,12 +159,13 @@ if [ "$WAKES" = "1" ]; then
     WAKE_AGG=$(cat "${EVENT_LOGS[@]}" | jq -R -s '
         def kv($k): (capture("(?:^| )" + $k + "=(?<v>[0-9]+)") | .v | tonumber) // 0;
         [split("\n")[]
-         | capture("^(?<day>[0-9]{4}-[0-9]{2}-[0-9]{2})T\\S+\\s+(?<ev>coord\\.wake(?:\\.waiter_rang|\\.hook_rang)?)(?:\\s+(?<rest>.*))?$")
+         | capture("^(?<day>[0-9]{4}-[0-9]{2}-[0-9]{2})T\\S+\\s+(?<ev>coord\\.wake(?:\\.waiter_rang|\\.hook_rang)?|coord\\.reply\\.quiet)(?:\\s+(?<rest>.*))?$")
          | .rest = (.rest // "")]
         | group_by(.day)
         | map({
             day: .[0].day,
-            wakes: length,
+            wakes: (map(select(.ev != "coord.reply.quiet")) | length),
+            quiet: (map(select(.ev == "coord.reply.quiet")) | length),
             typed: (map(select(.ev == "coord.wake")) | length),
             waiter: (map(select(.ev == "coord.wake.waiter_rang")) | length),
             hook: (map(select(.ev == "coord.wake.hook_rang")) | length),
@@ -174,22 +175,21 @@ if [ "$WAKES" = "1" ]; then
           })')
     if [ "$JSON_OUT" = "1" ]; then
         printf '%s\n' "$WAKE_AGG" | jq '{days: ., total_wakes: (map(.wakes) | add // 0),
-            quiet_vs_full: "not derivable: no events.log line records which reply form the coordinator used"}'
+            quiet_vs_full: "quiet = coord.reply.quiet lines (one-line wake replies, logged since #1091); older logs have none, so quiet may undercount"}'
         exit 0
     fi
     echo "Events logs: ${#EVENT_LOGS[@]} file(s)"
     echo ""
     {
-        echo "DAY|WAKES|TYPED|WAITER|HOOK|ITEMS|URGENT|BATCHED"
+        echo "DAY|WAKES|QUIET|TYPED|WAITER|HOOK|ITEMS|URGENT|BATCHED"
         printf '%s\n' "$WAKE_AGG" | jq -r '.[] |
-            [.day, .wakes, .typed, .waiter, .hook, .items, .urgent, .batched] | join("|")'
-        printf '%s\n' "$WAKE_AGG" | jq -r '"TOTAL|\(map(.wakes) | add // 0)|\(map(.typed) | add // 0)|\(map(.waiter) | add // 0)|\(map(.hook) | add // 0)|\(map(.items) | add // 0)|\(map(.urgent) | add // 0)|\(map(.batched) | add // 0)"'
+            [.day, .wakes, .quiet, .typed, .waiter, .hook, .items, .urgent, .batched] | join("|")'
+        printf '%s\n' "$WAKE_AGG" | jq -r '"TOTAL|\(map(.wakes) | add // 0)|\(map(.quiet) | add // 0)|\(map(.typed) | add // 0)|\(map(.waiter) | add // 0)|\(map(.hook) | add // 0)|\(map(.items) | add // 0)|\(map(.urgent) | add // 0)|\(map(.batched) | add // 0)"'
     } | column -t -s'|'
     echo ""
-    echo "Quiet vs full replies: not derivable from events.log. The coordinator's reply"
-    echo "form (one-line 'Handled N items' vs full write-up) is never logged; only the"
-    echo "ring is. URGENT/BATCHED above are the nearest proxy (urgent items always get"
-    echo "a full reply; batched ones may be quiet). See docs/quiet-wakes.md."
+    echo "QUIET counts coord.reply.quiet lines: one-line wake replies (opens \"Woke for:\", at most 2 lines),"
+    echo "logged by coord-hook.sh since #1091. Older logs have none, so quiet may undercount; the rest"
+    echo "are full replies. URGENT/BATCHED are a proxy for which wakes needed one. See docs/quiet-wakes.md."
     exit 0
 fi
 

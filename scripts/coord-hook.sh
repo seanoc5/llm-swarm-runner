@@ -158,15 +158,26 @@ watcher_dead_warning() {
 }
 
 # reply_text: the coordinator's last reply, from the hook input (last_assistant_message,
-# else the last assistant text block of its transcript).
+# else the last assistant text block of its transcript). A last_assistant_message that is
+# present but empty is an intentionally empty reply: no fallback, so lint skips it rather
+# than judging an older reply.
 reply_text() {
     local text tp
     text="$(printf '%s' "$input" | jq -r '.last_assistant_message // empty' 2>/dev/null || true)"
-    if [ -z "$text" ]; then
+    if [ -z "$text" ] && ! printf '%s' "$input" | jq -e 'has("last_assistant_message") and (.last_assistant_message != null)' >/dev/null 2>&1; then
         tp="$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null || true)"
         [ -n "$tp" ] && [ -r "$tp" ] && text="$(jq -rs '[.[] | select(.type == "assistant") | [.message.content[]? | select(.type == "text") | .text] | select(length > 0) | join("\n")] | last // empty' "$tp" 2>/dev/null || true)"
     fi
     printf '%s' "$text"
+}
+
+# operator_text: the operator's last typed message from the transcript (string content or text
+# blocks; tool results are skipped), for the label-not-reused rule (issue #1074).
+operator_text() {
+    local tp
+    tp="$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null || true)"
+    [ -n "$tp" ] && [ -r "$tp" ] || return 0
+    jq -rs '[.[] | select(.type == "user") | .message.content | if type == "string" then . else ([.[]? | select(.type == "text") | .text] | join("\n")) end | select(length > 0)] | last // empty' "$tp" 2>/dev/null || true
 }
 
 # reply_lint_message: prints the block reason when the last reply fails
@@ -179,8 +190,19 @@ reply_lint_message() {
     [ "$active" = "true" ] || rm -f "$swarm/coord-lint-blocked" 2>/dev/null || true   # new reply chain
     text="$(reply_text)"
     [ -n "$text" ] || return 0
-    hits="$(printf '%s\n' "$text" | "$(cd "$(dirname "$0")" && pwd)/lint-coordinator-reply.sh" --project "$project" 2>/dev/null)" && return 0
+    local opfile="" opargs=()
+    if [ "${COORD_REPLY_LINT_LABEL:-block}" != "off" ]; then
+        opfile="$(mktemp "$swarm/.tmp.opmsg.XXXXXX" 2>/dev/null)" || opfile=""
+        if [ -n "$opfile" ]; then operator_text > "$opfile"; opargs=(--operator-msg "$opfile"); fi
+    fi
+    hits="$(printf '%s\n' "$text" | "$(cd "$(dirname "$0")" && pwd)/lint-coordinator-reply.sh" --project "$project" "${opargs[@]}" 2>/dev/null)" && { [ -z "$opfile" ] || rm -f "$opfile"; return 0; }
+    [ -z "$opfile" ] || rm -f "$opfile"
     [ -n "$hits" ] || return 0
+    # label-not-reused (issue #1074) blocks by default; COORD_REPLY_LINT_LABEL=warn logs only, off drops it.
+    if [ "${COORD_REPLY_LINT_LABEL:-block}" = "warn" ] && grep '^label-not-reused:' >/dev/null <<<"$hits"; then
+        log_event "coord.reply_lint.hit rules=label-not-reused"
+        hits="$(printf '%s\n' "$hits" | sed '/^label-not-reused:/d')"
+    fi
     # lede-identifier (issue #979), repeat-item (issue #980) and offer-to-act (issue #981) are warn-only by default:
     # warn logs the hit but never blocks; block treats it like any rule; off drops it.
     # COORD_REPLY_LINT_LEDE / COORD_REPLY_LINT_REPEAT / COORD_REPLY_LINT_OFFER / COORD_REPLY_LINT_ASK (ask-not-listed, issue #1017).
@@ -209,7 +231,7 @@ reply_lint_message() {
     fi
     : > "$blocked_file" 2>/dev/null || true
     log_event "coord.reply_lint.hit rules=$rules"
-    printf 'Reply lint failed (%s). The operator has already read your reply, so do NOT reprint it: answer with a short \"Correction:\" followed by only the fixed line(s) (if the screen changed wholesale, scripts/needs-you.sh render). Next time, check a draft first with scripts/lint-coordinator-reply.sh < draft. Rules: every operator action must carry its full command (fenced) or https URL plus click path in this reply; name the change itself (file, line, before and after), never "do it yourself" alone; never point at an earlier message, "above" or .swarm/needs-you.md; end with exactly one closing line. An issue never merges: write \"the fix PR for #N merges\" or \"#N closes\". Never use a bare \"1.\" list (the terminal renumbers it from 1): label every list A1, B1... Never refer to a carried-over item by a label, section number or \"from earlier\" alone: restate what it is, the options and your recommendation on this screen. Offending lines (fix only these): %s' \
+    printf 'Reply lint failed (%s). The operator has already read your reply, so do NOT reprint it: answer with a short \"Correction:\" followed by only the fixed line(s) (if the screen changed wholesale, scripts/needs-you.sh render). Next time, check a draft first with scripts/lint-coordinator-reply.sh < draft. Rules: every operator action must carry its full command (fenced) or https URL plus click path in this reply; name the change itself (file, line, before and after), never "do it yourself" alone; never point at an earlier message, "above" or .swarm/needs-you.md; end with exactly one closing line. An issue never merges: write \"the fix PR for #N merges\" or \"#N closes\". Never use a bare \"1.\" list (the terminal renumbers it from 1): label every list A1, B1... Answers to labelled items from the operator reuse their label (M1.a); explanation bullets get no label. Never refer to a carried-over item by a label, section number or \"from earlier\" alone: restate what it is, the options and your recommendation on this screen. Offending lines (fix only these): %s' \
         "$rules" "$(printf '%s' "$hits" | sed -n 1,3p | tr '\n' '|')"
 }
 
@@ -224,7 +246,7 @@ coord_notices() {
     if [ "$rc" = "3" ]; then
         log_event "coord.needs_you.handwritten"
         fwd=""
-        backend="${NEEDS_YOU_BACKEND:-$(grep -hE '^(export +)?NEEDS_YOU_BACKEND=' "$swarm/.env" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "\"' ")}"
+        backend="${NEEDS_YOU_BACKEND:-$(grep -hE '^[[:space:]]*(export[[:space:]]+)?NEEDS_YOU_BACKEND=' "$swarm/.env" 2>/dev/null | tail -1 | sed -E 's/^[^=]*=//; s/[[:space:]]+#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//; s/^"(.*)"$/\1/; s/^\x27(.*)\x27$/\1/')}"
         if [ "$backend" = "corpusminder" ]; then
             fwd=" This swarm files asks in corpusminder: a hand-written list never reaches the forum, so the operator sees nothing there."
         fi
@@ -250,6 +272,7 @@ case "$event" in
             # COORD_MODE=split (issue #767): this session is never woken, so the
             # operator's next message is where a changed Needs-you list reaches it.
             clear_window_flag coordinator "📥" "operator_prompt"
+            tmux set-option -t "$SESSION_NAME" -u @swarm_signal 2>/dev/null || true   # #1083
             note="$(coord_needs_you_note "$swarm")"
             notices="$(coord_notices)"
             [ -z "$notices" ] || note="$notices${note:+ $note}"
@@ -273,6 +296,15 @@ case "$event" in
         # Runs before the ring below so that ring is not mistaken for this reply's own.
         if [ -z "$reply_lint" ] && [ -x "$here_dir/coord-report-record.sh" ]; then
             reply_text | "$here_dir/coord-report-record.sh" --project "$project" >/dev/null 2>&1 || true
+        fi
+        # Issue #1091: a lint-clean reply that opens "Woke for:" and runs at most 2 non-blank lines is a quiet
+        # wake; log it so `swarm-scoreboard.sh --wakes` can count it. Its own event name keeps it out of the wake count.
+        if [ -z "$reply_lint" ] && [ "$active" != "true" ]; then
+            qtext="$(reply_text | grep '[^[:space:]]' || true)"   # non-blank lines only
+            qfirst="${qtext%%$'\n'*}"
+            if [ -n "$qtext" ] && [ "$(printf '%s\n' "$qtext" | wc -l)" -le 2 ] && [[ "${qfirst,,}" =~ ^[[:space:]*_\>-]*woke\ for: ]]; then
+                log_event "coord.reply.quiet"
+            fi
         fi
         # Split mode never rings: nothing is typed into or blocked on this session
         # (only the reply lint can block it). The same holds for a resident

@@ -24,6 +24,8 @@ cat > "$TEST_DIR/proj/.swarm/events.log" <<'LOG'
 2026-11-04T09:00:00Z  coord.wake.hook_rang items=2 urgent=0 batched=2
 2026-11-04T09:30:00Z  coord.wake.deferred reason=composer_dirty
 2026-11-04T12:00:00Z  coord.wake extra=1
+2026-11-04T12:02:00Z  coord.reply.quiet
+2026-11-04T12:03:00Z  coord.reply.quiet
 2026-11-04T12:01:00Z  worker.started id=x
 LOG
 
@@ -36,13 +38,14 @@ printf '%s' "$JSON" | jq -e '
     and .days[0].items == 3 and .days[0].urgent == 1 and .days[0].batched == 2
     and .days[1].day == "2026-11-04" and .days[1].wakes == 2
     and .days[1].hook == 1 and .days[1].typed == 1
-    and (.quiet_vs_full | startswith("not derivable"))
+    and .days[1].quiet == 2 and .days[0].quiet == 0
+    and (.quiet_vs_full | startswith("quiet = coord.reply.quiet"))
 ' >/dev/null || { printf '%s\n' "$JSON"; red "--wakes --json counts wrong"; }
 green "--wakes --json: 4 wakes over 2 days, skip/deferred/other lines excluded"
 
 OUT=$("$SCOREBOARD" --wakes "$TEST_DIR/proj/.swarm/events.log")
 printf '%s' "$OUT" | grep -q "2026-11-04" || red "table missing day row"
 printf '%s' "$OUT" | grep -q "TOTAL" || red "table missing TOTAL row"
-printf '%s' "$OUT" | grep -q "Quiet vs full replies: not derivable" \
+printf '%s' "$OUT" | grep -q "QUIET counts coord.reply.quiet" \
     || red "table missing quiet-vs-full explanation"
-green "--wakes table: day rows, TOTAL, quiet-vs-full note"
+green "--wakes table: day rows, TOTAL, quiet note, 2 quiet lines not counted as wakes"

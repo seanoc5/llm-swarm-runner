@@ -164,11 +164,15 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # 2026-12-02 (#1082 merge CI gate): coordinator 36300 -> 36400, work 26700 -> 26800,
 # chat 5500 -> 5600. One sentence each: every merge refuses a failed check
 # (Gate 13). The gate lives in merge-ci-gate.sh.
+# 2026-12-04 (#1046 D/E): coordinator 36400 -> 36800, work 26800 -> 27100. Two bullets:
+# a wake with nothing for the operator gets no reply (coord-handled.sh), and replies
+# cite standing-list items by label instead of re-pasting them. Net of the trimmed
+# Quiet-reply sentence (work: +300, no trim).
 WORKER_MAX="${WORKER_MD_MAX_BYTES:-26400}"
-COORD_MAX="${COORDINATOR_MD_MAX_BYTES:-36400}"
+COORD_MAX="${COORDINATOR_MD_MAX_BYTES:-36800}"
 BARE_MAX="${WORKER_BARE_MD_MAX_BYTES:-13100}"   # issue #510 trial prompt; ~7.5KB is script-parsed contract
-SHARED_MAX="${COORD_SHARED_MD_MAX_BYTES:-6800}"   # issue #767 split prompts; 6100 -> 6400 for #1017 Asks section; 6400 -> 6800 for #1055 (already-done asks, closing slot)
-WORK_MAX="${COORD_WORK_MD_MAX_BYTES:-26800}"
+WORK_MAX="${COORD_WORK_MD_MAX_BYTES:-27100}"
+SHARED_MAX="${COORD_SHARED_MD_MAX_BYTES:-6900}"   # issue #767 split prompts; 6100 -> 6400 for #1017 Asks section; 6400 -> 6800 for #1055 (already-done asks, closing slot); 6800 -> 6900 for #1074 (one line: answer under the operator's labels)
 CHAT_MAX="${COORD_CHAT_MD_MAX_BYTES:-5600}"
 
 check() {

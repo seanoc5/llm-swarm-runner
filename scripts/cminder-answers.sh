@@ -139,11 +139,11 @@ open_item() {
 }
 
 catchup=0
-read -r last < "$state" 2>/dev/null || last=""
+read -r last 2>/dev/null < "$state" || last=""
 if ! [[ "$last" =~ ^[0-9]+$ ]]; then
     # First poll for this swarm: continue from where the old host bridge stopped, if it ever ran.
     legacy="${CMINDER_BRIDGE_STATE:-${HOST_STATE_DIR:-$HOME/.local/state/llm-swarm}/cminder-last-event-id}"
-    read -r last < "$legacy" 2>/dev/null || last=""
+    read -r last 2>/dev/null < "$legacy" || last=""
     [[ "$last" =~ ^[0-9]+$ ]] || last=""
     [ -n "$last" ] || { catchup=1; last=0; }
 fi
