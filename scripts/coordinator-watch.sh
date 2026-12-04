@@ -2035,7 +2035,8 @@
 #                           approval ages WAKE_SECS x1, x2, x4, x8 (45 min, 1.5 h, 3 h,
 #                           6 h), then every 6 h: approval.reminder event,
 #                           .swarm/approval-reminders.log, and WATCH_OPERATOR_REMIND_CMD
-#                           "<message>" when set (a push/mail hook). 0=off.
+#                           "<message>" when set (a push/mail hook; run via sh, so it may
+#                           carry arguments; failure logs watch.remind_cmd_failed). 0=off.
 #   WATCH_BLOCKED_PR_SWEEP_SECS=600
 #                           (#1046 C) When PR N of a `blocked:pr-N` issue label is merged,
 #                           remove it (and `blocked` once no blocked:pr-* is left) and ring
@@ -2112,8 +2113,8 @@ CONFIG  (precedence: shell env > <project>/.swarm/.env > <sandbox>/.env.example)
     WATCH_STRANDED_BRIEF_SWEEP_SECS 60  periodic detection of a queued/claimed brief with no live iss-N window to drain it (0=off); see header comment (issue #448)
     WATCH_SIBLING_SWEEP_SECS 300  warn (coord-inbox watcher_dead) about sibling projects whose watcher died while they had recent workers (0=off); see header comment (issue #756)
     WATCH_RUNNER_HEALTH_SECS 300  flag an offline self-hosted CI runner while jobs queue: one coord-inbox runner_offline note per outage (0=off; issue #899)
-    WATCH_CMINDER_EVENTS_SECS 30  mirror coord-inbox items + worker outcomes to the swarm's corpusminder forum; only with NEEDS_YOU_BACKEND=corpusminder and CMINDER_EVENTS=1 (0=off; issue #862, docs/cminder-bridge.md)
     CMINDER_WAKE_GATE   0         1 = ring the coordinator only when corpusminder decides WAKE for the new inbox items (RECORD/ASK_OPERATOR: no doorbell); fails open after CMINDER_WAKE_GATE_TIMEOUT_SECS (300) or on any error (issue #1087, docs/cminder-bridge.md)
+    WATCH_CMINDER_EVENTS_SECS 30  pull forum answers into the coord-inbox (NEEDS_YOU_BACKEND=corpusminder; issue #1078) and mirror inbox items + outcomes to the forum (also needs CMINDER_EVENTS=1; issue #862); 0=off, docs/cminder-bridge.md
     COORD_WAKE_LOCK_TIMEOUT_SECS 60  max wait to flock COORD_WAKE_LOCK before a wake gives up (see that lock's header comment)
     COORD_MODE          resident  resident = typed doorbell (default); split = the watcher starts short work runs via scripts/coord-work-run.sh and types nothing (issue #765, ADR 0006)
     COORD_SPLIT_TICK_SECS 5       split mode: how often the batch window / pending inbox is rechecked
@@ -2888,6 +2889,7 @@ CMINDER_EVENTS_SCRIPT="${CMINDER_EVENTS_SCRIPT:-$LLM_SWARM_DIR/scripts/cminder-e
 # issue #1087 — corpusminder wake gate (opt-in via CMINDER_WAKE_GATE=1): ring the
 # coordinator only for a WAKE decision, fail open. See coord_wake_gate_verdict.
 CMINDER_WAKE_GATE_SCRIPT="${CMINDER_WAKE_GATE_SCRIPT:-$LLM_SWARM_DIR/scripts/cminder-wake-gate.sh}"
+CMINDER_ANSWERS_SCRIPT="${CMINDER_ANSWERS_SCRIPT:-$LLM_SWARM_DIR/scripts/cminder-answers.sh}"
 # issue #622 — sidelining idle workers; see header comment.
 WATCH_SIDELINE_SECS="${WATCH_SIDELINE_SECS:-1800}"
 WATCH_SIDELINE_SWEEP_SECS="${WATCH_SIDELINE_SWEEP_SECS:-60}"
@@ -6271,12 +6273,18 @@ watcher_sibling_sweep_pass() {
 # issue #1087: right after the sweep, the same detached job polls the wake gate's
 # decisions (a no-op unless CMINDER_WAKE_GATE=1).
 cminder_events_pass() {
-    [ -x "$CMINDER_EVENTS_SCRIPT" ] || return 0
-    {
-        "$CMINDER_EVENTS_SCRIPT" sweep --project "$PROJECT_DIR"
-        [ -x "$CMINDER_WAKE_GATE_SCRIPT" ] && "$CMINDER_WAKE_GATE_SCRIPT" poll --project "$PROJECT_DIR"
-    } >/dev/null 2>&1 &
-    disown 2>/dev/null || true
+    if [ -x "$CMINDER_EVENTS_SCRIPT" ]; then
+        {
+            "$CMINDER_EVENTS_SCRIPT" sweep --project "$PROJECT_DIR"
+            [ -x "$CMINDER_WAKE_GATE_SCRIPT" ] && "$CMINDER_WAKE_GATE_SCRIPT" poll --project "$PROJECT_DIR"
+        } >/dev/null 2>&1 &
+        disown 2>/dev/null || true
+    fi
+    # issue #1078: the same tick pulls forum answers into the inbox (replaces cminder-bridge.sh).
+    if [ -x "$CMINDER_ANSWERS_SCRIPT" ]; then
+        "$CMINDER_ANSWERS_SCRIPT" poll --project "$PROJECT_DIR" >/dev/null 2>&1 &
+        disown 2>/dev/null || true
+    fi
 }
 
 # coord_wake_gate_verdict (issue #1087)
@@ -13104,7 +13112,13 @@ approval_reminder_pass() {
         echo "[DRY] would remind operator: $msg"
     else
         printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$msg" >> "$APPROVAL_REMIND_LOG" 2>/dev/null || true
-        [ -z "${WATCH_OPERATOR_REMIND_CMD:-}" ] || timeout 30 "$WATCH_OPERATOR_REMIND_CMD" "$msg" >/dev/null 2>&1 || true
+        # Run via sh so a value with arguments ("notify-send -u critical") works; the
+        # message is passed as $1, never spliced into the command text (#1049).
+        if [ -n "${WATCH_OPERATOR_REMIND_CMD:-}" ]; then
+            local rc=0
+            timeout 30 sh -c "$WATCH_OPERATOR_REMIND_CMD \"\$1\"" sh "$msg" >/dev/null 2>&1 || rc=$?
+            [ "$rc" = 0 ] || log_event watch.remind_cmd_failed "exit=$rc cmd=$WATCH_OPERATOR_REMIND_CMD"
+        fi
     fi
     printf '%s %s\n' "$start" "$sent" > "$state" 2>/dev/null || true
 }

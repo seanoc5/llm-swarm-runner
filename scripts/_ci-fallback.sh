@@ -38,6 +38,10 @@
 #       Sets two globals for the caller to read immediately after calling
 #       (not `local` — that's the point):
 #         CI_FALLBACK_STATE   "pass" | "fail" | "pending" | "error"
+#         CI_FALLBACK_MASKED_SUCCESS  1 when some workflow's newest real run
+#                              succeeded but a LATER all-skipped run on the
+#                              same head was ignored (#1075) AND no workflow
+#                              is skipped-only (that one keeps the #996 guard), else 0
 #         CI_FALLBACK_DETAIL  raw runs JSON for pass/fail/pending, or the
 #                              gh/jq error text for error
 #
@@ -396,8 +400,30 @@ ci_fallback_run_state() {
     # always prefers "still active" over "finished" when recency alone can't
     # tell them apart; a real (non-tied) createdAt difference still decides
     # it on its own, same as before.
+    # issue #1075: a later run that skipped every job (fired by a
+    # ready_for_review/label event whose jobs the lane rules skip) carries no
+    # verdict and must not mask an earlier real run on the same head. Per
+    # workflow, drop completed-skipped runs before taking the newest — unless
+    # nothing else exists. A newer pending run is not skipped, so it still wins
+    # over an older pass.
+    # Per workflow: a workflow whose runs are ALL completed-skipped is counted
+    # as "pass" by the state below on skipped runs alone, with no verdict. Such a
+    # workflow must keep the #996 "no lane ran" guard armed, so another
+    # workflow's masked success never lifts it (review of PR #1094).
+    CI_FALLBACK_MASKED_SUCCESS="$(jq -r '
+        (group_by(.workflowName) | map(sort_by(.createdAt))) as $wfs |
+        ([$wfs[] |
+            (map(select(.status != "completed" or .conclusion != "skipped")) | last) as $real |
+            select($real != null and $real.conclusion == "success" and
+                any(.[]; .status == "completed" and .conclusion == "skipped" and .createdAt > $real.createdAt))
+        ] | length > 0) and
+        ([$wfs[] | select(all(.[]; .status == "completed" and .conclusion == "skipped"))] | length == 0)' <<<"$runs_json" 2>/dev/null || echo false)"
+    [ "$CI_FALLBACK_MASKED_SUCCESS" = "true" ] && CI_FALLBACK_MASKED_SUCCESS=1 || CI_FALLBACK_MASKED_SUCCESS=0
     CI_FALLBACK_STATE="$(jq -r '
-        (group_by(.workflowName) | map(sort_by([.createdAt, (if .status == "completed" then 0 else 1 end)]) | last)) as $latest |
+        (group_by(.workflowName) | map(
+            sort_by([.createdAt, (if .status == "completed" then 0 else 1 end)]) as $all |
+            ($all | map(select(.status != "completed" or .conclusion != "skipped"))) as $real |
+            (if ($real | length) > 0 then $real else $all end) | last)) as $latest |
         ($latest | map(select(.status == "completed"))) as $done |
         if ($done | map(select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out" or .conclusion == "action_required" or .conclusion == "startup_failure" or .conclusion == "stale")) | length) > 0 then "fail"
         elif (($latest | length) > 0) and (($done | length) == ($latest | length)) and (($done | map(select(.conclusion == "success" or .conclusion == "skipped" or .conclusion == "neutral")) | length) == ($done | length)) then "pass"

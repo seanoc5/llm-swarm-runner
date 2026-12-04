@@ -157,7 +157,7 @@ set -e
 echo "$OUT" | grep -q "Done\." && red "must not print a 'Done.' line when the merge was refused:\n$OUT"
 echo "$OUT" | grep -qE '\[5/7\]|\[6/7\]|\[7/7\]' && red "must not reach steps 5-7 (reap wait / kill / sweep) after a refused merge:\n$OUT"
 echo "$OUT" | grep -q "state=OPEN" || red "expected the message to name the confirmed state, got:\n$OUT"
-echo "$OUT" | grep -qi "rebase" || red "expected a rebase-and-retry hint for a real conflict, got:\n$OUT"
+echo "$OUT" | grep -qi "merge the base branch in" || red "expected a merge-the-base hint for a real conflict, got:\n$OUT"
 green "refused merge with a confirmed real conflict exits non-zero, suggests rebase, no cleanup"
 
 # ============================================================================

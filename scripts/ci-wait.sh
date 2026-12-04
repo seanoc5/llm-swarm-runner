@@ -415,7 +415,9 @@ while true; do
                                     # no lane ever ran on this head, so this is not green.
                                     # Seen when a worker's token-driven `gh pr ready` fails
                                     # to start the ready_for_review workflow.
-                                    if [ "$PASS_NOW" = "1" ] && ! grep -qP '\tpass\t' <<<"$CHECKS_OUT"; then
+                                    # issue #1075: gh pr checks shows only the newest (all-skipped) run's
+                                    # rows; if an earlier run on this head really passed, CI ran.
+                                    if [ "$PASS_NOW" = "1" ] && [ "${CI_FALLBACK_MASKED_SUCCESS:-0}" != "1" ] && ! grep -qP '\tpass\t' <<<"$CHECKS_OUT"; then
                                         echo "ci-wait: PR #$PR is not a draft but every check on the head is skipping — no CI lane ran (the draft-time run is all that exists). Re-ready to trigger CI: gh pr ready $PR --undo && gh pr ready $PR" >&2
                                         echo "$CHECKS_OUT" >&2
                                         exit 1

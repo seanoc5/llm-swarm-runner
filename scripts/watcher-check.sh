@@ -53,6 +53,8 @@
 #   watcher-check.sh --resume [project-dir]
 #       Remove both markers by hand.
 #
+# Also warns (exit 3) when the retired cminder-bridge.sh still runs on a NEEDS_YOU_BACKEND=corpusminder
+# project: the watcher polls answers itself now (#1078), so the old bridge would double-deliver.
 # Exit: 0 fine/silenced/never-started, 3 watcher dead and not silenced,
 #       2 usage error.
 
@@ -178,6 +180,19 @@ cmd_siblings() {
     done
 }
 
+# old_bridge_warn <project-dir>: the retired cminder-bridge.sh (#801) still running next to the
+# watcher's own answer poll (#1078) would deliver every answer twice. Prints WARN lines, returns 3 when found.
+# CMINDER_BRIDGE_PGREP overrides the process lister (tests); the [c] keeps pgrep from matching itself.
+old_bridge_warn() {
+    local pids
+    [ "${NEEDS_YOU_BACKEND:-file}" = corpusminder ] || return 0
+    pids="$(${CMINDER_BRIDGE_PGREP:-pgrep -f} '[c]minder-bridge\.sh' 2>/dev/null | paste -sd' ')"
+    [ -n "$pids" ] || return 0
+    echo "WARN: the retired cminder-bridge.sh is still running (pid $pids) and $1 now polls corpusminder answers itself, so every answer would arrive twice."
+    echo "WARN: stop it: kill $pids   (and remove it from tmux/startup; see docs/cminder-bridge.md)"
+    return 3
+}
+
 mode="check"
 case "${1:-}" in
     -h|--help) usage; exit 0 ;;
@@ -200,8 +215,10 @@ RECENT_SECS="${WATCH_SIBLING_RECENT_SECS:-259200}"
 case "$mode" in
     check)
         classify "$dir"
-        if [ "$WC_STATE" = "not-running" ]; then print_warn "$dir"; exit 3; fi
-        exit 0
+        rc=0
+        if [ "$WC_STATE" = "not-running" ]; then print_warn "$dir"; rc=3; fi
+        old_bridge_warn "$dir" || rc=3
+        exit "$rc"
         ;;
     status)
         classify "$dir"

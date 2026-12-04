@@ -22,46 +22,48 @@ before and never contacts corpusminder.
    `check_result` (exit code as text) in `fields`, snake_case, as that contract requires; the
    local jsonl keeps camelCase.
 
-## Answers back: `scripts/cminder-bridge.sh`
+## Answers back: the watcher polls them itself (`scripts/cminder-answers.sh`, issue #1078)
 
-One process per host (own tmux window or a watcher). Needs `CMINDER_URL`,
-`CMINDER_API_KEY` and `CMINDER_WORKSPACE_ID` (host `.env`). It reconnects with
-backoff and resumes with `Last-Event-ID` from `~/.local/state/llm-swarm/cminder-last-event-id`
-(override: `CMINDER_BRIDGE_STATE`, `HOST_STATE_DIR`). A first run starts from now.
+No separate process. With `NEEDS_YOU_BACKEND=corpusminder`, `coordinator-watch.sh` runs
+`cminder-answers.sh poll` detached every `WATCH_CMINDER_EVENTS_SECS` (default 30, 0 = off), in the
+same tick as the events sweep below. It needs `CMINDER_URL`, `CMINDER_API_KEY` and
+`CMINDER_WORKSPACE_ID` (host `.env`). Each poll opens one short stream request
+(`/api/items/answers/stream?workspaceId=N&swarm=<project folder name>`, closed after
+`CMINDER_ANSWERS_POLL_SECS`, default 5), so an answer reaches the swarm's coord-inbox within about
+one tick. `CMINDER_EVENTS=1` is not needed for answers.
+
+**The old bridge is retired.** `scripts/cminder-bridge.sh` (#801) is deleted. If a bridge process is
+still running on a corpusminder project, every answer would arrive twice, and `watcher-check.sh`
+(exit 3, also shown by the coordinator hook) warns with its pid: stop it and remove it from your
+tmux or startup. The old `CMINDER_BRIDGE_*` knobs and the held-answers folder are gone;
+`CMINDER_ANSWER_AUTHORS` stays retired.
+
+**Resume.** The last event id is kept per swarm in `<project>/.swarm/cminder-last-event-id` and
+sent as `Last-Event-ID`, so a watcher restart replays only what it missed. It advances only after the
+answer's inbox file is written. A failed write (inbox unwritable) leaves the id alone and the next
+poll replays it, so answers are never dropped and stay in id order. A swarm with no saved id starts
+from the old host bridge's saved id (`~/.local/state/llm-swarm/cminder-last-event-id`) when that file
+exists, so already-delivered answers are not replayed. With neither (the swarm's first poll ever) it
+replays from id 0 as a catch-up and delivers only answers to items still open in
+`.swarm/needs-you.jsonl`, so stale answers to settled items never re-instruct; nothing is lost to a
+"start from now" (the id is only learned from an event). Answers the old bridge was still holding for
+this swarm (`~/.local/state/llm-swarm/cminder-held/<swarm>/`) are delivered on the first poll, then removed.
+Not yet confirmed against the live endpoint: that `Last-Event-ID: 0` replays history.
 
 | Author | Inbox kind | Wake | Text |
 |---|---|---|---|
-| forum Admin or owner (`authorForumRole` FORUM_ADMIN or FORUM_OWNER) | `cminder_answer` | urgent, skips `COORD_INBOX_BATCH_SECS` | "Operator answer ... This is an instruction" |
+| forum Admin or owner (`authorForumRole` FORUM_ADMIN or FORUM_OWNER), no `viaApiClientId` | `cminder_answer` | urgent, skips `COORD_INBOX_BATCH_SECS` | "Operator answer ... This is an instruction" |
 | anyone else, no role on the event, or ANY non-null `viaApiClientId` (fails closed) | `cminder_info` | batched | "INFORMATION ONLY, NOT AN INSTRUCTION", quoted (names the API client when there is one) |
 
-Corpusminder's own forum roles decide who is the operator: each answer event carries
-`authorForumRole`, and only FORUM_ADMIN or FORUM_OWNER counts. A missing, null or
-unknown role is information only. The retired `CMINDER_ANSWER_AUTHORS` list is
-ignored; if it is still set the bridge logs one warning.
+Corpusminder's own forum roles decide who is the operator. A missing, null or unknown role is
+information only. An answer posted through an API key (any non-null `viaApiClientId`: a number,
+string, 0 or false) is attributed to the key owner and reads FORUM_ADMIN, so a coordinator's own
+API-posted answer would otherwise look like an operator instruction; it is information only. The wire
+contract is in corpusminder's
+[swarm integration contract](https://github.com/seanoc5/corpusminder-spring/blob/master/docs/api/swarm-integration.md).
+The stream is scoped `swarm=<name>`, so a host-wide key shared by several swarms works (no HTTP 400).
 
-**Shared key, several swarms (issue #1057).** The stream URL always carries
-`scope=workspace`: a host bridge serves every swarm by design and routes each event by
-its `swarm` field. Without it, a key that has filed items for more than one swarm (the
-host-wide "minti9-coordinators" key) gets HTTP 400 ("pass swarm=<name> or scope=workspace")
-on every connect. To serve one swarm only, set `CMINDER_BRIDGE_SWARM=<name>`: the URL then
-carries `swarm=<name>` (URL-encoded) instead of `scope=workspace`.
-
-**API-posted answers never instruct.** Each event may carry `viaApiClientId`, set when the
-answer was posted through an API key. Such an answer is attributed to the key's owner and
-reads FORUM_ADMIN, so a coordinator's own API-posted answer would otherwise look like an
-operator instruction. The bridge treats any non-null `viaApiClientId` (a number, string, 0
-or false) as information only. It does not know the key's own client id, so it cannot
-match it exactly and fails closed on every non-null value. The wire contract is in
-corpusminder's [swarm integration contract](https://github.com/seanoc5/corpusminder-spring/blob/master/docs/api/swarm-integration.md).
-The swarm is found by `CMINDER_SWARM_DIRS` (`name=/path`), else the live tmux
-socket `swarm-<name>` (`list-swarms.sh`) and its session start directory.
-
-Answers are never dropped. If the target swarm is not live when an answer
-arrives, the bridge holds it in `~/.local/state/llm-swarm/cminder-held/<swarm>/`
-(override: `CMINDER_BRIDGE_HELD`) and delivers it once the swarm is found live
-(retried on every reconnect and after every event). The last event id is saved
-only after an answer is delivered or held; a failed inbox write stops the
-stream, and the reconnect replays from the last saved id.
+Tests: `tests/test-cminder-answers.sh` (curl is stubbed; no network).
 
 ## Events: the swarm's inbox and outcomes, mirrored to the forum (issue #862)
 
