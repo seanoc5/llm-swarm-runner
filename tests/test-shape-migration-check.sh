@@ -531,6 +531,53 @@ green "collision wins over out-of-order in the overall verdict, while an unrelat
 cd "$OOO_CLONE"
 
 # ============================================================================
+heading "Test 10e: timestamp versions (#1053) — older timestamp below base max is never out-of-order"
+# ============================================================================
+TS_ORIGIN="$TEST_DIR/ts-origin.git"
+TS_CLONE="$TEST_DIR/ts-clone"
+git init -q --bare -b master "$TS_ORIGIN"
+git init -q -b master "$TS_CLONE"
+git -C "$TS_CLONE" remote add origin "$TS_ORIGIN"
+ts_commit() { git -C "$TS_CLONE" -c user.email=t@t -c user.name=t commit -q -m "$1"; }
+mkdir -p "$TS_CLONE/$MIG"
+echo "select 1;" > "$TS_CLONE/$MIG/V20200101090000__a.sql"
+echo "select 2;" > "$TS_CLONE/$MIG/V20200101100000__b.sql"
+git -C "$TS_CLONE" add -A; ts_commit "base: two timestamp migrations"
+git -C "$TS_CLONE" push -q origin master
+
+git -C "$TS_CLONE" checkout -q -b ts-older master
+echo "select 3;" > "$TS_CLONE/$MIG/V20200101093000__older.sql"
+git -C "$TS_CLONE" add -A; ts_commit "worker started earlier: timestamp below base max"
+git -C "$TS_CLONE" push -q origin ts-older
+set_pr 30 master ts-older
+cd "$TS_CLONE"
+# Auto-detected from the 14-digit base max, and explicit via the flag.
+if OUT=$("$CHECK" 30 2>&1); then RC=0; else RC=$?; fi
+[ "$RC" -eq 0 ] || red "auto-detected timestamp base: expected exit 0, got $RC (output: $OUT)"
+echo "$OUT" | grep -q "verdict: clean" || red "expected verdict clean (output: $OUT)"
+if OUT=$(MIGRATION_ORDER=timestamp "$CHECK" 30 2>&1); then RC=0; else RC=$?; fi
+[ "$RC" -eq 0 ] || red "MIGRATION_ORDER=timestamp: expected exit 0, got $RC (output: $OUT)"
+green "timestamp below base max → clean (auto-detected and explicit)"
+
+heading "Test 10f: timestamp collision still refuses, recipe hands out a timestamp not max+1"
+git -C "$TS_CLONE" checkout -q -b ts-dup master
+echo "select 9;" > "$TS_CLONE/$MIG/V20200101100000__dup.sql"
+git -C "$TS_CLONE" add -A; ts_commit "same timestamp as base"
+git -C "$TS_CLONE" push -q origin ts-dup
+set_pr 31 master ts-dup
+if OUT=$(MIGRATION_ORDER=timestamp "$CHECK" 31 2>&1); then RC=0; else RC=$?; fi
+[ "$RC" -eq 2 ] || red "identical timestamp must still collide, got $RC (output: $OUT)"
+echo "$OUT" | grep -qE "next free version: V[0-9]{14}" || red "recipe must suggest a 14-digit timestamp (output: $OUT)"
+echo "$OUT" | grep -qE "next free version: V2020010110000[0-9]" && red "recipe must not be max+1 of a timestamp (output: $OUT)"
+green "identical timestamp → exit 2 with a timestamp-shaped remediation"
+
+heading "Test 10g: sequential base is unchanged when MIGRATION_ORDER is unset (Test 8 still exits 3)"
+cd "$OOO_CLONE"
+if OUT=$("$CHECK" 20 2>&1); then RC=0; else RC=$?; fi
+[ "$RC" -eq 3 ] || red "sequential out-of-order must still exit 3 by default, got $RC"
+green "sequential behaviour unchanged"
+
+# ============================================================================
 heading "Test 10d: in_base() SIGPIPE race (#648) — docs-only PR against a large base is clean every time"
 # ============================================================================
 # #648: in_base() used to be "printf '%s\n' \"\$BASE_FLYWAY\" | grep -qxF --
