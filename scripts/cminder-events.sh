@@ -49,6 +49,7 @@ done
 project="$(cd "$project" && pwd)" || die "no such project $project"
 
 # shellcheck source=scripts/_load-env.sh
+. "$SELF_DIR/_cminder-auth.sh"
 . "$SELF_DIR/_load-env.sh" "$project"
 
 # Gate: the default path makes zero calls and touches nothing.
@@ -181,7 +182,7 @@ while IFS= read -r body; do
     [ "$n" -lt "$max_batch" ] || break
     n=$((n + 1))
     code="$(curl -sS --max-time "$timeout_s" -o /dev/null -w '%{http_code}' -X POST \
-            -H "Authorization: Bearer $CMINDER_API_KEY" -H "Content-Type: application/json" \
+            -K <(cminder_auth_config) -H "Content-Type: application/json" \
             --data-binary "@$body" "$url" 2>>"$log")" || code=000
     case "$code" in
         2??) : > "$sent/$(basename "$body" .json)"; rm -f "$body" ;;

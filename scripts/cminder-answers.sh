@@ -57,6 +57,7 @@ done
 project="$(cd "$project" && pwd)" || die "no such project $project"
 
 # shellcheck source=scripts/_load-env.sh
+. "$SELF_DIR/_cminder-auth.sh"
 . "$SELF_DIR/_load-env.sh" "$project"
 
 # Gate: the default path makes zero calls and touches nothing.
@@ -146,7 +147,7 @@ if ! [[ "$last" =~ ^[0-9]+$ ]]; then
     [ -n "$last" ] || { catchup=1; last=0; }
 fi
 
-args=(-sSN --fail --max-time "${CMINDER_ANSWERS_POLL_SECS:-5}" -H "Authorization: Bearer $CMINDER_API_KEY"
+args=(-sSN --fail --max-time "${CMINDER_ANSWERS_POLL_SECS:-5}"
       -H "Accept: text/event-stream")
 [ -z "$last" ] || args+=(-H "Last-Event-ID: $last")
 swarm_q="$(jq -rn --arg s "$swarm_name" '$s|@uri')"
@@ -172,5 +173,5 @@ while IFS= read -r line || [ -n "$line" ]; do
                 id=""; data="" ;;
         *) ;;   # ":hb" comments, "event:" lines
     esac
-done < <(curl "${args[@]}" "$url" 2>>"$swarm_dir/cminder-answers.log" </dev/null)
+done < <(curl -K <(cminder_auth_config) "${args[@]}" "$url" 2>>"$swarm_dir/cminder-answers.log" </dev/null)
 exit 0
