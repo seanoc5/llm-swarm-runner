@@ -17,7 +17,10 @@
 #   "Stop":             [{"hooks": [{"type": "command", "command": "<this script>"}]}]
 #   "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "<this script> --remind"}]}]
 #
-# State: ${BARE_LIST_STATE_DIR:-~/.local/state/llm-swarm/bare-list-pending}/<session_id>.
+# State: ${BARE_LIST_STATE_DIR:-~/.local/state/llm-swarm/bare-list-pending}/<session_id>. A payload with no
+# session_id is skipped (no shared file, so a reminder never reaches the wrong session). Stop mode
+# deletes reminders older than a day, and warns once (systemMessage) if the settings files named by
+# BARE_LIST_SETTINGS (default ~/.claude/settings.json) lack a --remind entry.
 # Any failure (no jq, unreadable transcript) does nothing. Opt out: NO_BARE_LISTS_HOOK=0.
 set -uo pipefail
 input="$(cat)"   # drain stdin first so the writer never sees a broken pipe
@@ -25,14 +28,20 @@ input="$(cat)"   # drain stdin first so the writer never sees a broken pipe
 command -v jq >/dev/null 2>&1 || exit 0
 dir="${BARE_LIST_STATE_DIR:-$HOME/.local/state/llm-swarm/bare-list-pending}"
 sid="$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null || true)"
-sid="${sid//[^A-Za-z0-9_-]/}"; sid="${sid:-nosession}"
+sid="${sid//[^A-Za-z0-9_-]/}"
+[ -n "$sid" ] || exit 0   # no session id: no shared file, a reminder could reach the wrong session
 note="$dir/$sid"
+settings="${BARE_LIST_SETTINGS:-$HOME/.claude/settings.json}"
 
 if [ "${1:-}" = "--remind" ]; then
     [ -s "$note" ] || exit 0
     cat "$note"; rm -f "$note"
     exit 0
 fi
+
+# Stop mode. Reminders nobody reads (no --remind entry installed, or the session ended) are
+# deleted after a day. Dotfiles (the warn marker) stay.
+[ -d "$dir" ] && find "$dir" -maxdepth 1 -type f ! -name '.*' -mmin +1440 -delete 2>/dev/null
 
 text="$(printf '%s' "$input" | jq -r '.last_assistant_message // empty' 2>/dev/null || true)"
 if [ -z "$text" ]; then
@@ -48,4 +57,9 @@ hit="$(printf '%s\n' "$text" | "$lint" --only bare-list 2>/dev/null)" || true
 [ -n "$hit" ] || exit 0
 mkdir -p "$dir" 2>/dev/null || exit 0
 printf '%s\n' "Reminder from the bare-list hook: your previous reply used a bare numbered list (\"${hit#bare-list: }\"). Don't resend it. Use letter labels (A1, B1...) from now on, restarting at A in each reply; if the operator answers \"your 2\", ask which list they mean." > "$note"
+# Stop-only install: nothing would ever read this reminder. Say so once (systemMessage reaches the operator).
+if ! grep -qE 'no-bare-numbered-lists\.sh["'"'"' ]+--remind' "$settings" 2>/dev/null && [ ! -e "$dir/.warned-no-remind" ]; then
+    : > "$dir/.warned-no-remind" 2>/dev/null
+    jq -cn --arg s "bare-list hook: no --remind (UserPromptSubmit) entry in $settings, so its reminders are never delivered. Add it (see the script header) or remove the Stop entry." '{systemMessage:$s}'
+fi
 exit 0
