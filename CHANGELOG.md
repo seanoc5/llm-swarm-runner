@@ -9,6 +9,9 @@ style when they are written.
 
 ## [Unreleased]
 
+### Removed
+- Shadow-coordinator wake-report scoring (`score-wake-report.sh`, `compare-wake-reports.sh`, their test and fixtures): unused since the manager-desk design (#1066) replaced the #863 experiment. Recover from commit b5e34ed. (#1119)
+
 ### Added
 - Split mode now gives the operator a quiet signal when a work run adds a Needs-you item: `scripts/operator-signal.sh` sets the tmux option `@swarm_signal` (shown in the status line) and a `display-message` on attached clients, once per run and never in the conversation pane; the operator's next message clears it. `operator-signal.sh <project> --text LINE` does the same for a finished util-pane job. `COORD_SIGNAL=0` disables. (#1083)
 
