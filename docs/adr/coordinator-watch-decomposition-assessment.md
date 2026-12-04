@@ -6,6 +6,8 @@ read but not modified (issue #252 was concurrently active in that file per
 #257's constraint). This becomes actionable once the follow-up issues in
 §5 are filed and prioritized.
 
+> **2026-12-03 update ([ADR 0009](./0009-lean-runner-corpusminder-ui-split.md)):** `scripts/coordinator-watch.sh` has since grown to **13,705 lines / 211 functions**. Before executing this extraction, read ADR 0009's Keep vs. Retire cluster map: once `#1087` (CorpusMinder wake gate), `COORD_MODE=split`, and `#1066` (Manager Desk) are active, prune the resident-TUI clusters first rather than decomposing dead keyboard-box code.
+
 ## Scope note: the elephant grew while this issue waited
 
 Issue #257 was filed against a **2,273-line / 36-function** script. As of
