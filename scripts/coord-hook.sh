@@ -226,7 +226,7 @@ coord_notices() {
     if [ "$rc" = "3" ]; then
         log_event "coord.needs_you.handwritten"
         fwd=""
-        backend="${NEEDS_YOU_BACKEND:-$(grep -hE '^(export +)?NEEDS_YOU_BACKEND=' "$swarm/.env" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "\"' ")}"
+        backend="${NEEDS_YOU_BACKEND:-$(grep -hE '^[[:space:]]*(export[[:space:]]+)?NEEDS_YOU_BACKEND=' "$swarm/.env" 2>/dev/null | tail -1 | sed -E 's/^[^=]*=//; s/[[:space:]]+#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//; s/^"(.*)"$/\1/; s/^\x27(.*)\x27$/\1/')}"
         if [ "$backend" = "corpusminder" ]; then
             fwd=" This swarm files asks in corpusminder: a hand-written list never reaches the forum, so the operator sees nothing there."
         fi
@@ -252,6 +252,7 @@ case "$event" in
             # COORD_MODE=split (issue #767): this session is never woken, so the
             # operator's next message is where a changed Needs-you list reaches it.
             clear_window_flag coordinator "📥" "operator_prompt"
+            tmux set-option -t "$SESSION_NAME" -u @swarm_signal 2>/dev/null || true   # #1083
             note="$(coord_needs_you_note "$swarm")"
             notices="$(coord_notices)"
             [ -z "$notices" ] || note="$notices${note:+ $note}"
@@ -275,6 +276,15 @@ case "$event" in
         # Runs before the ring below so that ring is not mistaken for this reply's own.
         if [ -z "$reply_lint" ] && [ -x "$here_dir/coord-report-record.sh" ]; then
             reply_text | "$here_dir/coord-report-record.sh" --project "$project" >/dev/null 2>&1 || true
+        fi
+        # Issue #1091: a lint-clean reply that opens "Woke for:" and runs at most 2 non-blank lines is a quiet
+        # wake; log it so `swarm-scoreboard.sh --wakes` can count it. Its own event name keeps it out of the wake count.
+        if [ -z "$reply_lint" ] && [ "$active" != "true" ]; then
+            qtext="$(reply_text | grep '[^[:space:]]' || true)"   # non-blank lines only
+            qfirst="${qtext%%$'\n'*}"
+            if [ -n "$qtext" ] && [ "$(printf '%s\n' "$qtext" | wc -l)" -le 2 ] && [[ "${qfirst,,}" =~ ^[[:space:]*_\>-]*woke\ for: ]]; then
+                log_event "coord.reply.quiet"
+            fi
         fi
         # Split mode never rings: nothing is typed into or blocked on this session
         # (only the reply lint can block it). The same holds for a resident

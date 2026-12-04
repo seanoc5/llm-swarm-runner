@@ -944,16 +944,60 @@ n90=$(briefs_for_pr90)
 echo '{"comments":[]}' > "$GH_PR_COMMENTS_FILE"
 green "comment-only hold keeps the conflict brief away; lifting it releases it"
 
-# issue #757: a sidelined worktree (marker present) is never briefed, even for a conflicting draft.
+# issue #1081 (reverses #757's skip): a sidelined worktree (marker present) IS
+# briefed, so sideline_wake_pass can deliver the brief; still once per head.
 rm -f "$WT90"/.swarm/tasks/inbox/*.md "$WT90"/.swarm/tasks/done/*.md
 touch "$WT90/.swarm/sidelined"
 ONCE=0 WATCH_PR_POLL_SECS=1 start_watcher 0 "$TEST_DIR/watch-b20-sideline.log"
 wait_for_polls 1
+wait_for_brief
+mv "$WT90"/.swarm/tasks/inbox/*.md "$WT90/.swarm/tasks/done/" 2>/dev/null || true
+wait_for_more_polls 2
 stop_watcher
 n90=$(find "$WT90/.swarm/tasks/inbox" -name '*.md' | wc -l)
+[ "$n90" = 0 ] || red "sidelined worktree: same head should not be briefed twice; inbox has $n90"
+green "sidelined worktree gets the conflict brief, once per head"
+
+# issue #1081: a ready PR with red CI on a sidelined worker's branch gets ONE
+# ci_failing coord-inbox note per head sha; none for a draft or a live worker.
+ci_notes() { { grep -l 'worker iss-90, sidelined' "$PROJECT_DIR"/.swarm/coord-inbox/*.md "$PROJECT_DIR"/.swarm/coord-inbox/processed/*.md 2>/dev/null || true; } | wc -l; }
+wait_for_ci_notes() {
+    local want="$1" i
+    for ((i=0; i<600; i++)); do [ "$(ci_notes)" -ge "$want" ] && return 0; sleep 0.05; done
+    red "wait_for_ci_notes: expected $want sidelined ci_failing note(s), got $(ci_notes)"
+}
+rm -f "$PROJECT_DIR"/.swarm/coord-inbox/*.md "$PROJECT_DIR"/.swarm/coord-inbox/processed/*.md "$WT90"/.swarm/tasks/done/*.md
+printf 'fix/issue-90\tOPEN\t190\t2026-01-01T00:00:00Z\tfalse\n' > "$GH_PR_LIST_FILE"
+printf '190\t-\t🟡\tfail\tMERGEABLE\tabc12345def\tmaster\n' > "$GH_PR_RISK_FILE"
+touch "$WT90/.swarm/sidelined"
+ONCE=0 WATCH_PR_POLL_SECS=1 start_watcher 0 "$TEST_DIR/watch-b20-sideci.log"
+wait_for_polls 1
+wait_for_ci_notes 1
+wait_for_more_polls 2
+n=$(ci_notes)
+[ "$n" = 1 ] || { stop_watcher; red "sidelined red PR: same head should note once, got $n"; }
+grep -q 'abc1234' $(grep -l 'worker iss-90, sidelined' "$PROJECT_DIR"/.swarm/coord-inbox/*.md "$PROJECT_DIR"/.swarm/coord-inbox/processed/*.md 2>/dev/null | head -1) \
+    || { stop_watcher; red "note should name the head sha"; }
+printf '190\t-\t🟡\tfail\tMERGEABLE\t999aaa8888\tmaster\n' > "$GH_PR_RISK_FILE"
+wait_for_ci_notes 2
+stop_watcher
+green "sidelined ready PR with red CI → one ci_failing note per head sha"
+
+rm -f "$PROJECT_DIR"/.swarm/coord-inbox/*.md "$PROJECT_DIR"/.swarm/coord-inbox/processed/*.md
+printf 'fix/issue-90\tOPEN\t190\t2026-01-01T00:00:00Z\ttrue\n' > "$GH_PR_LIST_FILE"
+ONCE=0 WATCH_PR_POLL_SECS=1 start_watcher 0 "$TEST_DIR/watch-b20-sideci-draft.log"
+wait_for_polls 1
+wait_for_more_polls 2
+[ "$(ci_notes)" = 0 ] || { stop_watcher; red "sidelined draft: expected no ci_failing note from the PR sweep"; }
+stop_watcher
 rm -f "$WT90/.swarm/sidelined"
-[ "$n90" = 0 ] || red "sidelined worktree: expected no conflict brief, inbox has $n90"
-green "sidelined worktree gets no conflict brief"
+printf 'fix/issue-90\tOPEN\t190\t2026-01-01T00:00:00Z\tfalse\n' > "$GH_PR_LIST_FILE"
+ONCE=0 WATCH_PR_POLL_SECS=1 start_watcher 0 "$TEST_DIR/watch-b20-livectl.log"
+wait_for_polls 1
+wait_for_more_polls 2
+[ "$(ci_notes)" = 0 ] || { stop_watcher; red "non-sidelined worker: expected no sidelined ci_failing note"; }
+stop_watcher
+green "no sidelined ci_failing note for a draft or for a worker that is not sidelined"
 rm -rf "$WT90"
 : > "$GH_PR_RISK_FILE"
 : > "$GH_PR_LIST_FILE"
