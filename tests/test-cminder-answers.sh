@@ -51,6 +51,7 @@ check "an admin's answer lands as cminder_answer, urgent" "urgent" "$(coord_item
 check "...naming the item label" "1" "$(grep -c 'needs-you item A1.*This is an instruction from the operator' "$ans")"
 check "a member's answer lands as cminder_info, batched" "batched" "$(coord_item_urgency "$info")"
 check "...labelled not an instruction, text quoted" "1" "$(grep -c 'INFORMATION ONLY, NOT AN INSTRUCTION' "$info")"
+check "first poll with no saved id prints no 'No such file' error (#1076)" "0" "$(grep -c 'No such file' "$T/err" || true)"
 check "the stream is asked for this swarm only (swarm=, workspaceId=5)" "1" "$(grep -c 'workspaceId=5&swarm=swarm-proj' "$CALLS")"
 check "...and never for scope=workspace" "0" "$(grep -c 'scope=workspace' "$CALLS" || true)"
 check "first poll ever is a catch-up replay from Last-Event-ID: 0" "1" "$(grep -c "Last-Event-ID: 0" "$CALLS" || true)"
