@@ -58,6 +58,11 @@ done < <(find "$TESTS_DIR" -maxdepth 1 -name 'test-*.sh' -print0 | sort -z)
 
 [ "${#SUITES[@]}" -gt 0 ] || { echo "run-all-tests.sh: no tests/test-*.sh suites found" >&2; exit 2; }
 
+# issue #1128: the loader lets a project/host file override values listed here (keys an
+# earlier load filled from files). A suite that sets its own env must not have that
+# overridden by the host .env, so run every suite with a clean list.
+unset SWARM_ENV_DERIVED_KEYS
+
 # issue #484: a worker running this from inside its own live session
 # inherits worker-listener.sh's exported $SWARM_WORKTREE_DIR (its real,
 # in-flight worktree). scripts/task-done.sh prefers that var unconditionally

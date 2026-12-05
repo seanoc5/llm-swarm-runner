@@ -2737,7 +2737,7 @@ EOF
         CHECK_MTIME_NOW=""
         if [ -n "$CHECK_SCRIPT_PATH" ]; then
             CHECK_NEWEST=0
-            for _cf in "$CHECK_SCRIPT_PATH" "$(dirname "$CHECK_SCRIPT_PATH")"/_*.sh; do
+            for _cf in "$CHECK_SCRIPT_PATH" "$(dirname "$CHECK_SCRIPT_PATH")"/_*.sh "$(dirname "$CHECK_STATE_FILE")/.env"; do
                 [ -f "$_cf" ] || continue
                 _cm="$(stat -c %Y "$_cf" 2>/dev/null || stat -f %m "$_cf" 2>/dev/null || echo "")"
                 if [ -n "$_cm" ] && [ "$_cm" -gt "$CHECK_NEWEST" ]; then CHECK_NEWEST="$_cm"; fi
@@ -4659,7 +4659,10 @@ WATCHER_SELF_PATH="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH
 # also trips the check. A touched-but-unsourced helper costs one harmless respawn.
 watcher_code_mtime() {
     local f m newest=0
-    for f in "$WATCHER_SELF_PATH" "${SCRIPT_DIR:-$(dirname "$WATCHER_SELF_PATH")}"/_*.sh; do
+    # #1128: the project's .swarm/.env counts too: the watcher loads env once at
+    # start, so an edited backend switch (NEEDS_YOU_BACKEND, CMINDER_EVENTS) only
+    # reaches it through a respawn.
+    for f in "$WATCHER_SELF_PATH" "${SCRIPT_DIR:-$(dirname "$WATCHER_SELF_PATH")}"/_*.sh "${PROJECT_DIR:-/nonexistent}/.swarm/.env"; do
         [ -f "$f" ] || continue
         m="$(mtime_epoch "$f" 2>/dev/null)" || continue
         if [ -n "$m" ] && [ "$m" -gt "$newest" ]; then newest="$m"; fi

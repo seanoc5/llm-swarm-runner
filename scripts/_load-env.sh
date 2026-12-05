@@ -62,9 +62,16 @@ _apply_env_file() {
                 echo "warn: $f sets $k; host-only keys are ignored in <project>/.swarm/.env (set it in <sandbox>/.env)" >&2
                 continue
             fi
-            # only export if unset (empty-but-set values from caller still win)
-            if [ -z "${!k+x}" ]; then
+            # Export if unset (empty-but-set values from the caller still win),
+            # OR if the current value is one an earlier load filled from a file
+            # tier (inherited via SWARM_ENV_DERIVED_KEYS, #1128) that no file has
+            # re-set during THIS load. So a later-edited project .swarm/.env beats
+            # a stale .env.example default the coordinator inherited at startup,
+            # while a value the operator exported themselves still wins.
+            if [ -z "${!k+x}" ] || { [[ "$_LOAD_ENV_INHERITED_DERIVED" == *" $k "* ]] && [[ "$_LOAD_ENV_SET_THIS_PASS" != *" $k "* ]]; }; then
                 export "$k=$v"
+                _LOAD_ENV_SET_THIS_PASS+=" $k "
+                [[ "$SWARM_ENV_DERIVED_KEYS" == *" $k "* ]] || SWARM_ENV_DERIVED_KEYS+=" $k "
                 # Remember keys filled from files (not the caller) so llm-start.sh
                 # can keep them out of the tmux server's global env (#660).
                 # Plain shell var on purpose: never exported.
@@ -103,6 +110,12 @@ _expand_extra_mounts() {
 
 _load_env_main() {
     SWARM_ENV_FILE_KEYS=""
+    # #1128: keys a previous load filled from a file tier travel in the exported
+    # SWARM_ENV_DERIVED_KEYS (space-padded), so a child that re-sources this
+    # loader can tell "inherited default" from "operator's own export".
+    _LOAD_ENV_INHERITED_DERIVED=" ${SWARM_ENV_DERIVED_KEYS:-} "
+    _LOAD_ENV_SET_THIS_PASS=" "
+    SWARM_ENV_DERIVED_KEYS="${SWARM_ENV_DERIVED_KEYS:-}"
     local proj sandbox
     proj="${1:-$PWD}"
     # Caller may pre-set LLM_SWARM_DIR; otherwise infer from this script's path.
@@ -112,6 +125,8 @@ _load_env_main() {
     _apply_env_file "$sandbox/.env"            # this host's defaults (gitignored)
     _apply_env_file "$sandbox/.env.example"    # ship defaults
     _expand_extra_mounts                       # resolve ${FAND_DATA_ROOT} sentinel
+    export SWARM_ENV_DERIVED_KEYS
+    unset _LOAD_ENV_INHERITED_DERIVED _LOAD_ENV_SET_THIS_PASS
 }
 
 _load_env_main "$@"
