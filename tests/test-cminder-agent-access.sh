@@ -76,6 +76,9 @@ D="$(mktemp -d)"; trap 'rm -rf "${T:-}" "$D"' EXIT
 cat > "$D/curl" <<'STUB'
 #!/usr/bin/env bash
 # Stub: records argv, answers by URL. Behaviour from STUB_MODE.
+# Drain stdin first: the smoke script pipes the header in (-H @-); exiting before it is
+# read gives printf SIGPIPE under pipefail (#1136). Key goes to a file, never to STUB_LOG.
+cat > "${STUB_LOG}.hdr"
 echo "$*" >> "$STUB_LOG"
 out=""; url=""; while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift;; http*) url="$1";; esac; shift; done
 if [ "$STUB_MODE" = 401 ]; then printf '{}' > "$out"; printf 401; exit 0; fi
@@ -96,9 +99,9 @@ out="$(env -u CM_KDEYOGA_URL -u CM_KDEYOGA_API_KEY -u CM_AGENT_URL -u CM_AGENT_A
 out="$(sm STUB_MODE=200 CM_KDEYOGA_URL=http://x CM_KDEYOGA_API_KEY=$KEY "$SM" 2>&1)"; rc=$?
 [ "$rc" = 0 ] && grep -q '"role":"USER"' <<<"$out" && ok "success -> exit 0, role printed" || bad "success rc=$rc out=$out"
 out="$(sm STUB_MODE=200 CM_AGENT_URL=http://x CM_AGENT_API_KEY=$KEY "$SM" 2>&1)"; rc=$?
-[ "$rc" = 0 ] && ok "CM_AGENT_* fallback works" || bad "CM_AGENT fallback rc=$rc"
+[ "$rc" = 0 ] && ok "CM_AGENT_* fallback works" || bad "CM_AGENT fallback rc=$rc out=$out"
 out="$(sm STUB_MODE=200 CM_KDEYOGA_URL=http://x CM_AGENT_API_KEY=$KEY "$SM" 2>&1)"; rc=$?
-[ "$rc" = 2 ] && ok "half-set KDEYOGA pair is not completed from CM_AGENT_* -> exit 2" || bad "mixed pair rc=$rc"
+[ "$rc" = 2 ] && ok "half-set KDEYOGA pair is not completed from CM_AGENT_* -> exit 2" || bad "mixed pair rc=$rc out=$out"
 out="$(sm STUB_MODE=200 CM_AGENT_URL=http://x CM_AGENT_API_KEY=$KEY "$SM" 2>&1)"
 grep -q 'reads only CM_KDEYOGA' <<<"$out" && ok "CM_AGENT_* run warns .mcp.json reads only CM_KDEYOGA_*" || bad "no CM_AGENT note"
 out="$(sm STUB_MODE=401 CM_KDEYOGA_URL=http://x CM_KDEYOGA_API_KEY=$KEY "$SM" 2>&1)"; rc=$?
