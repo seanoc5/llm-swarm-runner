@@ -109,14 +109,14 @@ check "an outage does not fail done; the item closes locally" "" "$(labels "$C")
 : > "$CALLS"
 "$NY" add --check-source operator --background "$BG" --project "$C" --title "Adopt 3393?" --kind decision --do 'Say `3393 adopt` or `3393 decline`' --options 'adopt*,decline' >/dev/null
 body="$(cut -f2 "$CALLS" | tail -1)"
-check "a decision filed with --options carries fields.options" '[{"key":"adopt","label":"Adopt","recommended":true},{"key":"decline","label":"Decline"}]' "$(jq -c .fields.options <<<"$body")"
+check "a decision filed with --options carries fields.options" '[{"key":"adopt","label":"Adopt","recommended":true},{"key":"decline","label":"Decline"}]' "$(jq -c ".fields.options | (type == \"string\") as \$s | if \$s then fromjson else \"NOT-A-STRING\" end" <<<"$body")"
 check "...and the local store keeps them for the answer poller" "adopt,decline" "$(jq -r 'select(.title == "Adopt 3393?") | .options | map(.key) | join(",")' "$C/.swarm/needs-you.jsonl")"
 : > "$CALLS"
 "$NY" add --check-source operator --background "$BG" --project "$C" --title "Pick" --kind decision --do 'Say `go`' --options '[{"key":"go","label":"Go ahead","recommended":true}]' >/dev/null
-check "a JSON list is accepted as given" '[{"key":"go","label":"Go ahead","recommended":true}]' "$(cut -f2 "$CALLS" | tail -1 | jq -c .fields.options)"
+check "a JSON list is accepted as given" '[{"key":"go","label":"Go ahead","recommended":true}]' "$(cut -f2 "$CALLS" | tail -1 | jq -c "(.fields.options | if type == \"string\" then fromjson else \"NOT-A-STRING\" end)")"
 : > "$CALLS"
 "$NY" add --check-source operator --background "$BG" --project "$C" --title "Merge PR 11" --kind decision --do 'Say `merge PR 11`' --url https://github.com/o/r/pull/11 >/dev/null
-check "a merge decision with no --options gets the one merge option" '[{"key":"merge","label":"Merge"}]' "$(cut -f2 "$CALLS" | tail -1 | jq -c .fields.options)"
+check "a merge decision with no --options gets the one merge option" '[{"key":"merge","label":"Merge"}]' "$(cut -f2 "$CALLS" | tail -1 | jq -c "(.fields.options | if type == \"string\" then fromjson else \"NOT-A-STRING\" end)")"
 : > "$CALLS"
 "$NY" add --check-source operator --background "$BG" --project "$C" --title "Plain todo" --do 'run `x`' >/dev/null
 check "a todo with no options sends no fields.options" "null" "$(cut -f2 "$CALLS" | tail -1 | jq -c .fields.options)"

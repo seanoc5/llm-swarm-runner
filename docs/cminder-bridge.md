@@ -66,7 +66,7 @@ contract is in corpusminder's
 The stream is scoped `swarm=<name>`, so a host-wide key shared by several swarms works (no HTTP 400).
 
 **Option answers and status echo (issue #1131).** `needs-you.sh add --options 'adopt*,decline'` (or a JSON
-list; a merge decision gets `merge` by itself) sends `fields.options` and keeps `.options` in
+list; a merge decision gets `merge` by itself) sends `fields.options` (a JSON-encoded string, because corpusminder's `fields` is a string map: parse it as the list `[{"key","label","recommended"}]`) and keeps `.options` (a real list) in
 `needs-you.jsonl`. corpusminder shows one button per option and posts the key as the answer; an answer
 whose first line is `<key>` or `<issue> <key>` is named as that option in the inbox item and is otherwise
 the operator typing it (same Admin/Owner, no-API-key rule). The stream also carries `event: status`
