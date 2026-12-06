@@ -104,6 +104,8 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+# shellcheck source=scripts/_cminder-auth.sh
+. "$SELF_DIR/_cminder-auth.sh"
 # shellcheck source=scripts/_load-env.sh
 . "$SELF_DIR/_load-env.sh" "$project"
 backend="${NEEDS_YOU_BACKEND:-file}"
@@ -160,9 +162,9 @@ cm_api() {
     [ -n "${CMINDER_URL:-}" ] && [ -n "${CMINDER_API_KEY:-}" ] \
         || { echo "CMINDER_URL and CMINDER_API_KEY are needed" >&2; return 1; }
     local args=(-sS --fail --max-time "${CMINDER_TIMEOUT_SECS:-15}" -X "$method"
-        -H "Authorization: Bearer $CMINDER_API_KEY" -H "Accept: application/json")
+        -H "Accept: application/json")
     [ -z "$body" ] || args+=(-H "Content-Type: application/json" --data-binary "$body")
-    curl "${args[@]}" "${CMINDER_URL%/}$path"
+    curl -K <(cminder_auth_config) "${args[@]}" "${CMINDER_URL%/}$path"
 }
 
 # is_placeholder <text>: "none", "nothing", "n/a" and friends are not content.

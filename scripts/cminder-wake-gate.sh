@@ -69,6 +69,8 @@ project="$(cd "$project" && pwd)" || die "no such project $project"
 . "$SELF_DIR/_load-env.sh" "$project"
 # shellcheck source=scripts/_cminder-scrub.sh
 . "$SELF_DIR/_cminder-scrub.sh"
+# shellcheck source=scripts/_cminder-auth.sh
+. "$SELF_DIR/_cminder-auth.sh"
 
 # Switch off (the default): the old behaviour, silently.
 if [ "${CMINDER_WAKE_GATE:-0}" != 1 ]; then
@@ -112,7 +114,7 @@ base_url() { printf '%s/api/v1/forums/%s' "${CMINDER_URL%/}" "$CMINDER_FORUM_ID"
 http_get() {
     local url="$1" out="$2" code; shift 2
     code="$(curl -sS --max-time "$http_timeout" -o "$out" -w '%{http_code}' \
-            -H "Authorization: Bearer $CMINDER_API_KEY" -H "Accept: application/json" \
+            -K <(cminder_auth_config) -H "Accept: application/json" \
             "$@" "$url" 2>/dev/null)" || code=000
     [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
     printf '%s' "$code"

@@ -122,6 +122,10 @@ check "once writable, the next poll delivers both" "2" "$(count cminder_answer)"
 check "...in order (first before second)" "first" "$(cat "$(ls "$IN"/*cminder_answer-* | head -n 1)" | grep -o 'first\|second' | head -n 1)"
 check "...and the id is now 12" "12" "$(cat "$P/.swarm/cminder-last-event-id")"
 
+# issue #1097: the API key must never appear in curl's argv (visible in ps / systemctl status)
+check "calls were made" "1" "$([ -s "$CALLS" ] && echo 1 || echo 0)"
+check "the API key is not in any curl argv" "0" "$(grep -c "secret\|Bearer" "$CALLS" || true)"
+
 # a live poll holding the lock makes a second one a no-op
 mkdir "$P/.swarm/cminder-answers.lock"; echo $$ > "$P/.swarm/cminder-answers.lock/pid"
 : > "$CALLS"; poll

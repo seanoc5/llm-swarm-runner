@@ -275,6 +275,16 @@ if [ -n "$MODEL" ]; then
     esac
 fi
 
+# Project MCP servers (issue #1116). A committed <project>/.mcp.json server
+# sits at "Pending approval" until someone answers an interactive prompt, and
+# nobody answers one in a worker container. --settings applies for this
+# session only (the host's ~/.claude/settings.json, mounted into the
+# container, is not touched). Workers already run with
+# --dangerously-skip-permissions, so this adds no new trust.
+WORKER_MCP_SETTINGS='{"enableAllProjectMcpServers":true}'
+MCP_OPTS=()
+[ "$AGENT" = "claude" ] && MCP_OPTS=(--settings "$WORKER_MCP_SETTINGS")
+
 echo "--- Worker Listener Active ---"
 echo "Worktree: $WT_LABEL  (this listener serves ONLY $WT_LABEL's inbox)"
 echo "Agent:    $AGENT${MODEL:+ (model: $MODEL)}"
@@ -583,9 +593,9 @@ dispatch_agent() {
         # installed CLI (2.1.283): a denied session's tool listing omits all
         # three where an undenied control run includes them.
         if [ "$HEADLESS" = "1" ]; then
-            printf '%s' "$task_text" | claude "${MODEL_OPTS[@]}" "${WORKER_SYSTEM_PROMPT_OPTS[@]}" --disallowedTools Agent,Task,Workflow --no-chrome -p --dangerously-skip-permissions
+            printf '%s' "$task_text" | claude "${MODEL_OPTS[@]}" "${WORKER_SYSTEM_PROMPT_OPTS[@]}" "${MCP_OPTS[@]}" --disallowedTools Agent,Task,Workflow --no-chrome -p --dangerously-skip-permissions
         else
-            printf '%s' "$task_text" | claude "${MODEL_OPTS[@]}" "${WORKER_SYSTEM_PROMPT_OPTS[@]}" --disallowedTools Agent,Task,Workflow --no-chrome --dangerously-skip-permissions
+            printf '%s' "$task_text" | claude "${MODEL_OPTS[@]}" "${WORKER_SYSTEM_PROMPT_OPTS[@]}" "${MCP_OPTS[@]}" --disallowedTools Agent,Task,Workflow --no-chrome --dangerously-skip-permissions
         fi
     elif [[ "$AGENT" == "gemini" ]]; then
         if [ "$HEADLESS" = "1" ]; then

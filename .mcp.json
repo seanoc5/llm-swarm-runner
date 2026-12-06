@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "cminder-kdeyoga": {
+      "type": "http",
+      "url": "${CM_KDEYOGA_URL}/mcp",
+      "headers": { "Authorization": "Bearer ${CM_KDEYOGA_API_KEY}" }
+    }
+  }
+}

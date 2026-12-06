@@ -18,7 +18,7 @@ while IFS= read -r hit; do
         two-endings) msg="reply has more than one closing line; end with exactly one" ;;
         stale-window) msg="sends the operator to a worker window that does not exist (on hold); use the coordinator" ;;
         issue-merged) msg="an issue cannot merge; say \"the fix PR for #N merges\" or \"#N closes\"" ;;
-        carryover) msg="refers to a carried-over item by label, section number or \"from earlier\" without restating it; say what it is, the options and your recommendation here" ;;
+        carryover) msg="refers to a carried-over item by a label not open in the standing list, section number or \"from earlier\" without restating it; say what it is, the options and your recommendation here" ;;
         lede-identifier) emit "$id" warn "$(find_line "$FILE" "$text")" "$text" "first sentence leads with an identifier (#N, path, code span, ENV_VAR, sha); say the outcome in plain words first"; continue ;;
         repeat-item) emit "$id" warn "$(find_line "$FILE" "$text")" "$text" "the same issue/PR is asked for in more than one item; merge them into one item or say why they differ"; continue ;;
         offer-to-act) emit "$id" warn "$(find_line "$FILE" "$text")" "$text" "every command in this block is one the coordinator may run itself; run it and report instead of handing it over"; continue ;;

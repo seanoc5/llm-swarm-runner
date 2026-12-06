@@ -75,6 +75,13 @@
 #                         silently strand every such PR's auto-merge path
 #                         and point whoever investigates at the wrong
 #                         culprit.
+#                         Opt-in shortcut (#1053): with MERGE_ACCEPT_REBASED_GREEN=1 in
+#                         <project>/.swarm/.env, scripts/ci-rebased-green.sh runs first and
+#                         accepts a pending head that is a clean rebase (same PR diff) of an
+#                         earlier head whose CI was green, logged as merge.gate
+#                         result=rebased-green; anything else falls through to ci-wait.sh.
+#                         A skipped lane the project's CI skips on purpose (e.g. Integration
+#                         on a non-migration PR) already counts as a pass in ci-wait.sh.
 #   Gate 3 (review decision) `gh pr view`'s `reviewDecision` is not
 #                         `CHANGES_REQUESTED`.
 #   Gate 4 (base branch)  `baseRefName` matches the repo's resolved default
@@ -263,6 +270,12 @@ if [ -n "${MERGE_CI_GATE_SCRIPT:-}" ] && [ "${SWARM_MERGE_TEST_HOOKS:-0}" != "1"
   unset MERGE_CI_GATE_SCRIPT
 fi
 MERGE_CI_GATE_SCRIPT="${MERGE_CI_GATE_SCRIPT:-$SCRIPT_DIR/merge-ci-gate.sh}"
+# Same test-hook rule for the rebased-green shortcut (#1053).
+if [ -n "${CI_REBASED_GREEN_SCRIPT:-}" ] && [ "${SWARM_MERGE_TEST_HOOKS:-0}" != "1" ]; then
+  echo "WARNING: CI_REBASED_GREEN_SCRIPT is set but SWARM_MERGE_TEST_HOOKS=1 is not — ignoring it." >&2
+  unset CI_REBASED_GREEN_SCRIPT
+fi
+CI_REBASED_GREEN_SCRIPT="${CI_REBASED_GREEN_SCRIPT:-$SCRIPT_DIR/ci-rebased-green.sh}"
 
 # --- arg parsing -----------------------------------------------------------
 
@@ -1205,7 +1218,26 @@ if [ "$HOUSEKEEP_ONLY" = 0 ]; then
         # before. `set -o pipefail` (already on, line 154) makes $? here
         # ci-wait.sh's own exit code, since `tee` itself always succeeds.
         CI_WAIT_LOG="$(mktemp)"
-        "$CI_WAIT_SCRIPT" "$PR_NUM" 2>&1 | tee "$CI_WAIT_LOG" || CI_RC=$?
+        # issue #1053: a project with a post-merge safety net on the default
+        # branch opts in (MERGE_ACCEPT_REBASED_GREEN=1) to reusing an earlier
+        # green run when this head is a clean rebase of it (same PR diff), so
+        # a base move does not cost a fresh CI round. Pending-head only; the
+        # helper never overrides a green or red verdict. Any non-zero falls
+        # through to the real ci-wait.sh below.
+        REBASED_GREEN_OK=0
+        if [ "${MERGE_ACCEPT_REBASED_GREEN:-0}" = 1 ]; then
+          RG_RC=0
+          "$CI_REBASED_GREEN_SCRIPT" "$PR_NUM" 2>&1 | tee "$CI_WAIT_LOG" || RG_RC=${PIPESTATUS[0]}
+          if [ "$RG_RC" = 0 ] && grep -q 'ci-rebased-green: verified-head=' "$CI_WAIT_LOG"; then
+            REBASED_GREEN_OK=1
+            log_event merge.gate "pr=$PR_NUM gate=2-ci-wait result=rebased-green action=proceed"
+          else
+            : > "$CI_WAIT_LOG"
+          fi
+        fi
+        if [ "$REBASED_GREEN_OK" != 1 ]; then
+          "$CI_WAIT_SCRIPT" "$PR_NUM" 2>&1 | tee "$CI_WAIT_LOG" || CI_RC=$?
+        fi
         CI_VERIFIED_SHA="$(grep -o 'verified-head=[0-9a-f]\{7,40\}' "$CI_WAIT_LOG" | tail -1 | cut -d= -f2 || true)"
         rm -f "$CI_WAIT_LOG"
         if [ "$CI_RC" = 5 ]; then
