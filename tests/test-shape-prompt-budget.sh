@@ -168,8 +168,11 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # a wake with nothing for the operator gets no reply (coord-handled.sh), and replies
 # cite standing-list items by label instead of re-pasting them. Net of the trimmed
 # Quiet-reply sentence (work: +300, no trim).
+# 2026-12-06 (#1131): coordinator 36800 -> 37000. One line: corpusminder Done/Snooze/Dismiss
+# never merge, only an answer acts. The option and status mechanics live in
+# needs-you.sh --help and docs/cminder-bridge.md, not the prompt.
 WORKER_MAX="${WORKER_MD_MAX_BYTES:-26400}"
-COORD_MAX="${COORDINATOR_MD_MAX_BYTES:-36800}"
+COORD_MAX="${COORDINATOR_MD_MAX_BYTES:-37000}"
 BARE_MAX="${WORKER_BARE_MD_MAX_BYTES:-13100}"   # issue #510 trial prompt; ~7.5KB is script-parsed contract
 WORK_MAX="${COORD_WORK_MD_MAX_BYTES:-27100}"
 SHARED_MAX="${COORD_SHARED_MD_MAX_BYTES:-6900}"   # issue #767 split prompts; 6100 -> 6400 for #1017 Asks section; 6400 -> 6800 for #1055 (already-done asks, closing slot); 6800 -> 6900 for #1074 (one line: answer under the operator's labels)

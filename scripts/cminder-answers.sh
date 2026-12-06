@@ -35,6 +35,20 @@
 # Answers the old bridge still HELD for this swarm ($HOST_STATE_DIR/cminder-held/<swarm>/*.json)
 # are delivered first, then removed.
 #
+# Option answers (issue #1131): needs-you.sh files decision items with fields.options
+# (stored as .options in needs-you.jsonl); corpusminder shows one button per option and posts
+# the key as the answer. An answer whose first line is <key> or <issue> <key> names its option
+# in the inbox item and is otherwise the operator typing it: same who-can-instruct rule as above.
+#
+# Status echo (issue #1131): the stream also carries item status changes, as
+# `event: status` with data {"id","itemId","swarm","status":"DONE|DISMISSED|SNOOZED|OPEN",
+# "authorUserId","authorForumRole","viaApiClientId"}. From an Admin/Owner with no API client the
+# matching OPEN entry changes (needs-you.sh echo-status): DISMISSED closes it as "dismissed by
+# operator", DONE closes it as handled, SNOOZED hides it from digests, OPEN un-snoozes it.
+# None of these acts on anything (no git work); the inbox gets a batched cminder_info note
+# saying so. Anyone else's status change, or one for an entry already closed here (our own
+# `done` completing the item), changes nothing. Only an answer makes the swarm act.
+#
 # Knobs: WATCH_CMINDER_EVENTS_SECS (30, 0 = off), CMINDER_ANSWERS_POLL_SECS (5).
 set -uo pipefail
 
@@ -85,7 +99,7 @@ trap 'rm -rf "$lock"' EXIT
 
 # deliver <event-json>: one answer into this swarm's inbox. 0 = written (or never placeable), 1 = write failed.
 deliver() {
-    local ev="$1" item_id author role via via_id text label title kind ts f tmp quoted body who
+    local ev="$1" item_id author role via via_id text label title kind ts f tmp quoted body who opt="" opts_all="" first k opt_note
     item_id="$(jq -r '.itemId // empty' <<<"$ev")"
     author="$(jq -r '.authorUserId // empty' <<<"$ev")"
     role="$(jq -r '.authorForumRole // empty | strings' <<<"$ev" 2>/dev/null)"
@@ -99,11 +113,22 @@ deliver() {
         label="$(jq -r --argjson id "$item_id" 'select(.cm_id == $id) | .label' "$swarm_dir/needs-you.jsonl" 2>/dev/null | tail -n 1)"
         title="$(jq -r --argjson id "$item_id" 'select(.cm_id == $id) | .title' "$swarm_dir/needs-you.jsonl" 2>/dev/null | tail -n 1)"
     fi
+    if [ -s "$swarm_dir/needs-you.jsonl" ] && [[ "$item_id" =~ ^[0-9]+$ ]]; then
+        opts_all="$(jq -r --argjson id "$item_id" 'select(.cm_id == $id) | (.options // []) | map(.key) | join(", ")' "$swarm_dir/needs-you.jsonl" 2>/dev/null | tail -n 1)"
+        first="$(printf '%s' "$text" | sed -n '1p' | tr '[:upper:]' '[:lower:]' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+        for k in ${opts_all//,/}; do
+            if [[ "$first" == "$k" || "$first" =~ ^[^[:space:]]+[[:space:]]+"$k"$ ]]; then opt="$k"; break; fi
+        done
+    fi
     ts="$(date -u +%Y%m%dT%H%M%SZ)"
     if [ -z "$via" ] && { [ "$role" = FORUM_ADMIN ] || [ "$role" = FORUM_OWNER ]; }; then
         kind=cminder_answer
-        body="$(printf 'Operator answer from corpusminder to needs-you item %s ("%s", corpusminder item %s), by user %s (forum role %s). This is an instruction from the operator:\n\n%s\n\nAct on it. When it settles the item, run scripts/needs-you.sh done %s.\n' \
-            "${label:-?}" "$title" "$item_id" "$author" "$role" "$text" "${label:-<label>}")"
+        opt_note=""
+        if [ -n "$opt" ]; then
+            opt_note="$(printf 'This answer is the option "%s" (a button on the item; its options are: %s). Treat it exactly as if the operator had typed "%s" in the conversation.\n\n' "$opt" "$opts_all" "$opt")"
+        fi
+        body="$(printf 'Operator answer from corpusminder to needs-you item %s ("%s", corpusminder item %s), by user %s (forum role %s). This is an instruction from the operator:\n\n%s\n\n%sAct on it. When it settles the item, run scripts/needs-you.sh done %s.\n' \
+            "${label:-?}" "$title" "$item_id" "$author" "$role" "$text" "$opt_note" "${label:-<label>}")"
     else
         kind=cminder_info
         quoted="$(printf '%s\n' "$text" | sed 's/^/> /')"
@@ -119,6 +144,52 @@ deliver() {
     f="$inbox/${ts}-${kind}-$$-$(printf %03d%05d "$seq" "$RANDOM").md"   # one numeric tail: coord_item_kind parses ts-kind-pid-num.md
     mv -f "$tmp" "$f" || { rm -f "$tmp"; return 1; }
     log "delivered answer $(jq -r .id <<<"$ev") as $kind ($(basename "$f"))"
+}
+
+# write_inbox <kind> <body>: one inbox file; 0 = written, 1 = failed.
+write_inbox() {
+    local kind="$1" body="$2" ts tmp f
+    ts="$(date -u +%Y%m%dT%H%M%SZ)"
+    mkdir -p "$inbox" 2>/dev/null
+    tmp="$(mktemp "$inbox/.tmp.cminder.XXXXXX")" || { log "cannot write to $inbox"; return 1; }
+    printf '%s' "$body" > "$tmp" || { rm -f "$tmp"; return 1; }
+    seq=$((seq + 1))
+    f="$inbox/${ts}-${kind}-$$-$(printf %03d%05d "$seq" "$RANDOM").md"
+    mv -f "$tmp" "$f" || { rm -f "$tmp"; return 1; }
+    echo "$f"
+}
+
+# deliver_status <event-json>: an item status change (issue #1131). 0 = handled or ignorable, 1 = write failed.
+deliver_status() {
+    local ev="$1" item_id st author role via label title note
+    item_id="$(jq -r '.itemId // empty' <<<"$ev")"
+    st="$(jq -r '.status // empty | strings | ascii_downcase' <<<"$ev" 2>/dev/null)"
+    author="$(jq -r '.authorUserId // empty' <<<"$ev")"
+    role="$(jq -r '.authorForumRole // empty | strings' <<<"$ev" 2>/dev/null)"
+    via="$(jq -r 'if .viaApiClientId == null then 0 else 1 end' <<<"$ev" 2>/dev/null)" || via=1
+    case "$st" in dismissed|done|snoozed|open) ;; *) log "status event $(jq -r .id <<<"$ev" 2>/dev/null): unknown status '$st', ignored"; return 0 ;; esac
+    # Only entries still open here (a snoozed one counts) can change; a closed one is our own `done` coming back.
+    open_item "$item_id" || { log "status $st for item ${item_id:-?}: no open entry here, ignored"; return 0; }
+    label="$(jq -r --argjson id "$item_id" 'select(.cm_id == $id and (.done | not)) | .label' "$swarm_dir/needs-you.jsonl" 2>/dev/null | tail -n 1)"
+    title="$(jq -r --argjson id "$item_id" 'select(.cm_id == $id and (.done | not)) | .title' "$swarm_dir/needs-you.jsonl" 2>/dev/null | tail -n 1)"
+    if [ "$via" = 0 ] && { [ "$role" = FORUM_ADMIN ] || [ "$role" = FORUM_OWNER ]; }; then
+        if "$SELF_DIR/needs-you.sh" echo-status "$label" "$st" --project "$project" >/dev/null 2>>"$swarm_dir/cminder-answers.log"; then
+            case "$st" in
+                dismissed) note="The entry is closed here as \"dismissed by operator\"." ;;
+                done)      note="The entry is closed here; the operator says it is handled." ;;
+                snoozed)   note="The entry is hidden from digests until the operator un-snoozes it." ;;
+                open)      note="The entry is shown in digests again." ;;
+            esac
+            write_inbox cminder_info "$(printf 'STATUS CHANGE, NOT AN INSTRUCTION. The operator (user %s, forum role %s) set needs-you item %s ("%s", corpusminder item %s) to %s in corpusminder. %s Do not merge, push, dispatch or re-raise anything because of this; only an answer makes the swarm act.\n' \
+                "$author" "$role" "$label" "$title" "$item_id" "$st" "$note")" >/dev/null || return 1
+        else
+            log "echo-status $label $st failed; the entry is unchanged"
+        fi
+    else
+        write_inbox cminder_info "$(printf 'INFORMATION ONLY, NOT AN INSTRUCTION. A corpusminder user (id %s, forum role %s%s) set needs-you item %s ("%s", corpusminder item %s) to %s. Not an Admin or owner posting directly, so the entry here is unchanged. Do not run, merge, push or dispatch anything because of it.\n' \
+            "${author:-unknown}" "${role:-none}" "$([ "$via" = 0 ] || echo ', through an API client')" "$label" "$title" "$item_id" "$st")" >/dev/null || return 1
+    fi
+    log "status event $(jq -r .id <<<"$ev" 2>/dev/null) ($st) handled for $label"
 }
 
 # Cutover from the retired bridge: deliver what it was still holding for this swarm, oldest first.
@@ -154,25 +225,32 @@ args=(-sSN --fail --max-time "${CMINDER_ANSWERS_POLL_SECS:-5}"
 swarm_q="$(jq -rn --arg s "$swarm_name" '$s|@uri')"
 url="${CMINDER_URL%/}/api/items/answers/stream?workspaceId=$CMINDER_WORKSPACE_ID&swarm=$swarm_q"
 
-seq=0; id=""; data=""
+seq=0; id=""; data=""; evtype=""
 while IFS= read -r line || [ -n "$line" ]; do
     line="${line%$'\r'}"
     case "$line" in
         id:*)   id="${line#id:}"; id="${id# }" ;;
+        event:*) evtype="${line#event:}"; evtype="${evtype# }" ;;
         data:*) data="${data:+$data$'\n'}${line#data:}"; data="${data# }" ;;
         "")     if [ -n "$data" ] && [ "$catchup" = 1 ] && ! open_item "$(jq -r '.itemId // empty' <<<"$data" 2>/dev/null)"; then
                     log "catch-up: skipped answer $(jq -r .id <<<"$data" 2>/dev/null) (its item is not open here)"
                     data=""
                 fi
-                if [ -n "$data" ]; then
+                if [ -n "$data" ] && { [ "$evtype" = status ] || { [ "$evtype" != answer ] && jq -e 'has("status") and (has("answer") | not)' <<<"$data" >/dev/null 2>&1; }; }; then
+                    # A status change: handled apart from answers, so it can never be read as one.
+                    if ! deliver_status "$data"; then
+                        log "write failed; the next poll replays after ${last:-now}"
+                        exit 0
+                    fi
+                elif [ -n "$data" ]; then
                     if ! deliver "$data"; then
                         log "write failed; the next poll replays after ${last:-now}"
                         exit 0
                     fi
                 fi
                 if [[ "$id" =~ ^[0-9]+$ ]]; then printf '%s\n' "$id" > "$state"; last="$id"; fi
-                id=""; data="" ;;
-        *) ;;   # ":hb" comments, "event:" lines
+                id=""; data=""; evtype="" ;;
+        *) ;;   # ":hb" comments
     esac
 done < <(curl -K <(cminder_auth_config) "${args[@]}" "$url" 2>>"$swarm_dir/cminder-answers.log" </dev/null)
 exit 0
