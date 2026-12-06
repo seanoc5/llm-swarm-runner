@@ -937,6 +937,22 @@ else
         SANDBOX_DEP_CACHE SANDBOX_BUILD_CACHE SANDBOX_MEM_LIMIT SANDBOX_CPUS SANDBOX_GRADLE_LIMITS SANDBOX_GRADLE_WORKERS_MAX
         SANDBOX_KOTLIN_DAEMON_XMX SANDBOX_ALLOW_BACKGROUND_TASKS SANDBOX_SSH
     )
+    # corpusminder access (#1116). The API key must never be a NAME=value in
+    # window_cmd: tmux passes that string to `new-window` as argv (visible in
+    # `ps`) and keeps it as the window's pane_start_command. Hand the values
+    # over in a mode-600 env-file in the worktree's ignored .swarm/ instead;
+    # sandbox.sh gives it to Docker with --env-file, like .sandbox-env.
+    CM_ENV_FILE="$WT/.swarm/cminder-agent.env"
+    rm -f "$CM_ENV_FILE"
+    (
+        umask 077
+        for _cm in CM_KDEYOGA_URL CM_KDEYOGA_API_KEY CM_AGENT_URL CM_AGENT_API_KEY; do
+            _cmv="${!_cm:-}"
+            # env-file lines are raw NAME=value; a newline would inject another line.
+            [ -n "$_cmv" ] && [[ "$_cmv" != *$'\n'* ]] && printf '%s=%s\n' "$_cm" "$_cmv" >> "$CM_ENV_FILE"
+        done
+        true
+    )
     window_cmd="WORKER_CONTAINER_NAME=$(printf '%q' "$CONTAINER")"
     for spec in "${PASS_VARS[@]}"; do
         name="${spec%%=*}"
