@@ -300,6 +300,11 @@ check "mixed (#1080): list labels alone pass" "" "$(printf -- '- **A1** Merge it
 check "mixed (#1080): PR numbers with # and URLs are no label" "" "$(printf -- '- **A1** Merge #3377 (https://github.com/o/r/pull/3377).\n' | mix)"
 check "mixed (#1080): seven list labels is a hit" "mixed-labels" "$(printf -- '- **A1** a\n- **A2** b\n- **A3** c\n- **B1** d\n- **B2** e\n- **B3** f\n- **C1** g\n' | mix)"
 check "mixed (#1080): durations like 24h or 500ms are no label" "" "$(printf -- '- **A1** Wait 24h or 500ms.\n' | mix)"
+check "mixed (#1123): 300s and 1000s durations are no label" "" "$(printf -- '- **A1** Wait 300s or 1000s.\n' | mix)"
+check "mixed (#1123): a real PR label still counts" "mixed-labels" "$(printf -- '- **A1** Wait 300s.\nAsk 3377c is open.\n' | mix)"
+check "ask (#1123): line #42 is no PR reference" "ask-not-listed" "$(printf 'Pending your approval: fix line #42 (yes/no)\n' | ask)"
+check "ask (#1123): a duration like 300s is no label" "ask-not-listed" "$(printf 'Pending your approval: wait 300s (yes/no)\n' | ask)"
+check "ask (#1123): a real PR number still passes" "" "$(printf 'Pending your approval: merge #442 (yes/no)\n' | ask)"
 check "ask (#1080): a unit (5pm) or line #3 is no PR reference" "ask-not-listed" "$(printf 'Pending your approval: restart at 5pm, line #3 (yes/no)\n' | ask)"
 
 # ── label-not-reused + dup-label sub-labels (issue #1074) ────────────────────

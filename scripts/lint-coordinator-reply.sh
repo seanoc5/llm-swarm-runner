@@ -571,8 +571,9 @@ ask_hits() {
         if (l !~ /^[[:space:]]*(\*\*)?(pending your approval)(\*\*)?:/) next
         if (l ~ /nothing (needed|to do)/) next
         if ($0 ~ /(^|[^A-Za-z0-9])[A-Z][0-9]+([^A-Za-z0-9]|$)/) next        # list option or no-URL Needs-you label
-        if ($0 ~ /(^|[^A-Za-z0-9])[0-9]{3,}[a-z]([^A-Za-z0-9]|$)/) next   # PR-derived Needs-you label (1042a)
-        if ($0 ~ /#[0-9]{2,}|\/(pull|issues)\/[0-9]+/) next                    # a PR or issue by number (issue #1080)
+        if ($0 ~ /(^|[^A-Za-z0-9])[0-9]{3,}[a-ce-gi-ln-rt-z]([^A-Za-z0-9]|$)/) next   # PR-derived Needs-you label (1042a); not a duration unit s/m/h/d (#1123)
+        ref = l; gsub(/(lines?|rows?|steps?|items?|col(umn)?s?|pages?|numbers?|no\.?) #[0-9]+/, " ", ref)   # "line #42" is no PR reference (#1123)
+        if (ref ~ /#[0-9]{2,}|\/(pull|issues)\/[0-9]+/) next                    # a PR or issue by number (issue #1080)
         nk = split(known, K, " "); for (k = 1; k <= nk; k++) if (l ~ ("(^|[^a-z0-9])" K[k] "([^a-z0-9]|$)")) next   # any open standing-list label (#1126)
         print "ask-not-listed: " $0
     }'
@@ -590,7 +591,7 @@ mixed_label_hits() {
             t = substr(line, RSTART, RLENGTH); gsub(/[^A-Z0-9]/, "", t); lst[t] = 1
         }
         # PR-derived Needs-you labels (3376a): digits then letters, never after # or /
-        while (match(line, /(^|[^A-Za-z0-9#\/.-])[0-9]{3,}[a-z]([^A-Za-z0-9]|$)/)) {
+        while (match(line, /(^|[^A-Za-z0-9#\/.-])[0-9]{3,}[a-ce-gi-ln-rt-z]([^A-Za-z0-9]|$)/)) {
             t = substr(line, RSTART, RLENGTH); gsub(/[^A-Za-z0-9]/, "", t); pr[t] = 1
             line = substr(line, RSTART + RLENGTH - 1)
         }
