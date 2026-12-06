@@ -494,7 +494,7 @@ case "$(jq -r .reason <<<"$out")" in *"render --write"*) got=yes ;; *) got=no ;;
 check "rebuild message names render --write" "yes" "$got"
 rm -f "$W/.swarm/needs-you.md"
 LS="$T/llmswarm"; mkdir -p "$LS/prompts" "$LS/scripts"; echo one > "$LS/prompts/coordinator.md"
-cp "$ROOT/scripts/"{coord-hook.sh,needs-you.sh,_coord-split.sh,_coord-inbox-batch.sh,_watch-pause.sh,_window-flags.sh,lint-coordinator-reply.sh,watcher-check.sh,_load-env.sh} "$LS/scripts/" 2>/dev/null || true
+cp "$ROOT/scripts/"{coord-hook.sh,needs-you.sh,_coord-split.sh,_coord-inbox-batch.sh,_watch-pause.sh,_window-flags.sh,lint-coordinator-reply.sh,watcher-check.sh,_load-env.sh,_cminder-auth.sh} "$LS/scripts/" 2>/dev/null || true
 . "$ROOT/scripts/_coord-split.sh"; coord_prompt_hash "$LS" > "$W/.swarm/coord-prompt.sha"
 lstop() { jq -n '{last_assistant_message: "ok", stop_hook_active: false}' | CLAUDE_PROJECT_DIR="$W" COORD_HOOK_STATE=0 "$LS/scripts/coord-hook.sh" Stop; }
 check "unchanged prompt: no nudge" "" "$(lstop)"

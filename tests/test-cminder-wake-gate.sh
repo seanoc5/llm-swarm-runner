@@ -39,6 +39,7 @@ out=""; prev=""; url=""
 for a in "$@"; do
     [ "$prev" = "-o" ] && out="$a"
     case "$a" in http*) url="$a" ;; esac
+    [ "$prev" = "-K" ] && cat "$a" >> "$CALLS.auth"   # what real curl would read as config
     prev="$a"
 done
 printf '%s\n' "$*" >> "$CALLS"
@@ -71,7 +72,7 @@ run() {
     case "${1:-}" in check|ring|skip) [ -n "${NOPOLL:-}" ] || "$GATE" poll --project "$P" ;; esac
     "$GATE" "$@" --project "$P"
 }
-reset_state() { rm -f "$P"/.swarm/cminder-wake-* "$P"/.swarm/coord-inbox/*.md "$LOG" "$CALLS"; }
+reset_state() { rm -f "$P"/.swarm/cminder-wake-* "$P"/.swarm/coord-inbox/*.md "$LOG" "$CALLS" "$CALLS.auth"; }
 decision() { # id decision key brief
     jq -cn --argjson id "$1" --arg d "$2" --arg k "$3" --arg b "$4" \
         '{id:$id, forumId:7, decision:$d, brief:$b, eventKeys:[$k], cursor:("2026-12-02T10:11:2\($id % 10)Z,\($id)")}'
@@ -100,7 +101,9 @@ item "20261202T101000Z-outbox-1-1.md"
 serve 200 "[$(decision 41 WAKE 20261202T101000Z-outbox-1-1.md $'- outbox issue #3625: worker asks about the index\nauth token: abc123secretvalue\n- second line')]"
 check "WAKE: check says ring" ring "$(run check)"
 has "WAKE: the feed is polled with a start cursor" "after=1970-01-01T00:00:00Z,0" "$CALLS"
-has "WAKE: the key goes as a Bearer header" "Authorization: Bearer $KEY" "$CALLS"
+has "WAKE: the key goes as a Bearer header (via -K config)" "Authorization: Bearer $KEY" "$CALLS.auth"
+# issue #1097: the key must never appear in curl's argv (visible in ps / systemctl status)
+check "the API key is not in any curl argv" 0 "$(grep -c -e "$KEY" -e Bearer "$CALLS" || true)"
 out="$(run ring)"
 grep -qF "worker asks about the index" <<<"$out" && green "WAKE: ring prints the brief" || red "WAKE: brief missing: $out"
 grep -qF "second line" <<<"$out" && green "WAKE: every brief line kept" || red "WAKE: lines lost: $out"

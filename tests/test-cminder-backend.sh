@@ -31,7 +31,11 @@ unset NEEDS_YOU_BACKEND CMINDER_URL CMINDER_API_KEY CMINDER_FORUM_ID CMINDER_WOR
 cat > "$T/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 body=""; prev=""
-for a in "$@"; do [ "$prev" = "--data-binary" ] && body="$a"; prev="$a"; done
+for a in "$@"; do
+    [ "$prev" = "--data-binary" ] && body="$a"
+    [ "$prev" = "-K" ] && cat "$a" >> "$CALLS.auth"   # what real curl would read as config
+    prev="$a"
+done
 printf '%s\t%s\n' "$*" "$body" >> "$CALLS"
 [ "${FAIL:-0}" = 1 ] && { echo "curl: (22) The requested URL returned error: 503" >&2; exit 22; }
 case "$*" in
@@ -86,7 +90,9 @@ check "item kind is DECISION" "DECISION" "$(jq -r .kind <<<"$body")"
 check "item targetUrl is the PR" "https://github.com/o/r/pull/9" "$(jq -r .targetUrl <<<"$body")"
 check "fields carry the do, risk and issue number" "Say \`merge PR 9\`|touches auth|9" "$(jq -r '.fields | [.do, .blast_radius, .issue] | join("|")' <<<"$body")"
 check "forumId from CMINDER_FORUM_ID" "77" "$(jq -r .forumId <<<"$body")"
-check "the API key goes in a bearer header" "1" "$(grep -c 'Authorization: Bearer secret' "$CALLS")"
+check "the API key goes in a bearer header (via -K config)" "1" "$(grep -c 'Authorization: Bearer secret' "$CALLS.auth")"
+# issue #1097: the key must never appear in curl's argv (visible in ps / systemctl status)
+check "the API key is not in any curl argv" "0" "$(grep -c 'secret' "$CALLS" || true)"
 check "corpusminder id is kept in the local store" "42" "$(jq -r .cm_id "$C/.swarm/needs-you.jsonl")"
 grep -q -- '- \*\*r9a\*\*' "$C/.swarm/needs-you.md" && got=yes || got=no
 check "the local copy is written too" "yes" "$got"
