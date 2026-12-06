@@ -133,13 +133,16 @@ sev() { printf 'id: %s\nevent: status\ndata: %s\n\n' "$1" "$2"; }
 { ev 100 '{"id":100,"itemId":42,"swarm":"swarm-proj","answer":"adopt","authorUserId":7,"authorForumRole":"FORUM_OWNER"}'
   ev 101 '{"id":101,"itemId":42,"swarm":"swarm-proj","answer":"3393 Decline","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'
   ev 102 '{"id":102,"itemId":42,"swarm":"swarm-proj","answer":"yes, but adopt later","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'
+  ev 105 '{"id":105,"itemId":42,"swarm":"swarm-proj","answer":"not adopt","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'
+  ev 106 '{"id":106,"itemId":42,"swarm":"swarm-proj","answer":"fand-app#3393 adopt","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'
   ev 103 '{"id":103,"itemId":42,"swarm":"swarm-proj","answer":"adopt","authorUserId":9,"authorForumRole":"FORUM_MEMBER"}'
   ev 104 '{"id":104,"itemId":42,"swarm":"swarm-proj","answer":"adopt","authorUserId":7,"authorForumRole":"FORUM_ADMIN","viaApiClientId":5}'; } > "$SSE"
 poll
-check "option answers: 3 instructions (adopt, 3393 Decline, free text), 2 info (member, API key)" "3|2" "$(count cminder_answer)|$(count cminder_info)"
-check "an owner's 'adopt' is named as option adopt, with the item's options" "1" "$(grep -l 'option "adopt" .*options are: adopt, decline.*as if the operator had typed "adopt"' "$IN"/*cminder_answer-* | wc -l)"
+check "option answers: 5 instructions (adopt, 3393 Decline, free text, not adopt, repo#3393 adopt), 2 info (member, API key)" "5|2" "$(count cminder_answer)|$(count cminder_info)"
+check "an owner's 'adopt' is named as option adopt (also with a repo#issue prefix), with the item's options" "2" "$(grep -l 'option "adopt" .*options are: adopt, decline.*as if the operator had typed "adopt"' "$IN"/*cminder_answer-* | wc -l)"
 check "'<issue> <key>' (any case) matches the option decline" "1" "$(grep -l 'option "decline"' "$IN"/*cminder_answer-* | wc -l)"
 check "free text that merely contains a key is not an option, but still an instruction" "1" "$(grep -l 'yes, but adopt later' "$IN"/*cminder_answer-* | xargs grep -L 'is the option' | wc -l)"
+check "'not adopt' is an instruction but never tagged as the option adopt; 'repo#3393 adopt' is" "1|1" "$(grep -l 'not adopt' "$IN"/*cminder_answer-* | xargs grep -L 'is the option' | wc -l)|$(grep -l 'fand-app#3393 adopt' "$IN"/*cminder_answer-* | xargs grep -l 'option "adopt"' | wc -l)"
 check "a member's or API client's 'adopt' carries no option note" "0" "$(grep -l 'is the option' "$IN"/*cminder_info-* | wc -l)"
 rm -rf "$IN"
 

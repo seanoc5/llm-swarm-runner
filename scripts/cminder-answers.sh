@@ -117,7 +117,7 @@ deliver() {
         opts_all="$(jq -r --argjson id "$item_id" 'select(.cm_id == $id) | (.options // []) | map(.key) | join(", ")' "$swarm_dir/needs-you.jsonl" 2>/dev/null | tail -n 1)"
         first="$(printf '%s' "$text" | sed -n '1p' | tr '[:upper:]' '[:lower:]' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
         for k in ${opts_all//,/}; do
-            if [[ "$first" == "$k" || "$first" =~ ^[^[:space:]]+[[:space:]]+"$k"$ ]]; then opt="$k"; break; fi
+            if [[ "$first" == "$k" || "$first" =~ ^([a-z0-9._-]*#)?[0-9]+[[:space:]]+"$k"$ ]]; then opt="$k"; break; fi
         done
     fi
     ts="$(date -u +%Y%m%dT%H%M%SZ)"
