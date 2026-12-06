@@ -24,7 +24,10 @@
 #   d. that earlier head and the current head carry the same PR diff: equal
 #      `git patch-id --stable` of `git diff origin/<base>...<head>` AND equal
 #      whitespace-exact changed lines, so the push changed only where the
-#      commits sit, not what they change (a re-indent does not match)
+#      commits sit, not what they change (a re-indent does not match), AND
+#      equal `git diff --summary` (mode changes, renames, creates/deletes),
+#      which neither of the other two sees: a script losing +x must re-run CI
+#      (#1124)
 # Anything unreadable fails closed (exit 1, a reason on stderr).
 #
 # Usage:
@@ -102,14 +105,17 @@ git fetch -q origin "$BASE" "refs/pull/$PR/head" 2>/dev/null || no "could not fe
 # patch-id ignores whitespace, so on its own a re-indent-only push (which
 # changes YAML/Python meaning) would reuse the old green run; the changed-line
 # hash is position-independent but whitespace-exact, so a clean rebase matches
-# and a re-indent does not.
+# and a re-indent does not. Neither sees a file-mode flip (patch-id ignores
+# mode lines, and the changed-line hash drops headers), so `git diff --summary`
+# (mode changes, renames) is hashed in as a third part (#1124).
 patch_id() {  # $1 = commit-ish; echoes the fingerprint of origin/<base>...<commit>
-    local pid lines
+    local pid lines summ
     pid="$(git diff "origin/$BASE...$1" 2>/dev/null | git patch-id --stable | cut -d' ' -f1)"
     [ -n "$pid" ] || return 0
     lines="$(git diff -U0 --no-color "origin/$BASE...$1" 2>/dev/null \
         | awk '/^diff --git/{h=1;next} /^@@/{h=0;next} !h && /^[+-]/{print}' | git hash-object --stdin)"
-    echo "$pid-$lines"
+    summ="$(git diff --summary "origin/$BASE...$1" 2>/dev/null | git hash-object --stdin)"
+    echo "$pid-$lines-$summ"
 }
 HEAD_PID="$(patch_id "$HEAD")"
 [ -n "$HEAD_PID" ] || no "current head ${HEAD:0:7} has an empty diff against origin/$BASE"

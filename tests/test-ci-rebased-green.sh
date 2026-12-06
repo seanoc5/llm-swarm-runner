@@ -121,6 +121,18 @@ runs "$WS" completed success
 GH_BEFORE_SHAS="$WS" bash -c "$RG 7" >"$TEST_DIR/rg.out" 2>&1 && red "a whitespace-only difference must not be accepted" || true
 green "whitespace-different diff refused"
 
+heading "R4c: same content, only an existing file's executable bit flipped → refused (#1124)"
+git checkout -q -b mode-diff "$OLD" 2>/dev/null
+# an EXISTING file's mode change. NOTE: git 2.43 patch-id already hashes mode lines, so this guards the behaviour rather than discriminating the new summary hash (#1124)
+chmod +x base.txt; git add -A; gc -m "flip exec bit"
+MODE="$(git rev-parse HEAD)"
+git diff --summary "$OLD" "$MODE" | grep -q "mode change" || red "fixture: mode flip not recorded"
+git push -q origin "$MODE:refs/old/f4"
+runs "$MODE" completed success
+GH_BEFORE_SHAS="$MODE" bash -c "$RG 7" >"$TEST_DIR/rg.out" 2>&1 && red "a mode-only difference must not be accepted" || true
+grep -q "not applicable" "$TEST_DIR/rg.out" || red "mode-flip refusal reason missing"
+green "mode-only difference refused"
+
 heading "R5: conflicting / draft PR → refused; no force-push history → refused"
 if GH_MERGEABLE=CONFLICTING "$RG" 7 >/dev/null 2>&1; then red "CONFLICTING accepted"; fi
 if GH_DRAFT=true "$RG" 7 >/dev/null 2>&1; then red "draft accepted"; fi
