@@ -167,6 +167,28 @@ while IFS= read -r f; do
     enqueue "outcome:$base" "$kind" "$(iso_mtime "$f")" "$issue" "$pr" "$text"
 done < <(outcome_files | sort)
 
+# PR merged/closed markers (issue #1132): cminder-pr-event.sh record drops one per PR
+# (swarm-merge.sh on merge, kill-finished-workers.sh on seeing a MERGED/CLOSED PR).
+# eventKey merge:<repo>#<pr> / close:<repo>#<pr>; payload {pr, issue, text, pr_url}.
+# The desk hides a PR group whose newest event is pr_merged / pr_closed.
+while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    st="$(jq -r '.state // empty' "$f" 2>/dev/null)"
+    pr="$(first_num '^([0-9]+)$' "$(jq -r '.pr // empty' "$f" 2>/dev/null)")"
+    [ -n "$pr" ] || continue
+    issue="$(first_num '^([0-9]+)$' "$(jq -r '.issue // empty' "$f" 2>/dev/null)")"
+    url="$(jq -r '.pr_url // empty' "$f" 2>/dev/null)"
+    at="$(jq -r '.at // empty' "$f" 2>/dev/null)"; [ -n "$at" ] || at="$(iso_mtime "$f")"
+    case "$st" in
+        merged) kp=merge; kind=pr_merged; verb=merged ;;
+        closed) kp=close; kind=pr_closed; verb="closed without merging" ;;
+        *) continue ;;
+    esac
+    enqueue "$kp:$swarm_name#$pr" "$kind" "$at" "$issue" "$pr" \
+        "PR #$pr $verb." "$(jq -nc --arg u "$url" 'if $u != "" then {pr_url:$u} else {} end')"
+done < <(find "$swarm_dir/pr-events" -maxdepth 1 -name '*.json' -type f 2>/dev/null | sort)
+find "$swarm_dir/pr-events" -maxdepth 1 -name '*.json' -type f -mtime +14 -delete 2>/dev/null || true
+
 # ── 2. flush the spool, oldest first; stop at the first failure ──────────────
 url="${CMINDER_URL%/}/api/v1/forums/$CMINDER_FORUM_ID/swarm-events"
 n=0

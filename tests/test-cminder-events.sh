@@ -127,3 +127,22 @@ echo ok > "$STATUS_FILE"
 check "a rejected item is not retried" "8" "$(calls)"
 # issue #1097: the API key must never appear in curl's argv (visible in ps / systemctl status)
 check "the API key is not in any curl argv" "0" "$(grep -c "test-api-key-0001\|Bearer" "$CALLS" || true)"
+
+# ── issue #1132: pr_merged / pr_closed markers ───────────────────────────────
+PE="$ROOT/scripts/cminder-pr-event.sh"
+before="$(calls)"
+git -C "$P" remote add origin https://github.com/acme/proj.git 2>/dev/null || true
+"$PE" record merged 555 --issue 7 --project "$P"
+"$PE" record merged 555 --issue 7 --project "$P"   # idempotent
+"$PE" record closed 556 --project "$P"
+"$PE" record bogus 557 --project "$P" 2>/dev/null
+check "record writes one marker per state+PR" "2" "$(find "$P/.swarm/pr-events" -name '*.json' | wc -l | tr -d ' ')"
+check "record alone makes no network call" "$before" "$(calls)"
+"$EV" sweep --project "$P"
+check "sweep posts a pr_merged and a pr_closed" "$((before + 2))" "$(calls)"
+check "merged: eventKey, kind, pr, issue, pr_url" "merge:proj#555 pr_merged 555 7 https://github.com/acme/proj/pull/555" \
+    "$(jq -sr '.[]|select(.kind=="pr_merged")|"\(.eventKey) \(.kind) \(.payload.pr) \(.payload.issue) \(.payload.pr_url)"' "$BODIES")"
+check "closed: eventKey and kind" "close:proj#556 pr_closed" \
+    "$(jq -sr '.[]|select(.kind=="pr_closed")|"\(.eventKey) \(.kind)"' "$BODIES")"
+"$EV" sweep --project "$P"
+check "a second sweep re-sends neither" "$((before + 2))" "$(calls)"
