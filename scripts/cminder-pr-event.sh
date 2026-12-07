@@ -56,6 +56,8 @@ case "$cmd" in
         while [ $# -gt 0 ]; do case "$1" in --project) project="${2-}"; shift 2 ;; *) shift ;; esac; done
         project="$(cd "$project" && pwd)" || exit 2
         command -v gh >/dev/null 2>&1 || { echo "cminder-pr-event: gh is needed" >&2; exit 2; }
+        # shellcheck source=scripts/_load-env.sh
+        . "$SELF_DIR/_load-env.sh" "$project"
         inbox="${COORD_INBOX_DIR:-$project/.swarm/coord-inbox}"
         n=0
         while IFS= read -r pr; do
