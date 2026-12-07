@@ -4,6 +4,7 @@
 # the old counter label (A1) when there is no GitHub URL. Hermetic: the repo comes
 # from a throwaway git origin remote (gh is not needed; a stub gh fails on purpose).
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/clean-env.sh"  # #1130
 green() { printf '\033[32m✓ %s\033[0m\n' "$*"; }
 red()   { printf '\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 check() { [ "$2" = "$3" ] && green "$1" || red "$1 (expected [$2] got [$3])"; }

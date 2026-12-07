@@ -31,6 +31,7 @@
 # ~80 lines of glyph/pane-echo formatting this test has no reason to pull
 # in; gh is stubbed via a PATH shim, same technique as test-pr-brief-marker.sh.
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/clean-env.sh"  # #1130
 
 export SWARM_WORKTREE_GROUPING=flat
 
