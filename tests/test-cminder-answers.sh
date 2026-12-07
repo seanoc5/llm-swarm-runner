@@ -171,6 +171,16 @@ check "a status posted through an API client leaves the entry open" "open" "$(st
 check "no status event ever lands as an instruction" "0" "$(count cminder_answer)"
 check "no git, worktree or dispatch side effects (nothing but the inbox, the store and its digest changed)" "0" "$(git -C "$P" status --short 2>/dev/null | wc -l)"
 
+# A failing echo-status must not lose the status: resume id stays put, entry stays open, next poll retries.
+printf '%s\n' '{"label":"A4","kind":"todo","title":"Fourth","do":"x `y`","cm_id":45,"done":false}' >> "$P/.swarm/needs-you.jsonl"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$T/bin/failing-needs-you"; chmod +x "$T/bin/failing-needs-you"
+{ sev 130 '{"id":130,"itemId":45,"swarm":"swarm-proj","status":"DONE","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'; } > "$SSE"
+rm -rf "$IN"; NEEDS_YOU_SH="$T/bin/failing-needs-you" poll
+check "echo-status failure: the resume id does not advance past the status event" "123" "$(cat "$P/.swarm/cminder-last-event-id")"
+check "...and the entry stays open" "open" "$(st A4)"
+poll
+check "next poll with a working echo-status retries and closes the entry" "closed:operator says it is handled|130" "$(st A4)|$(cat "$P/.swarm/cminder-last-event-id")"
+
 # issue #1097: the API key must never appear in curl's argv (visible in ps / systemctl status)
 check "calls were made" "1" "$([ -s "$CALLS" ] && echo 1 || echo 0)"
 check "the API key is not in any curl argv" "0" "$(grep -c "secret\|Bearer" "$CALLS" || true)"

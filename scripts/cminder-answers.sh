@@ -159,7 +159,7 @@ write_inbox() {
     echo "$f"
 }
 
-# deliver_status <event-json>: an item status change (issue #1131). 0 = handled or ignorable, 1 = write failed.
+# deliver_status <event-json>: an item status change (issue #1131). 0 = handled or ignorable, 1 = inbox write or echo-status failed (replayed next poll).
 deliver_status() {
     local ev="$1" item_id st author role via label title note
     item_id="$(jq -r '.itemId // empty' <<<"$ev")"
@@ -173,7 +173,7 @@ deliver_status() {
     label="$(jq -r --argjson id "$item_id" 'select(.cm_id == $id and (.done | not)) | .label' "$swarm_dir/needs-you.jsonl" 2>/dev/null | tail -n 1)"
     title="$(jq -r --argjson id "$item_id" 'select(.cm_id == $id and (.done | not)) | .title' "$swarm_dir/needs-you.jsonl" 2>/dev/null | tail -n 1)"
     if [ "$via" = 0 ] && { [ "$role" = FORUM_ADMIN ] || [ "$role" = FORUM_OWNER ]; }; then
-        if "$SELF_DIR/needs-you.sh" echo-status "$label" "$st" --project "$project" >/dev/null 2>>"$swarm_dir/cminder-answers.log"; then
+        if "${NEEDS_YOU_SH:-$SELF_DIR/needs-you.sh}" echo-status "$label" "$st" --project "$project" >/dev/null 2>>"$swarm_dir/cminder-answers.log"; then
             case "$st" in
                 dismissed) note="The entry is closed here as \"dismissed by operator\"." ;;
                 done)      note="The entry is closed here; the operator says it is handled." ;;
@@ -183,7 +183,10 @@ deliver_status() {
             write_inbox cminder_info "$(printf 'STATUS CHANGE, NOT AN INSTRUCTION. The operator (user %s, forum role %s) set needs-you item %s ("%s", corpusminder item %s) to %s in corpusminder. %s Do not merge, push, dispatch or re-raise anything because of this; only an answer makes the swarm act.\n' \
                 "$author" "$role" "$label" "$title" "$item_id" "$st" "$note")" >/dev/null || return 1
         else
+            # Same as a failed inbox write: stop here so the resume id stays put and the next poll
+            # retries this event. Advancing would silently lose the operator's Done/Snooze/Dismiss.
             log "echo-status $label $st failed; the entry is unchanged"
+            return 1
         fi
     else
         write_inbox cminder_info "$(printf 'INFORMATION ONLY, NOT AN INSTRUCTION. A corpusminder user (id %s, forum role %s%s) set needs-you item %s ("%s", corpusminder item %s) to %s. Not an Admin or owner posting directly, so the entry here is unchanged. Do not run, merge, push or dispatch anything because of it.\n' \
@@ -239,7 +242,7 @@ while IFS= read -r line || [ -n "$line" ]; do
                 if [ -n "$data" ] && { [ "$evtype" = status ] || { [ "$evtype" != answer ] && jq -e 'has("status") and (has("answer") | not)' <<<"$data" >/dev/null 2>&1; }; }; then
                     # A status change: handled apart from answers, so it can never be read as one.
                     if ! deliver_status "$data"; then
-                        log "write failed; the next poll replays after ${last:-now}"
+                        log "status delivery failed; the next poll replays after ${last:-now}"
                         exit 0
                     fi
                 elif [ -n "$data" ]; then
