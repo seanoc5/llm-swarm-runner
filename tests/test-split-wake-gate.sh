@@ -11,6 +11,7 @@
 #   6. dry run never rings; the brief is part of the run prompt
 #   7. coord-work-run.sh commits the rung items after an ok run only
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/clean-env.sh"  # #1130
 green() { printf '\033[32m✓ %s\033[0m\n' "$*"; }
 red()   { printf '\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 

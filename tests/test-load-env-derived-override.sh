@@ -3,6 +3,7 @@
 # the .env.example default the coordinator inherited, without overriding a value the
 # operator exported themselves. Also: needs-you.sh add takes the corpusminder path.
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/clean-env.sh"  # #1130
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 fail=0; ok() { echo "PASS: $1"; }; bad() { echo "FAIL: $1"; fail=1; }

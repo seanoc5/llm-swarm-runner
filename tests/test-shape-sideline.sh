@@ -17,6 +17,7 @@
 # Part 3 sets globals the eval'd watcher functions read.
 # shellcheck disable=SC2034
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/clean-env.sh"  # #1130
 
 export SWARM_WORKTREE_GROUPING=flat
 

@@ -5,6 +5,7 @@
 # and the Stop hook's reply lint (blocks once, counts hits in events.log),
 # in resident and split mode. Also #716 issue-merged (gh stubbed). No tmux, no claude.
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/clean-env.sh"  # #1130
 green() { printf '\033[32m✓ %s\033[0m\n' "$*"; }
 red()   { printf '\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 check() { [ "$2" = "$3" ] && green "$1" || red "$1 (expected [$2] got [$3])"; }

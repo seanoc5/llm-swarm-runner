@@ -5,6 +5,7 @@
 # deliberate stop / expiry / siblings), the Stop-hook WARN, the watcher's own
 # sibling sweep pass and its stop/start markers. No tmux, no claude.
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/clean-env.sh"  # #1130
 green() { printf '\033[32m✓ %s\033[0m\n' "$*"; }
 red()   { printf '\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 check() { [ "$2" = "$3" ] && green "$1" || red "$1 (expected [$2] got [$3])"; }
