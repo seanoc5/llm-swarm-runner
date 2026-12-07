@@ -112,6 +112,13 @@ backend="${NEEDS_YOU_BACKEND:-file}"
 case "$backend" in file|corpusminder) ;; *) die "NEEDS_YOU_BACKEND is file or corpusminder, not '$backend'" ;; esac
 
 swarm="$project/.swarm"
+# #1128: warn when the project's own .swarm/.env names a different backend than the
+# effective one (the operator's shell export outranks the file), so a silent
+# fall-back to local-only items is visible.
+file_backend="$(grep -hE '^[[:space:]]*(export[[:space:]]+)?NEEDS_YOU_BACKEND=' "$swarm/.env" 2>/dev/null | tail -1 | sed -E 's/^[^=]*=//; s/[[:space:]]+#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//; s/^"(.*)"$/\1/; s/^\x27(.*)\x27$/\1/')" || file_backend=""
+if [ -n "$file_backend" ] && [ "$file_backend" != "$backend" ] && [ "$cmd" = add ]; then
+    echo "warn: $swarm/.env sets NEEDS_YOU_BACKEND=$file_backend but this shell exports $backend, and the shell wins; items go to the $backend backend. Unset NEEDS_YOU_BACKEND in this shell to follow the file." >&2
+fi
 store="$swarm/needs-you.jsonl"
 md="$swarm/needs-you.md"
 
