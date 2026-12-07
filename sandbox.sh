@@ -760,6 +760,11 @@ if [ -f "$PROJECT_DIR/.sandbox-env" ]; then
     echo "Env file:  $PROJECT_DIR/.sandbox-env"
     ENV_FILE_OPT=(--env-file "$PROJECT_DIR/.sandbox-env")
 fi
+# corpusminder access (#1116): provision-worker.sh writes the CM_* values to a
+# mode-600 file here so they never travel in a tmux/ps command line.
+if [ -f "$PROJECT_DIR/.swarm/cminder-agent.env" ]; then
+    ENV_FILE_OPT+=(--env-file "$PROJECT_DIR/.swarm/cminder-agent.env")
+fi
 
 # Pass-through env vars the worker agents read. `-e VAR` (no value) tells
 # Docker to pull the value from this caller's environment if set, otherwise
@@ -774,7 +779,8 @@ for _v in WORKER_HEADLESS WORKER_CMD WORKER_MODEL WORKER_PROMPT_FILE WORKER_SELF
           WORKER_SELF_REVIEW_MAX_ROUNDS \
           SELF_REVIEW_CMD SELF_REVIEW_MODEL OPENAI_API_KEY GEMINI_API_KEY \
           WORKER_CHECK WORKER_CHECK_CMD WORKER_CHECK_TIMEOUT WORKER_CHECK_RETRY SWARM_EVAL_LOG \
-          WORKER_PR_READY_CHECK_CMD WORKER_PR_READY_CHECK_TIMEOUT PR_READY_LINTS; do
+          WORKER_PR_READY_CHECK_CMD WORKER_PR_READY_CHECK_TIMEOUT PR_READY_LINTS \
+          CM_KDEYOGA_URL CM_KDEYOGA_API_KEY CM_AGENT_URL CM_AGENT_API_KEY; do
     if [ -n "${!_v:-}" ]; then
         WORKER_ENV_OPTS+=(-e "$_v")
     fi

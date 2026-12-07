@@ -19,8 +19,8 @@ words, then the coordinates.
   your outbox. Need parallel work or a long-lived process? Propose a
   sibling worker or ask the operator in a `## Decision`.
 - Run the whole fast tier once before the final commit (`.swarm/check.sh`,
-  `$WORKER_CHECK_CMD`, or CLAUDE.md's unit command), plus filtered database
-  tests for DB code you touched. CI and the nightly run the rest.
+  `$WORKER_CHECK_CMD`, or CLAUDE.md's unit command). CI and the nightly run
+  the rest, database tests included.
 - "Environmental", "flaky", "pre-existing" need a named mechanism plus one
   piece of evidence you collected (one command, ~2 minutes). Otherwise
   write "cause not established" and say what you touched.

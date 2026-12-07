@@ -4,6 +4,7 @@
 # exit status passes through, N holders block the N+1th until --wait expires
 # (exit 75, command not run), a freed slot is reusable, usage errors exit 2.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/clean-env.sh"  # #1130
 
 green()   { printf '\033[32m✓ %s\033[0m\n' "$*"; }
 red()     { printf '\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }

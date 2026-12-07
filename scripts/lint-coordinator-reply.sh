@@ -78,6 +78,18 @@
 #                by default (COORD_REPLY_LINT_LEDE=warn|block|off).
 #                Fix: open with the outcome in plain words; identifiers come after it.
 #
+#   lede-action-trailing  the first paragraph reports an action the coordinator already took ("I've
+#                (just) started/queued/filed/dispatched/merged/opened/sent...") only after its first
+#                sentence (issue #1085: "...Nine checks block that publish. I've just started workers on
+#                the other two, so those run while you're out." answered the context question first; the
+#                operator asked "did you answer the anything-we-can-start question?"). First paragraph =
+#                first non-empty block outside a code fence (a "Woke for:" line is skipped; a heading or
+#                table row ends it). Hit when the lede (sentence 1, or 2 after a "Yes."-style opener of up to 3 words) has no such phrase but a later sentence does.
+#                Narrow on purpose: it sees only first-person action verbs, not a buried "you need do
+#                nothing", and not the multi-question case. coord-hook.sh runs it warn-only by default
+#                (COORD_REPLY_LINT_ACTION=warn|block|off). Fix: lead with the action and what the operator
+#                must or need not do; the context sentence follows.
+#
 #   repeat-item  one action item is asked for twice in one reply (issue #980; failure 2 of epic
 #                #488: the same pending item sat in the lede, body, Needs-you list and close).
 #                An ask is a Needs-you bullet ("- **A1**"), a "Do now:" line or a "Pending your
@@ -120,6 +132,13 @@
 #                local to one reply and restart at A every reply, so a session counter that
 #                ran past Z is the only source (issue #1080). Fix: one letter per list, digits
 #                per item: A1-A3 for the first list, B1-B2 for the next; next reply starts at A.
+#   mixed-labels a reply stacks label schemes (issue #1080: "A36" ask beside "AG2" option beside
+#                "3377c" beside bare "3377"). Hit when list labels ("- **A1**") and PR-derived
+#                Needs-you labels ("3376a") both appear, or more than 6 distinct labels appear.
+#                Outside code fences, code spans and URLs. Also, ask-not-listed now accepts a
+#                Pending line that cites a list option, a PR-derived label or a PR/issue number.
+#                coord-hook.sh runs it warn-only by default (COORD_REPLY_LINT_MIXED=warn|block|off).
+#                Fix: cite the ask by its list option or its PR number, one scheme per reply.
 #   quiet-stale  a reply says the Needs-you list is "unchanged" while the open list's content
 #                signature (`needs-you.sh signature`) differs from .swarm/needs-you.rendered (written by
 #                `needs-you.sh render`): the one-line quiet wake (#1091) is only honest when the list
@@ -437,6 +456,32 @@ lede_hits() {
     }'
 }
 
+# lede-action-trailing (issue #1085): see the rule text in the header.
+action_lede_hits() {
+    printf '%s\n' "$text" | awk -v fence="$FENCE_RE" '
+    BEGIN {
+        verbs = "(started|queued|filed|dispatched|merged|opened|requeued|launched|kicked off|spawned|sent|posted|pushed|closed|fixed|restarted|paused)"
+        act = "(^|[^a-z])i(\047ve|’ve| have)?( just)? " verbs "([^a-z]|$)"
+    }
+    $0 ~ fence { inf = !inf; next }
+    inf { next }
+    {
+        if (!para && $0 ~ /^[[:space:]]*$/) next
+        if (!para && !seen_woke && tolower($0) ~ /^[[:space:]*_>-]*woke for:/) { seen_woke = 1; next }
+        if ($0 ~ /^[[:space:]]*$/) exit            # end of the first paragraph
+        if ($0 ~ /^[[:space:]]*(#|\||```)/) exit    # heading, table: no prose lede
+        para = para (para == "" ? "" : " ") $0
+    }
+    END {
+        if (para == "") exit
+        n = split(para, s, /[.!?] /)
+        lead = 1
+        if (split(s[1], w, /[[:space:]]+/) <= 3) lead = 2    # "Yes." answers, the next sentence is the lede
+        for (i = 1; i <= lead && i <= n; i++) if (tolower(s[i]) ~ act) exit   # action already in the lede
+        for (i = lead + 1; i <= n; i++) if (tolower(s[i]) ~ act) { print "lede-action-trailing: " s[i]; exit }
+    }'
+}
+
 # repeat-item (issue #980): see the rule text in the header.
 repeat_hits() {
     printf '%s\n' "$text" | awk -v fence="$FENCE_RE" '
@@ -563,10 +608,37 @@ ask_hits() {
         l = tolower($0)
         if (l !~ /^[[:space:]]*(\*\*)?(pending your approval)(\*\*)?:/) next
         if (l ~ /nothing (needed|to do)/) next
-        if ($0 ~ /(^|[^A-Za-z0-9])[A-Z][0-9]+([^A-Za-z0-9]|$)/) next
-        if ($0 ~ /(^|[^A-Za-z0-9])[0-9]+[a-z]([^A-Za-z0-9]|$)/) next   # issue-style label "3497a" (#1126)
+        if ($0 ~ /(^|[^A-Za-z0-9])[A-Z][0-9]+([^A-Za-z0-9]|$)/) next        # list option or no-URL Needs-you label
+        if ($0 ~ /(^|[^A-Za-z0-9])[0-9]{3,}[a-ce-gi-ln-rt-z]([^A-Za-z0-9]|$)/) next   # PR-derived Needs-you label (1042a); not a duration unit s/m/h/d (#1123)
+        ref = l; gsub(/(lines?|rows?|steps?|items?|col(umn)?s?|pages?|numbers?|no\.?) #[0-9]+/, " ", ref)   # "line #42" is no PR reference (#1123)
+        if (ref ~ /#[0-9]{2,}|\/(pull|issues)\/[0-9]+/) next                    # a PR or issue by number (issue #1080)
         nk = split(known, K, " "); for (k = 1; k <= nk; k++) if (l ~ ("(^|[^a-z0-9])" K[k] "([^a-z0-9]|$)")) next   # any open standing-list label (#1126)
         print "ask-not-listed: " $0
+    }'
+}
+# mixed-labels (issue #1080): see the rule text in the header.
+mixed_label_hits() {
+    printf '%s\n' "$text" | awk -v fence="$FENCE_RE" '
+    $0 ~ fence { inf = !inf; next }
+    inf { next }
+    {
+        line = $0
+        gsub(/`[^`]*`/, " ", line); gsub(/https?:\/\/[^ )]*/, " ", line)
+        # list labels: a bullet that starts with "**A1**"
+        if (match(line, /^[[:space:]]*[-*][[:space:]]+\*\*[A-Z][0-9]+\*\*/)) {
+            t = substr(line, RSTART, RLENGTH); gsub(/[^A-Z0-9]/, "", t); lst[t] = 1
+        }
+        # PR-derived Needs-you labels (3376a): digits then letters, never after # or /
+        while (match(line, /(^|[^A-Za-z0-9#\/.-])[0-9]{3,}[a-ce-gi-ln-rt-z]([^A-Za-z0-9]|$)/)) {
+            t = substr(line, RSTART, RLENGTH); gsub(/[^A-Za-z0-9]/, "", t); pr[t] = 1
+            line = substr(line, RSTART + RLENGTH - 1)
+        }
+    }
+    END {
+        for (k in lst) nl++
+        for (k in pr) np++
+        if (nl > 0 && np > 0) print "mixed-labels: " nl " list label(s) and " np " PR-derived Needs-you label(s) in one reply; cite the ask by its list option or by its PR number, not both schemes"
+        else if (nl + np > 6) print "mixed-labels: " nl + np " distinct labels in one reply (about 4 per screen is the budget); fold or park the rest"
     }'
 }
 dup_label_hits() {
@@ -630,18 +702,20 @@ quiet_stale_hits() {
     }'
 }
 want() { { [ -z "$ONLY" ] || [[ "$ONLY" == *",$1,"* ]]; } && ! [[ "$SKIP" == *",$1,"* ]]; }
-stale=""; issue=""; carry=""; lede=""; repeat=""; offer=""; ask=""; dup=""; reuse=""; quiet=""
+stale=""; issue=""; carry=""; lede=""; actlede=""; repeat=""; offer=""; ask=""; dup=""; reuse=""; quiet=""; mixed=""
 want stale-window && stale="$(stale_window_hits)"
 want issue-merged && issue="$(issue_merged_hits)"
 want carryover && carry="$(carryover_hits)"
 want lede-identifier && lede="$(lede_hits)"
+want lede-action-trailing && actlede="$(action_lede_hits)"
 want repeat-item && repeat="$(repeat_hits)"
 want offer-to-act && offer="$(offer_hits)"
 want ask-not-listed && ask="$(ask_hits)"
 want dup-label && dup="$(dup_label_hits)"
 want label-not-reused && reuse="$(label_reuse_hits)"
 want quiet-stale && quiet="$(quiet_stale_hits)"
-all="$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "$hits" "$stale" "$issue" "$carry" "$lede" "$repeat" "$offer" "$ask" "$dup" "$reuse" "$quiet" | sed '/^$/d')"
+want mixed-labels && mixed="$(mixed_label_hits)"
+all="$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "$hits" "$stale" "$issue" "$carry" "$lede" "$actlede" "$repeat" "$offer" "$ask" "$dup" "$reuse" "$quiet" "$mixed" | sed '/^$/d')"
 if [ -n "$ONLY" ]; then
     all="$(printf '%s\n' "$all" | awk -v only="$ONLY" '{ split($0, p, ":"); if (index(only, "," p[1] ",")) print }')"
 fi

@@ -5,6 +5,7 @@
 # and the Stop hook's reply lint (blocks once, counts hits in events.log),
 # in resident and split mode. Also #716 issue-merged (gh stubbed). No tmux, no claude.
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/clean-env.sh"  # #1130
 green() { printf '\033[32m✓ %s\033[0m\n' "$*"; }
 red()   { printf '\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 check() { [ "$2" = "$3" ] && green "$1" || red "$1 (expected [$2] got [$3])"; }
@@ -19,7 +20,7 @@ T="$(mktemp -d -t reply-lint-XXXXXX)"
 trap 'rm -rf "$T"' EXIT
 
 # lede-identifier has its own section below; the incident fixtures here are one-liners that may trip it
-rules() { "$LINT" < "$1" | grep -v '^lede-identifier:' | cut -d: -f1 | sort -u | paste -sd, -; }
+rules() { "$LINT" < "$1" | grep -v '^lede-identifier:\|^lede-action-trailing:' | cut -d: -f1 | sort -u | paste -sd, -; }
 
 # ── lint: the incidents from the issue, replayed ─────────────────────────────
 # dup-label: lettered lists that restart at A (operator, repeated many times)
@@ -62,7 +63,7 @@ printf -- '- **A3** #2148: when searches start defaulting to forum-visible, shou
 check "#680 a yes/no decision using the word 'start' needs no command: clean" "" "$(rules "$T/yn")"
 printf 'Pending your approval: the one-line nightly config edit (yes/no)\n' > "$T/pe"
 check "#680 a Pending edit with no file or change: no-command" "ask-not-listed,no-command" "$(rules "$T/pe")"
-printf 'Pending your approval: merge this PR, #2311 (yes/no)\n' > "$T/pm"
+printf 'Pending your approval: merge this one (yes/no)\n' > "$T/pm"
 check "#680 'your' in a Pending line is not 'you ... merge this': no other hit" "ask-not-listed" "$(rules "$T/pm")"
 printf 'Pending your approval: make this the default (yes/no)\n' > "$T/pd"
 check "#680 Pending 'make this the default' (your != you): no other hit" "ask-not-listed" "$(rules "$T/pd")"
@@ -292,6 +293,20 @@ check "ask: a Pending-approval line naming a Needs-you label passes" "" "$(print
 check "ask: 'Nothing needed from you' passes" "" "$(printf 'Nothing needed from you right now\n' | ask)"
 check "ask: issue-style label 3497a passes (#1126)" "" "$(printf 'Pending your approval: 3497a (yes/no).\n' | ask)"
 check "ask: a Pending-approval line inside a fence is ignored" "" "$(printf '```\nPending your approval: deploy\n```\n' | ask)"
+check "ask (#1080): Pending citing a PR-derived label passes" "" "$(printf 'Pending your approval: 3376a (yes/no)\n' | ask)"
+check "ask (#1080): Pending citing a PR number passes" "" "$(printf 'Pending your approval: merge #3376 (yes/no)\n' | ask)"
+mix() { "$LINT" --only mixed-labels | cut -d: -f1 | sort -u | paste -sd, -; }
+check "mixed (#1080): list labels plus a PR-derived label is a hit" "mixed-labels" "$(printf -- '- **A1** Merge it.\nAsk 3377c is open.\n' | mix)"
+check "mixed (#1080): list labels alone pass" "" "$(printf -- '- **A1** Merge it.\n- **A2** Skip it.\n' | mix)"
+check "mixed (#1080): PR numbers with # and URLs are no label" "" "$(printf -- '- **A1** Merge #3377 (https://github.com/o/r/pull/3377).\n' | mix)"
+check "mixed (#1080): seven list labels is a hit" "mixed-labels" "$(printf -- '- **A1** a\n- **A2** b\n- **A3** c\n- **B1** d\n- **B2** e\n- **B3** f\n- **C1** g\n' | mix)"
+check "mixed (#1080): durations like 24h or 500ms are no label" "" "$(printf -- '- **A1** Wait 24h or 500ms.\n' | mix)"
+check "mixed (#1123): 300s and 1000s durations are no label" "" "$(printf -- '- **A1** Wait 300s or 1000s.\n' | mix)"
+check "mixed (#1123): a real PR label still counts" "mixed-labels" "$(printf -- '- **A1** Wait 300s.\nAsk 3377c is open.\n' | mix)"
+check "ask (#1123): line #42 is no PR reference" "ask-not-listed" "$(printf 'Pending your approval: fix line #42 (yes/no)\n' | ask)"
+check "ask (#1123): a duration like 300s is no label" "ask-not-listed" "$(printf 'Pending your approval: wait 300s (yes/no)\n' | ask)"
+check "ask (#1123): a real PR number still passes" "" "$(printf 'Pending your approval: merge #442 (yes/no)\n' | ask)"
+check "ask (#1080): a unit (5pm) or line #3 is no PR reference" "ask-not-listed" "$(printf 'Pending your approval: restart at 5pm, line #3 (yes/no)\n' | ask)"
 
 # ── label-not-reused + dup-label sub-labels (issue #1074) ────────────────────
 OPM="$T/opmsg"; printf 'm1: what is X?\nm2: and Y?\n' > "$OPM"
@@ -398,6 +413,23 @@ check "lede: warn logs the hit" "yes" "$got"
 check "lede: off never blocks" "" "$(lstop2 env COORD_REPLY_LINT_LEDE=off)"
 rm -f "$H2/.swarm/coord-lint-blocked"
 check "lede: block mode blocks" "block" "$(lstop2 env COORD_REPLY_LINT_LEDE=block | jq -r .decision)"
+
+# ── lede-action-trailing (issue #1085) ───────────────────────────────────────
+act() { "$LINT" --only lede-action-trailing < "$1" | cut -d: -f1 | paste -sd, -; }
+for f in lede-action-hit-incident lede-action-hit-queued lede-action-hit-bang; do
+    check "lede-action: $f is a hit" "lede-action-trailing" "$(act "$FX/$f.txt")"
+done
+for f in lede-action-pass-rewrite lede-action-pass-later-paragraph lede-action-pass-no-action lede-action-pass-yes-first; do
+    check "lede-action: $f passes" "" "$(act "$FX/$f.txt")"
+done
+check "lede-action: --skip drops it" "" "$($LINT --skip lede-action-trailing < "$FX/lede-action-hit-incident.txt" | cut -d: -f1 | grep -x lede-action-trailing || true)"
+H3="$T/hact"; mkdir -p "$H3/.swarm/coord-inbox"
+astop() { jq -n --rawfile m "$FX/lede-action-hit-incident.txt" '{last_assistant_message: $m, stop_hook_active: false}' | CLAUDE_PROJECT_DIR="$H3" COORD_HOOK_STATE=0 "$@" "$HOOK" Stop; }
+check "lede-action: default (warn) never blocks" "" "$(astop env)"
+grep -q 'coord.reply_lint.hit rules=lede-action-trailing' "$H3/.swarm/events.log" && got=yes || got=no
+check "lede-action: warn logs the hit" "yes" "$got"
+rm -f "$H3/.swarm/coord-lint-blocked"
+check "lede-action: block mode blocks" "block" "$(astop env COORD_REPLY_LINT_ACTION=block | jq -r .decision)"
 
 # ── repeat-item (issue #980) ─────────────────────────────────────────────────
 rep() { "$LINT" --only repeat-item < "$1" | cut -d: -f1 | paste -sd, -; }

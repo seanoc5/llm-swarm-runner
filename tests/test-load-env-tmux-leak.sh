@@ -3,6 +3,7 @@
 # tmux server's global env, or they mask <project>/.swarm/.env overrides.
 # Replays the llm-start.sh subshell-unset pattern against a throwaway socket.
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/clean-env.sh"  # #1130
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 command -v tmux >/dev/null || { echo "SKIP: no tmux"; exit 0; }
 T="$(mktemp -d)"; SOCK="t660-$$"; SOCK3="t660c-$$"

@@ -2,6 +2,7 @@
 #
 # test-scripts.sh — Sanity checks for the orchestration scripts.
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/clean-env.sh"  # #1130
 
 # The functional reap-orphan-worktrees.sh tests below build their fixture
 # worktrees directly under $tmproot (flat layout: $tmproot/wt-issue-N) —

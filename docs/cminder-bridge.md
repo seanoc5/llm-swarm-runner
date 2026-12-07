@@ -120,18 +120,9 @@ at `CMINDER_EVENTS_REPORT_MAX_CHARS`, default 8000) with `payload.trigger` and
 `payload.triggers`; `eventKey` is `report:<file name>`. Resident mode only: `COORD_MODE=split`
 rings no doorbell, so nothing is recorded there.
 
-- `scripts/score-wake-report.sh <file>` prints JSON: five equal pass/fail checks
-  (bottom-line-first, one-do-now, lettered-lists, full-urls, no-back-references) built on
-  the #811 reply checks (`docs/checks.md`), plus `score` 0-100. Offline and repeatable.
-- `scripts/compare-wake-reports.sh --shadow-dir DIR [--claude-dir DIR] [--since 7] [--json]`
-  pairs reports by trigger name across the two directories and prints per-pair scores,
-  the average and the shadow's recorded `cost_usd` (from `<trigger>.meta.json`). The
-  shadow's reports are read from a directory; fetching them from the forum waits on
-  corpusminder-spring #2221's endpoint.
+The wake-report scoring scripts (`score-wake-report.sh`, `compare-wake-reports.sh`, #863) were removed in #1119; recover them from git history at commit b5e34ed.
 
-Tests: `tests/test-wake-report-score.sh` (fixtures in `tests/fixtures/wake-report/`).
-
-Tests: `tests/test-cminder-backend.sh` (curl is stubbed; no network).
+Tests: `tests/test-cminder-backend.sh` (curl is stubbed; no network), `tests/test-coord-report-record.sh` (recorder, sweep, Stop hook).
 
 ## Wake gate: ring the coordinator only when corpusminder says WAKE (issue #1087)
 

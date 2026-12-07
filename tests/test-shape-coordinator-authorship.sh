@@ -1172,6 +1172,42 @@ run_high
 [ "$RC" -eq 0 ] || red "a model's later APPROVE supersedes its earlier BLOCK (rc=$RC, output: $OUT)"
 green "latest review per model wins"
 
+heading "Test R1: MERGE_ACCEPT_REBASED_GREEN=1 lets Gate 2 accept a rebased-green head without a new CI round (#1053)"
+if ! git -C "$CLONE" ls-remote --exit-code --heads origin fix/issue-501 >/dev/null 2>&1; then
+    git -C "$CLONE" checkout -q -B fix/issue-501 master
+    git -C "$CLONE" push -q origin fix/issue-501
+fi
+FAKE_RG="$TEST_DIR/fake-rebased-green.sh"
+cat > "$FAKE_RG" <<'FAKE'
+#!/usr/bin/env bash
+if [ "${FAKE_RG_MODE:-ok}" = ok ]; then
+  echo "ci-rebased-green: green-head=cafef00d"; echo "ci-rebased-green: verified-head=deadbeef"; exit 0
+fi
+echo "ci-rebased-green: not applicable — fake" >&2; exit 1
+FAKE
+chmod +x "$FAKE_RG"
+FAKE_RED_CIW="$TEST_DIR/fake-ci-wait-red.sh"
+printf '#!/usr/bin/env bash\necho "ci-wait: fake red"\nexit 1\n' > "$FAKE_RED_CIW"; chmod +x "$FAKE_RED_CIW"
+rm -f "$EVENTS_LOG"; : > "$GH_LOG"
+if OUT=$(SWARM_MERGE_TEST_HOOKS=1 MERGE_ACCEPT_REBASED_GREEN=1 CI_REBASED_GREEN_SCRIPT="$FAKE_RG" CI_WAIT_SCRIPT="$FAKE_RED_CIW" "$MERGE" 501 --auto-low 2>&1); then RC=0; else RC=$?; fi
+[ "$RC" -eq 0 ] || red "rebased-green accept should merge without running ci-wait (rc=$RC, output: $OUT)"
+echo "$OUT" | grep -q "fake red" && red "ci-wait ran although the rebased-green shortcut accepted"
+grep -q -- "pr merge 501 --squash --match-head-commit deadbeef" "$GH_LOG" || red "merge was not pinned to the accepted head. gh log: $(cat "$GH_LOG")"
+grep -q "merge.gate.*pr=501 gate=2-ci-wait result=rebased-green" "$EVENTS_LOG" || red "merge.gate rebased-green event not logged"
+green "rebased-green accepted at Gate 2, merge pinned to the current head"
+
+heading "Test R2: shortcut declines → ci-wait decides; flag unset → shortcut never consulted"
+git -C "$CLONE" checkout -q -B fix/issue-501 master 2>/dev/null; git -C "$CLONE" push -q -f origin fix/issue-501 2>/dev/null || true
+: > "$GH_LOG"
+if OUT=$(SWARM_MERGE_TEST_HOOKS=1 MERGE_ACCEPT_REBASED_GREEN=1 FAKE_RG_MODE=no CI_REBASED_GREEN_SCRIPT="$FAKE_RG" CI_WAIT_SCRIPT="$FAKE_RED_CIW" "$MERGE" 501 --auto-low 2>&1); then RC=0; else RC=$?; fi
+[ "$RC" -ne 0 ] || red "declined shortcut + red ci-wait must refuse (output: $OUT)"
+echo "$OUT" | grep -qi "gate 2" || red "refusal must name Gate 2 (output: $OUT)"
+: > "$GH_LOG"
+if OUT=$(SWARM_MERGE_TEST_HOOKS=1 CI_REBASED_GREEN_SCRIPT="$FAKE_RG" CI_WAIT_SCRIPT="$FAKE_RED_CIW" "$MERGE" 501 --auto-low 2>&1); then RC=0; else RC=$?; fi
+[ "$RC" -ne 0 ] || red "without MERGE_ACCEPT_REBASED_GREEN the shortcut must not apply (output: $OUT)"
+grep -q "pr merge" "$GH_LOG" && red "merged despite red ci-wait and no opt-in"
+green "decline and no-opt-in both fall through to ci-wait.sh"
+
 heading "All coordinator-authorship shape tests passed"
 green "Gates 0/1/2/3/4/5 refusal/pass/fail-closed, no-CI-configured pass-with-warning, --auto-low scoping vs plain merge, override-flag rejection"
 echo ""

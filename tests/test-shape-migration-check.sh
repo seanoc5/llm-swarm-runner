@@ -531,6 +531,71 @@ green "collision wins over out-of-order in the overall verdict, while an unrelat
 cd "$OOO_CLONE"
 
 # ============================================================================
+heading "Test 10e: timestamp versions (#1053) — older timestamp below base max is never out-of-order"
+# ============================================================================
+STAMP_ORIGIN="$TEST_DIR/stamp-origin.git"
+STAMP_CLONE="$TEST_DIR/stamp-clone"
+git init -q --bare -b master "$STAMP_ORIGIN"
+git init -q -b master "$STAMP_CLONE"
+git -C "$STAMP_CLONE" remote add origin "$STAMP_ORIGIN"
+stamp_commit() { git -C "$STAMP_CLONE" -c user.email=t@t -c user.name=t commit -q -m "$1"; }
+mkdir -p "$STAMP_CLONE/$MIG"
+echo "select 1;" > "$STAMP_CLONE/$MIG/V20200101090000__a.sql"
+echo "select 2;" > "$STAMP_CLONE/$MIG/V20200101100000__b.sql"
+git -C "$STAMP_CLONE" add -A; stamp_commit "base: two timestamp migrations"
+git -C "$STAMP_CLONE" push -q origin master
+
+git -C "$STAMP_CLONE" checkout -q -b ts-older master
+echo "select 3;" > "$STAMP_CLONE/$MIG/V20200101093000__older.sql"
+git -C "$STAMP_CLONE" add -A; stamp_commit "worker started earlier: timestamp below base max"
+git -C "$STAMP_CLONE" push -q origin ts-older
+set_pr 30 master ts-older
+cd "$STAMP_CLONE"
+# Without the flag (and no outOfOrder config in this fixture) the check is unchanged: exit 3.
+if OUT=$("$CHECK" 30 2>&1); then RC=0; else RC=$?; fi
+[ "$RC" -eq 3 ] || red "flag unset, no outOfOrder config: expected exit 3, got $RC (output: $OUT)"
+if OUT=$(MIGRATION_ORDER=timestamp "$CHECK" 30 2>&1); then RC=0; else RC=$?; fi
+[ "$RC" -eq 0 ] || red "MIGRATION_ORDER=timestamp: expected exit 0, got $RC (output: $OUT)"
+echo "$OUT" | grep -q "verdict: clean" || red "expected verdict clean (output: $OUT)"
+green "timestamp below base max → clean with MIGRATION_ORDER=timestamp, unchanged without"
+
+heading "Test 10f: timestamp collision still refuses, recipe hands out a timestamp not max+1"
+git -C "$STAMP_CLONE" checkout -q -b ts-dup master
+echo "select 9;" > "$STAMP_CLONE/$MIG/V20200101100000__dup.sql"
+git -C "$STAMP_CLONE" add -A; stamp_commit "same timestamp as base"
+git -C "$STAMP_CLONE" push -q origin ts-dup
+set_pr 31 master ts-dup
+if OUT=$(MIGRATION_ORDER=timestamp "$CHECK" 31 2>&1); then RC=0; else RC=$?; fi
+[ "$RC" -eq 2 ] || red "identical timestamp must still collide, got $RC (output: $OUT)"
+echo "$OUT" | grep -qE "next free version: V[0-9]{14}\b" || red "recipe must suggest a 14-digit timestamp when the base uses 14 (output: $OUT)"
+echo "$OUT" | grep -qE "next free version: V2020010110000[0-9]\b" && red "recipe must not be max+1 of a timestamp (output: $OUT)"
+green "identical timestamp → exit 2 with a timestamp-shaped remediation"
+
+heading "Test 10f2: 12-digit project (V<yyyyMMddHHmm>) — recipe stays 12 digits"
+S12_ORIGIN="$TEST_DIR/stamp12-origin.git"; S12_CLONE="$TEST_DIR/stamp12-clone"
+git init -q --bare -b master "$S12_ORIGIN"; git init -q -b master "$S12_CLONE"
+git -C "$S12_CLONE" remote add origin "$S12_ORIGIN"
+mkdir -p "$S12_CLONE/$MIG"; echo "select 1;" > "$S12_CLONE/$MIG/V202611261200__a.sql"
+git -C "$S12_CLONE" add -A; git -C "$S12_CLONE" -c user.email=t@t -c user.name=t commit -q -m base
+git -C "$S12_CLONE" push -q origin master
+git -C "$S12_CLONE" checkout -q -b s12-dup master
+echo "select 2;" > "$S12_CLONE/$MIG/V202611261200__dup.sql"
+git -C "$S12_CLONE" add -A; git -C "$S12_CLONE" -c user.email=t@t -c user.name=t commit -q -m dup
+git -C "$S12_CLONE" push -q origin s12-dup
+set_pr 32 master s12-dup
+cd "$S12_CLONE"
+if OUT=$(MIGRATION_ORDER=timestamp "$CHECK" 32 2>&1); then RC=0; else RC=$?; fi
+[ "$RC" -eq 2 ] || red "12-digit duplicate must collide, got $RC (output: $OUT)"
+echo "$OUT" | grep -qE "next free version: V[0-9]{12}\b" || red "recipe must stay 12 digits for a 12-digit project (output: $OUT)"
+green "12-digit project gets a 12-digit remediation"
+
+heading "Test 10g: sequential base is unchanged when MIGRATION_ORDER is unset (Test 8 still exits 3)"
+cd "$OOO_CLONE"
+if OUT=$("$CHECK" 20 2>&1); then RC=0; else RC=$?; fi
+[ "$RC" -eq 3 ] || red "sequential out-of-order must still exit 3 by default, got $RC"
+green "sequential behaviour unchanged"
+
+# ============================================================================
 heading "Test 10d: in_base() SIGPIPE race (#648) — docs-only PR against a large base is clean every time"
 # ============================================================================
 # #648: in_base() used to be "printf '%s\n' \"\$BASE_FLYWAY\" | grep -qxF --

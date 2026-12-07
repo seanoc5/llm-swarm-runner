@@ -1,0 +1,3 @@
+Woke for: 1 worker result.
+
+The batch job's metrics test is merged and all 412 tests pass. Nothing else changed on master today. I queued the follow-up fix with its worker, so it runs while you are away.

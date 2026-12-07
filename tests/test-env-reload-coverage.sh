@@ -6,6 +6,7 @@
 # (llm-start.sh) or provision-worker.sh's PASS_VARS silently falls back to its
 # in-script default. This test catches the next such script by shape.
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/clean-env.sh"  # #1130
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 fail=0; ok() { echo "PASS: $1"; }; bad() { echo "FAIL: $1"; fail=1; }
 

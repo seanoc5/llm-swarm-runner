@@ -23,6 +23,7 @@
 # is shadowed by a local shell function (no real tmux session needed), same
 # technique as test-shape-stranded-worktree-briefs.sh.
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/clean-env.sh"  # #1130
 
 export SWARM_WORKTREE_GROUPING=flat
 
