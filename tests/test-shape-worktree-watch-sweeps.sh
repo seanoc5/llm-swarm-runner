@@ -203,7 +203,13 @@ worktree_vanish_sweep_pass
 grep -q 'watch.worktree_vanished.*issue=299.*reason=no_reap_event' "$EVENTS_LOG" \
     || red "expected a bare 'rm -rf' (registration still present) to be flagged as vanished, events.log: $(cat "$EVENTS_LOG")"
 inbox_file="$(find "$COORD_INBOX_DIR" -maxdepth 1 -type f -newer "$EVENTS_LOG" 2>/dev/null | head -1)"
-[ -n "$inbox_file" ] || inbox_file="$(find "$COORD_INBOX_DIR" -maxdepth 1 -type f 2>/dev/null | grep -v 297 | tail -1)"
+# Pick the newest note that is NOT issue #297's, by content. (Was `grep -v 297` on the path: a mktemp dir containing "297" dropped every file — CI shard 2/4, PR #1118.)
+if [ -z "$inbox_file" ]; then
+    for f in "$COORD_INBOX_DIR"/*.md; do
+        [ -f "$f" ] || continue
+        grep -q 'issue #297' "$f" || inbox_file="$f"
+    done
+fi
 [ -n "$inbox_file" ] || red "expected a coord-inbox entry for the rm -rf'd worktree"
 grep -q 'issue #299' "$inbox_file" || red "coord-inbox entry should name issue #299: $(cat "$inbox_file")"
 green "a bare 'rm -rf' (git registration left dangling) is detected exactly like 'git worktree remove'"

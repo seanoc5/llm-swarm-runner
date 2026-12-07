@@ -1,0 +1,3 @@
+Yes. I started two workers just now, and that covers the heavy work worth doing while you're out.
+
+They run on the test database only.

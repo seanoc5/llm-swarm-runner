@@ -161,6 +161,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # paths. The gates live in swarm-merge.sh, not in the prose.
 # 2026-11-23 (#1052): coordinator 36200 -> 36300. Needs-you items are labelled by
 # PR/issue number plus letter (1042a): one sentence in the standing-list bullet.
+# 2026-12-04 (#1085, merged with #1046 D/E): coordinator 36800 -> 37100, shared 6900 -> 7100. BLUF rule 1 now says
+# line 1 answers the question the operator will act on (an action already taken, or what
+# they must or need not do); one sentence per file. Check: lede-action-trailing lint.
 # 2026-12-02 (#1082 merge CI gate): coordinator 36300 -> 36400, work 26700 -> 26800,
 # chat 5500 -> 5600. One sentence each: every merge refuses a failed check
 # (Gate 13). The gate lives in merge-ci-gate.sh.
@@ -169,10 +172,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # cite standing-list items by label instead of re-pasting them. Net of the trimmed
 # Quiet-reply sentence (work: +300, no trim).
 WORKER_MAX="${WORKER_MD_MAX_BYTES:-26400}"
-COORD_MAX="${COORDINATOR_MD_MAX_BYTES:-36800}"
+COORD_MAX="${COORDINATOR_MD_MAX_BYTES:-37100}"
 BARE_MAX="${WORKER_BARE_MD_MAX_BYTES:-13100}"   # issue #510 trial prompt; ~7.5KB is script-parsed contract
 WORK_MAX="${COORD_WORK_MD_MAX_BYTES:-27100}"
-SHARED_MAX="${COORD_SHARED_MD_MAX_BYTES:-6900}"   # issue #767 split prompts; 6100 -> 6400 for #1017 Asks section; 6400 -> 6800 for #1055 (already-done asks, closing slot); 6800 -> 6900 for #1074 (one line: answer under the operator's labels)
+SHARED_MAX="${COORD_SHARED_MD_MAX_BYTES:-7100}"   # issue #767 split prompts; 6100 -> 6400 for #1017 Asks section; 6400 -> 6800 for #1055 (already-done asks, closing slot); 6800 -> 6900 for #1074 (one line: answer under the operator's labels)
 CHAT_MAX="${COORD_CHAT_MD_MAX_BYTES:-5600}"
 
 check() {
