@@ -6326,7 +6326,7 @@ sibling_back_restart_scan() {
     while IFS= read -r f; do
         [ -f "$f" ] || continue
         dir="$(sed -n 's/^swarm-fields: //p' "$f" | tail -n 1 | jq -r '.dir // empty' 2>/dev/null)"
-        [ -n "$dir" ] || dir="$(sed -n 's/.*sibling project \(\/[^ ]*\) is not running.*/\1/p' "$f" | head -n 1)"
+        [ -n "$dir" ] || dir="$(sed -n 's/.*sibling project \(\/[^ ]*\) is not running.*/\1/p' "$f" | tail -n 1)"
         [ -n "$dir" ] || continue
         # find output is name-sorted (timestamped names), so the last note per dir wins.
         latest["$dir"]="$f"
@@ -6336,7 +6336,7 @@ sibling_back_restart_scan() {
         [ -n "${SIBLING_DEAD_LOGGED[$dir]:-}" ] && continue
         sibling_watcher_running "$dir" || continue
         back="$(find "$COORD_INBOX_DIR" "$COORD_INBOX_PROCESSED_DIR" -maxdepth 1 -name '*-watcher_back-*.md' -type f -newer "$newest" 2>/dev/null \
-            | while IFS= read -r f; do grep -qF -- "$dir" "$f" && echo "$f"; done | head -n 1)"
+            | while IFS= read -r f; do grep -qF -- "$dir" "$f" && echo "$f"; done)"
         [ -z "$back" ] || continue
         sibling_back_note "$dir" "seen after a watcher restart" || true
     done
