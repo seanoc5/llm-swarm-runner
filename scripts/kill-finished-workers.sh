@@ -294,8 +294,10 @@ if [ "$LONG" = "1" ]; then
         [ -n "$w" ] || continue
         lg="$(tmux show-options -wqv -t "$SESSION_NAME:=$w" @long_log 2>/dev/null || true)"
         [ -n "$lg" ] || lg="$PROJECT_DIR/.swarm/long/${w#long-}.log"
-        last=""; [ -f "$lg" ] && last="$(tail -n 1 "$lg")"
-        if [[ "$last" =~ ^EXIT=[0-9]+$ ]]; then
+        # Both lines: a job's own output could end in EXIT=<n> while running.
+        last=""; prev=""
+        if [ -f "$lg" ]; then last="$(tail -n 1 "$lg")"; prev="$(tail -n 2 "$lg" | sed -n 1p)"; fi
+        if [[ "$last" =~ ^EXIT=[0-9]+$ ]] && [[ "$prev" == FINISHED\ * ]]; then
             if [ "$DRY" = "1" ]; then
                 echo "would close $w ($(tail -n 1 "$lg"))"
             else

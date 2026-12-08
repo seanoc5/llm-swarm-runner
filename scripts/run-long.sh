@@ -47,7 +47,7 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$NAME" ] || { echo "ERROR: missing <name> (try --help)" >&2; exit 1; }
-[[ "$NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "ERROR: name must match [A-Za-z0-9][A-Za-z0-9._-]* (got: $NAME)" >&2; exit 1; }
+[[ "$NAME" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || { echo "ERROR: name must match [A-Za-z0-9][A-Za-z0-9_-]* (got: $NAME; no dots, tmux reads them as pane separators)" >&2; exit 1; }
 [ $# -gt 0 ] || { echo "ERROR: missing command after --" >&2; exit 1; }
 [ -d "$CWD" ] || { echo "ERROR: --cwd is not a directory: $CWD" >&2; exit 1; }
 CWD="$(cd "$CWD" && pwd)"
