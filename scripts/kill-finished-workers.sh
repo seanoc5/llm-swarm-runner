@@ -294,7 +294,8 @@ if [ "$LONG" = "1" ]; then
         [ -n "$w" ] || continue
         lg="$(tmux show-options -wqv -t "$SESSION_NAME:=$w" @long_log 2>/dev/null || true)"
         [ -n "$lg" ] || lg="$PROJECT_DIR/.swarm/long/${w#long-}.log"
-        if [ -f "$lg" ] && tail -n 1 "$lg" | grep -Eq '^EXIT=[0-9]+$'; then
+        last=""; [ -f "$lg" ] && last="$(tail -n 1 "$lg")"
+        if [[ "$last" =~ ^EXIT=[0-9]+$ ]]; then
             if [ "$DRY" = "1" ]; then
                 echo "would close $w ($(tail -n 1 "$lg"))"
             else

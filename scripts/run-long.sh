@@ -64,7 +64,7 @@ if ! tmux has-session -t "$SESSION_NAME" 2>/dev/null; then
 fi
 
 windows="$(tmux list-windows -t "$SESSION_NAME" -F '#W' 2>/dev/null || true)"
-if printf '%s\n' "$windows" | grep -Fxq "$WINDOW"; then
+if grep -Fxq "$WINDOW" <<<"$windows"; then
     echo "ERROR: window $WINDOW already exists in session $SESSION_NAME (still running, or finished and not reaped)." >&2
     echo "       Read it: tail -n 5 ${LOG:-$PROJECT_DIR/.swarm/long/$NAME.log}   Reap: kill-finished-workers.sh --long" >&2
     exit 2

@@ -26,7 +26,7 @@ tmux new-session -d -s "$SESSION_NAME" -n main
 
 wait_exit() { # wait up to 15s for the log to end in EXIT=
     local i; for i in $(seq 1 150); do
-        [ -f "$1" ] && tail -n 1 "$1" | grep -q '^EXIT=' && return 0; sleep 0.1; done; return 1
+        [ -f "$1" ] && [[ "$(tail -n 1 "$1")" == EXIT=* ]] && return 0; sleep 0.1; done; return 1
 }
 windows() { tmux list-windows -t "$SESSION_NAME" -F '#W' | grep '^long-' | sort | tr '\n' ' '; }
 
