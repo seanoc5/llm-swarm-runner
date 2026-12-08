@@ -93,6 +93,18 @@ first_num() { if [[ "$2" =~ $1 ]]; then printf '%s' "${BASH_REMATCH[1]}"; fi; }
 # file_key <key> -> a filesystem-safe name.
 safe() { printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_'; }
 
+# repo_slug <remote url> -> "owner/name" for a github.com remote (https or ssh, optional .git), else nothing.
+repo_slug() {
+    local u="${1%/}"
+    if [[ "$u" =~ ^(https?://([^/@]+@)?|ssh://git@|git@)github\.com[:/]([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)$ ]]; then
+        local n="${BASH_REMATCH[4]}"; n="${n%.git}"
+        [ -n "$n" ] && printf '%s/%s' "${BASH_REMATCH[3]}" "$n"
+    fi
+    return 0
+}
+# Derived once per run; empty (key omitted) for a missing or non-GitHub origin. Issue #1140.
+swarm_repo="$(repo_slug "$(git -C "$project" remote get-url origin 2>/dev/null || true)")"
+
 # enqueue <eventKey> <kind> <occurredAt> <issue> <pr> <text> [extra payload JSON object]
 enqueue() {
     local key="$1" kind="$2" at="$3" issue="$4" pr="$5" text="$6" extra="${7:-}" f
@@ -100,9 +112,9 @@ enqueue() {
     f="$(safe "$key")"
     [ -e "$sent/$f" ] || [ -e "$spool/$f.json" ] && return 0
     jq -n --arg k "$key" --arg s "$swarm_name" --arg kind "$kind" --arg at "$at" \
-        --arg issue "$issue" --arg pr "$pr" --arg text "$text" --argjson extra "$extra" '
+        --arg issue "$issue" --arg pr "$pr" --arg text "$text" --arg repo "$swarm_repo" --argjson extra "$extra" '
         {eventKey:$k, swarm:$s, kind:$kind, occurredAt:$at,
-         payload:({text:$text} + $extra
+         payload:({text:$text} + (if $repo != "" then {repo:$repo} else {} end) + $extra
                   + (if $issue != "" then {issue:($issue|tonumber)} else {} end)
                   + (if $pr != "" then {pr:($pr|tonumber)} else {} end))}' \
         > "$spool/.tmp.$f" 2>/dev/null && mv -f "$spool/.tmp.$f" "$spool/$f.json" || rm -f "$spool/.tmp.$f"

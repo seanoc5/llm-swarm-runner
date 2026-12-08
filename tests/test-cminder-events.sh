@@ -146,3 +146,24 @@ check "closed: eventKey and kind" "close:proj#556 pr_closed" \
     "$(jq -sr '.[]|select(.kind=="pr_closed")|"\(.eventKey) \(.kind)"' "$BODIES")"
 "$EV" sweep --project "$P"
 check "a second sweep re-sends neither" "$((before + 2))" "$(calls)"
+
+# ── issue #1140: payload.repo from the origin remote ─────────────────────────
+echo 900 > "$T/n"
+repo_for() {   # <origin url or "none"> -> payload.repo of a fresh event ("-" when absent)
+    n=$(( $(cat "$T/n") + 1 )); echo "$n" > "$T/n"   # subshell-safe counter
+    git -C "$P" remote remove origin 2>/dev/null || true
+    [ "$1" = none ] || git -C "$P" remote add origin "$1"
+    "$PE" record merged "$n" --project "$P"
+    : > "$BODIES"
+    "$EV" sweep --project "$P"
+    jq -sr --argjson n "$n" '.[]|select(.payload.pr==$n)|.payload.repo // "-"' "$BODIES"
+}
+check "repo: https with .git"  "acme/proj"    "$(repo_for https://github.com/acme/proj.git)"
+check "repo: https no suffix"  "acme/proj"    "$(repo_for https://github.com/acme/proj)"
+check "repo: ssh scp-style"    "acme/proj"    "$(repo_for git@github.com:acme/proj.git)"
+check "repo: ssh no suffix"    "acme/proj"    "$(repo_for git@github.com:acme/proj)"
+check "repo: ssh:// url"       "acme/proj"    "$(repo_for ssh://git@github.com/acme/proj.git)"
+check "repo: dotted name"      "acme/a.b-c"   "$(repo_for https://github.com/acme/a.b-c.git)"
+check "repo: non-GitHub omits" "-"            "$(repo_for https://gitlab.com/acme/proj.git)"
+check "repo: lookalike host omits" "-"        "$(repo_for https://evilgithub.com/acme/proj.git)"
+check "repo: no remote omits"  "-"            "$(repo_for none)"
