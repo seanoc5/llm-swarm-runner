@@ -100,6 +100,8 @@ RUNNER="$LONG_DIR/$NAME.run.sh"
 set +e
 bash -lc "$CMD" 2>&1 | tee -a "$LOG"
 ec=${PIPESTATUS[0]}
+# Output without a trailing newline would swallow FINISHED/EXIT= onto its last line.
+[ -z "$(tail -c 1 "$LOG")" ] || echo >> "$LOG"
 echo "FINISHED $(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$LOG"
 echo "EXIT=$ec" >> "$LOG"
 echo "--- finished, exit $ec (log: $LOG). Close this window or run kill-finished-workers.sh --long ---"

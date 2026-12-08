@@ -54,6 +54,13 @@ check "dry-run closes nothing" "0" "$("$KILL" --long --dry-run >/dev/null; windo
 "$KILL" --long >/dev/null
 check "finished reaped, running kept" "long-still " "$(windows)"
 
+echo "=== output without trailing newline still reaps ==="
+"$RUN" nonl -- printf done >/dev/null || red "start nonl"
+wait_exit "$PROJ/.swarm/long/nonl.log" || red "nonl never got EXIT= on its own line"
+check "FINISHED on its own line" "FINISHED" "$(tail -n 2 "$PROJ/.swarm/long/nonl.log" | head -n 1 | cut -d' ' -f1)"
+"$KILL" --long >/dev/null
+check "no-newline job reaped" "long-still " "$(windows)"
+
 echo "=== cap ==="
 rc=0; MAX_TMUX_WINDOWS=1 "$RUN" capped -- true >/dev/null 2>&1 || rc=$?
 check "full MAX_TMUX_WINDOWS exits 3" "3" "$rc"
