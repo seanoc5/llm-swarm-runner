@@ -440,6 +440,12 @@ fetch_pr_state() {
         return 1
     fi
     IFS=$'\t' read -r PR_STATE PR_CREATED_AT PR_NUMBER <<< "$out"
+    # issue #1132: a PR merged/closed by hand never passed swarm-merge.sh; report it
+    # to the corpusminder desk (marker only, no network; idempotent per PR).
+    case "$PR_STATE" in
+        MERGED) "$SCRIPT_DIR/cminder-pr-event.sh" record merged "$PR_NUMBER" --project "$PROJECT_DIR" || true ;;
+        CLOSED) "$SCRIPT_DIR/cminder-pr-event.sh" record closed "$PR_NUMBER" --project "$PROJECT_DIR" || true ;;
+    esac
     return 0
 }
 
