@@ -155,6 +155,27 @@ printf 'Worker(s) just finished. Triage their outcome JSONs.\n\nTriggering outco
 check "generic outcome note posts nothing" "$before" "$(calls)"
 check "generic outcome note never reaches a body" "0" "$(grep -c 'Worker(s) just finished' "$BODIES" || true)"
 
+# ── issue #1140: payload.repo from the origin remote ─────────────────────────
+echo 900 > "$T/n"
+repo_for() {   # <origin url or "none"> -> payload.repo of a fresh event ("-" when absent)
+    n=$(( $(cat "$T/n") + 1 )); echo "$n" > "$T/n"   # subshell-safe counter
+    git -C "$P" remote remove origin 2>/dev/null || true
+    [ "$1" = none ] || git -C "$P" remote add origin "$1"
+    "$PE" record merged "$n" --project "$P"
+    : > "$BODIES"
+    "$EV" sweep --project "$P"
+    jq -sr --argjson n "$n" '.[]|select(.payload.pr==$n)|.payload.repo // "-"' "$BODIES"
+}
+check "repo: https with .git"  "acme/proj"    "$(repo_for https://github.com/acme/proj.git)"
+check "repo: https no suffix"  "acme/proj"    "$(repo_for https://github.com/acme/proj)"
+check "repo: ssh scp-style"    "acme/proj"    "$(repo_for git@github.com:acme/proj.git)"
+check "repo: ssh no suffix"    "acme/proj"    "$(repo_for git@github.com:acme/proj)"
+check "repo: ssh:// url"       "acme/proj"    "$(repo_for ssh://git@github.com/acme/proj.git)"
+check "repo: dotted name"      "acme/a.b-c"   "$(repo_for https://github.com/acme/a.b-c.git)"
+check "repo: non-GitHub omits" "-"            "$(repo_for https://gitlab.com/acme/proj.git)"
+check "repo: lookalike host omits" "-"        "$(repo_for https://evilgithub.com/acme/proj.git)"
+check "repo: no remote omits"  "-"            "$(repo_for none)"
+
 # ── issue #1142: outcome events say what the task was ────────────────────────
 WD="$T/ws/wt-issue-7/.swarm/tasks"; mkdir -p "$WD/status"
 printf '# Fix PR #3587 fast-lane failure\n\nbody token: abc\n' > "$WD/done/20261208-000000-3587.md"
