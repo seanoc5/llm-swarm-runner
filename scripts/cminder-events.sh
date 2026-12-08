@@ -122,7 +122,10 @@ while IFS= read -r f; do
     text="${text:0:4000}"
     [[ "$text" =~ ([Ii]ssue\ \#|iss-)([0-9]+) ]] && issue="${BASH_REMATCH[2]}" || issue=""
     [[ "$text" =~ ([Pp][Rr]\ \#|pull/)([0-9]+) ]] && pr="${BASH_REMATCH[2]}" || pr=""
-    enqueue "$base" "$kind" "$(iso_mtime "$f")" "$issue" "$pr" "$text"
+    # issue #1143: a "swarm-fields: {json}" line (watcher_dead / watcher_back notes) goes out as payload fields.
+    extra="$(sed -n 's/^swarm-fields: //p' "$f" | tail -n 1 | jq -c 'select(type=="object")' 2>/dev/null || true)"
+    [ -n "$extra" ] || extra="{}"
+    enqueue "$base" "$kind" "$(iso_mtime "$f")" "$issue" "$pr" "$text" "$extra"
 done < <(find "$inbox" "$inbox/processed" -maxdepth 1 -name '*.md' -type f -mtime "-$max_age" 2>/dev/null | sort)
 
 # Coordinator wake reports (issue #863): coord-report-record.sh keeps the reply after each

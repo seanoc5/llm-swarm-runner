@@ -4267,6 +4267,10 @@ declare -A STRANDED_BRIEF_LOGGED=()
 # dir. Cleared once that sibling stops being reported (watcher back, silenced
 # or no recent workers), so a later death notes again.
 declare -A SIBLING_DEAD_LOGGED=()
+# issue #1143: the "reported dead" memory above is in-process, so the first sibling
+# sweep after a watcher restart rescans recent watcher_dead notes (see
+# sibling_back_restart_scan). 1 once that scan ran.
+SIBLING_BACK_SCANNED=0
 
 # issue #899: runner_health_sweep_pass's dedup, keyed "<check>:<repo>:<runner>".
 # Dropped once ci-runner-health.sh stops reporting that finding, so a later
@@ -6279,16 +6283,81 @@ stranded_brief_body() {
         "$issue" "$wt_dir" "$issue" "$lines" "$issue" "$issue"
 }
 
+# sibling_fields_line <dir>: the machine-readable last line of a watcher_dead / watcher_back
+# note (issue #1143). cminder-events.sh lifts it into the event payload (project, dir) so
+# corpusminder need not regex the project out of the text; it survives the note moving to processed/.
+sibling_fields_line() {
+    printf 'swarm-fields: '
+    jq -nc --arg project "$(basename "$1")" --arg dir "$1" '{project:$project, dir:$dir}' 2>/dev/null \
+        || printf '{"project":"%s","dir":"%s"}' "$(basename "$1")" "$1"
+}
+
+# sibling_watcher_running <dir>: true when watcher-check.sh --status says "running (pid N)".
+sibling_watcher_running() {
+    case "$("$WATCHER_CHECK" --status "$1" 2>/dev/null)" in running*) return 0 ;; *) return 1 ;; esac
+}
+
+# sibling_back_note <dir> <why>: one watcher_back coord-inbox note for a sibling that was
+# reported dead and is running again (issue #1143). No doorbell: it is a recovery, and
+# corpusminder's desk clears the banner on it.
+sibling_back_note() {
+    local dir="$1" why="$2" body
+    if [ "$DRY_RUN" = "1" ]; then
+        echo "[DRY] would write coord-inbox watcher_back entry for $dir"
+        return 0
+    fi
+    body="$(printf 'The coordinator-watch.sh watcher for sibling project %s is running again (%s). The earlier watcher_dead report for it no longer applies (issue #1143).\n%s' \
+        "$dir" "$why" "$(sibling_fields_line "$dir")")"
+    if coord_inbox_write watcher_back "$body"; then
+        log_event watch.sibling_watcher_back "dir=$dir why=$why"
+    else
+        echo "[$(date +%T)] WARN: failed to write coord-inbox watcher_back entry for $dir" >&2
+        return 1
+    fi
+}
+
+# sibling_back_restart_scan <dead-dirs-now...> (issue #1143): SIBLING_DEAD_LOGGED is lost on a
+# watcher restart, so once per process look at the watcher_dead notes in this swarm's
+# coord-inbox and processed/ from the last 3 days. For each sibling that is running now and has
+# no watcher_back note newer than its latest dead note, send watcher_back.
+sibling_back_restart_scan() {
+    local f dir newest back
+    local -A latest=()
+    while IFS= read -r f; do
+        [ -f "$f" ] || continue
+        dir="$(sed -n 's/^swarm-fields: //p' "$f" | tail -n 1 | jq -r '.dir // empty' 2>/dev/null)"
+        [ -n "$dir" ] || dir="$(sed -n 's/.*sibling project \(\/[^ ]*\) is not running.*/\1/p' "$f" | head -n 1)"
+        [ -n "$dir" ] || continue
+        # find output is name-sorted (timestamped names), so the last note per dir wins.
+        latest["$dir"]="$f"
+    done < <(find "$COORD_INBOX_DIR" "$COORD_INBOX_PROCESSED_DIR" -maxdepth 1 -name '*-watcher_dead-*.md' -type f -mtime -3 2>/dev/null | sort)
+    for dir in "${!latest[@]}"; do
+        newest="${latest[$dir]}"
+        [ -n "${SIBLING_DEAD_LOGGED[$dir]:-}" ] && continue
+        sibling_watcher_running "$dir" || continue
+        back="$(find "$COORD_INBOX_DIR" "$COORD_INBOX_PROCESSED_DIR" -maxdepth 1 -name '*-watcher_back-*.md' -type f -newer "$newest" 2>/dev/null \
+            | while IFS= read -r f; do grep -qF -- "$dir" "$f" && echo "$f"; done | head -n 1)"
+        [ -z "$back" ] || continue
+        sibling_back_note "$dir" "seen after a watcher restart" || true
+    done
+}
+
 # watcher_sibling_sweep_pass
 #
 # issue #756: tell this swarm's coordinator about a SIBLING project whose
 # watcher is dead while it still has recent workers (civicstrata, 2026-11:
 # no watcher for days, an unread decision-needed file, a green PR stuck in
 # draft). The dead swarm cannot run its own check, so a live one reports.
+# issue #1143: when a reported sibling's watcher is running again, send a matching
+# watcher_back note so corpusminder's desk drops the banner.
 watcher_sibling_sweep_pass() {
     [ -x "$WATCHER_CHECK" ] || return 0
     local dir secs last body
     local -A now_dead=()
+    if [ "${SIBLING_BACK_SCANNED:-0}" != "1" ]; then
+        SIBLING_BACK_SCANNED=1
+        sibling_back_restart_scan || true
+    fi
     while IFS=$'\t' read -r dir secs last; do
         [ -n "$dir" ] || continue
         now_dead["$dir"]=1
@@ -6297,8 +6366,8 @@ watcher_sibling_sweep_pass() {
             echo "[DRY] would write coord-inbox watcher_dead entry for $dir"
             continue
         fi
-        body="$(printf 'The coordinator-watch.sh watcher for sibling project %s is not running, and that project started a worker at %s. While it is down nothing there delivers outcomes, outbox messages or ready sweeps, and its coordinator may not know (issue #756; a dead watcher is otherwise silent).\n\nIf it was stopped on purpose, silence this with `%s --pause %s`. Otherwise restart it: `cd %s && NON_INTERACTIVE=1 %s/llm-start.sh`. Tell the operator rather than restarting another swarm yourself.\n' \
-            "$dir" "$last" "$WATCHER_CHECK" "$dir" "$dir" "$LLM_SWARM_DIR")"
+        body="$(printf 'The coordinator-watch.sh watcher for sibling project %s is not running, and that project started a worker at %s. While it is down nothing there delivers outcomes, outbox messages or ready sweeps, and its coordinator may not know (issue #756; a dead watcher is otherwise silent).\n\nIf it was stopped on purpose, silence this with `%s --pause %s`. Otherwise restart it: `cd %s && NON_INTERACTIVE=1 %s/llm-start.sh`. Tell the operator rather than restarting another swarm yourself.\n%s' \
+            "$dir" "$last" "$WATCHER_CHECK" "$dir" "$dir" "$LLM_SWARM_DIR" "$(sibling_fields_line "$dir")")"
         if coord_inbox_write watcher_dead "$body"; then
             log_event watch.sibling_watcher_dead "dir=$dir last_worker_start=$last"
             log_event coord.inbox.write "trigger=watcher_dead dir=$dir"
@@ -6311,7 +6380,13 @@ watcher_sibling_sweep_pass() {
         fi
     done < <("$WATCHER_CHECK" --siblings "$PROJECT_DIR" 2>/dev/null || true)
     for dir in "${!SIBLING_DEAD_LOGGED[@]}"; do
-        [ -n "${now_dead[$dir]:-}" ] || unset "SIBLING_DEAD_LOGGED[$dir]"
+        [ -n "${now_dead[$dir]:-}" ] && continue
+        # Only a watcher that is actually running again counts as back; a silenced
+        # (paused/stopped on purpose) or quiet sibling just drops out of the dedup.
+        if sibling_watcher_running "$dir"; then
+            sibling_back_note "$dir" "reported dead earlier by this watcher" || continue
+        fi
+        unset "SIBLING_DEAD_LOGGED[$dir]"
     done
 }
 

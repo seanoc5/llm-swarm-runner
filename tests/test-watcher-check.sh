@@ -120,7 +120,7 @@ out="$(hook)"
 check "Stop with a deliberately stopped watcher is quiet" "" "$out"
 
 # ── the watcher: sibling sweep pass + markers ──────────────────────────────
-eval "$(sed -n '/^watcher_sibling_sweep_pass() {/,/^}/p; /^coord_inbox_write() {/,/^}/p; /^log_event() {/,/^}/p' "$WATCH")"
+eval "$(sed -n '/^sibling_fields_line() {/,/^}/p; /^sibling_watcher_running() {/,/^}/p; /^sibling_back_note() {/,/^}/p; /^sibling_back_restart_scan() {/,/^}/p; /^watcher_sibling_sweep_pass() {/,/^}/p; /^coord_inbox_write() {/,/^}/p; /^log_event() {/,/^}/p' "$WATCH")"
 declare -A SIBLING_DEAD_LOGGED=()
 PROJECT_DIR="$T/alive"; DRY_RUN=0; WATCHER_CHECK="$CHK"; LLM_SWARM_DIR="$ROOT"
 COORD_INBOX_DIR="$T/alive/.swarm/coord-inbox"; COORD_INBOX_PROCESSED_DIR="$COORD_INBOX_DIR/processed"
@@ -146,6 +146,31 @@ check "dedup entry clears once the sibling is silenced" "0" "${#SIBLING_DEAD_LOG
 watcher_sibling_sweep_pass
 n="$(find "$COORD_INBOX_DIR" -maxdepth 1 -name '*-watcher_dead-*.md' | wc -l)"
 check "a sibling that goes dead again is noted again" "2" "$n"
+
+# issue #1143: a reported sibling that runs again gets a watcher_back note carrying project + dir.
+nback() { find "$COORD_INBOX_DIR" -maxdepth 1 -name '*-watcher_back-*.md' | wc -l; }
+check "no watcher_back while the sibling is still dead" "0" "$(nback)"
+case "$(cat "$COORD_INBOX_DIR"/*-watcher_dead-*.md | tail -n 1)" in *'swarm-fields: {"project":"sib-recent","dir":"'"$T"'/sib-recent"}'*) got=yes ;; *) got=no ;; esac
+check "watcher_dead carries project and dir fields" "yes" "$got"
+bash -c 'exec -a coordinator-watch.sh sleep 300' & SIB=$!
+sleep 0.2
+printf 'pid=%s\nstarted_at=x\n' "$SIB" > "$T/sib-recent/.swarm/coordinator-watch.state"
+watcher_sibling_sweep_pass
+check "sibling running again: one watcher_back note" "1" "$(nback)"
+case "$(cat "$COORD_INBOX_DIR"/*-watcher_back-*.md)" in *'swarm-fields: {"project":"sib-recent","dir":"'"$T"'/sib-recent"}'*) got=yes ;; *) got=no ;; esac
+check "watcher_back carries project and dir fields" "yes" "$got"
+check "dedup entry cleared after the back note" "0" "${#SIBLING_DEAD_LOGGED[@]}"
+watcher_sibling_sweep_pass
+check "a later sweep does not repeat watcher_back" "1" "$(nback)"
+# After a watcher restart the in-process memory is gone: the first sweep rescans recent dead notes.
+rm -f "$COORD_INBOX_DIR"/*-watcher_back-*.md
+SIBLING_BACK_SCANNED=0; SIBLING_DEAD_LOGGED=()
+watcher_sibling_sweep_pass
+check "after a restart: back note sent for a recent dead note" "1" "$(nback)"
+SIBLING_BACK_SCANNED=0
+watcher_sibling_sweep_pass
+check "after a restart: no second back note when one already follows" "1" "$(nback)"
+kill "$SIB" 2>/dev/null || true
 
 # Real watcher process: startup clears markers; SIGTERM leaves watcher-stopped.
 R="$T/real"; mkdir -p "$R/.swarm"; : > "$R/.swarm/watcher-paused"; : > "$R/.swarm/watcher-stopped"
