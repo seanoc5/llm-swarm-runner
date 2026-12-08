@@ -146,3 +146,11 @@ check "closed: eventKey and kind" "close:proj#556 pr_closed" \
     "$(jq -sr '.[]|select(.kind=="pr_closed")|"\(.eventKey) \(.kind)"' "$BODIES")"
 "$EV" sweep --project "$P"
 check "a second sweep re-sends neither" "$((before + 2))" "$(calls)"
+
+# ── generic outcome wake note is never mirrored (issue #1144) ────────────────
+before="$(calls)"
+printf 'Worker(s) just finished. Triage their outcome JSONs.\n\nTriggering outcome: issue=7 outcome=ok path=x\n' \
+    > "$P/.swarm/coord-inbox/20261117T030000Z-outcome-555-666.md"
+"$EV" sweep --project "$P"
+check "generic outcome note posts nothing" "$before" "$(calls)"
+check "generic outcome note never reaches a body" "0" "$(grep -c 'Worker(s) just finished' "$BODIES" || true)"

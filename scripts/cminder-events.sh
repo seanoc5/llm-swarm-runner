@@ -117,6 +117,10 @@ while IFS= read -r f; do
     # <UTC-timestamp>-<kind>-<pid>-<rand>.md
     kind="$(sed -E 's/^[0-9]{8}T[0-9]{6}Z-(.*)-[0-9]+-[0-9]+\.md$/\1/' <<<"$base")"
     [ "$kind" != "$base" ] || kind=inbox
+    # The generic "Worker(s) just finished..." wake note (coord_inbox_write outcome) duplicates
+    # the per-task outcome_ok/err event below and double-counts as a wake reason (#1144). Keep it
+    # for the local coordinator; never send it.
+    [ "$kind" != "outcome" ] || continue
     mapfile -n "$max_lines" -t lines < "$f"
     text="$(printf '%s\n' "${lines[@]}" | scrub)"
     text="${text:0:4000}"

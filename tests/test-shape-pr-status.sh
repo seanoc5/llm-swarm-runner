@@ -31,6 +31,7 @@ for n in 1 2 3 4 5 6; do
 done
 EVENTS_LOG="$T/events.log"; : > "$EVENTS_LOG"
 log_event() { printf '%s %s\n' "$1" "$2" >> "$EVENTS_LOG"; }
+log_skip() { local c="$1"; shift 2; log_event "$c" "$*"; }
 DRY_RUN=0; SWARM_PR_STATUS=1; WATCH_PR_STATUS_SWEEP_SECS=60
 SESSION_NAME=s
 
