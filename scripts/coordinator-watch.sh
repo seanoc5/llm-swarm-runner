@@ -12072,10 +12072,13 @@ on_message() {
     if [ "$DRY_RUN" = "1" ]; then
         echo "[$(date +%T)] [DRY] would write coord-inbox entry: issue=$issue path=$path"
     else
-        local ob_kind ob_body ob_tid
-        ob_kind="$(sed -nE '1,10s/^kind:[[:space:]]*([A-Za-z_-]+).*/\1/p' "$path" 2>/dev/null | head -n1)"
-        ob_tid="$(sed -nE '1,10s/^task_id:[[:space:]]*([^[:space:]]+).*/\1/p' "$path" 2>/dev/null | head -n1)"
-        ob_body="$(awk 'NR==1 && /^---$/ {fm=1; next} fm && /^---$/ {fm=0; next} !fm' "$path" 2>/dev/null | head -c 2000)"
+        local ob_kind ob_body ob_tid ob_hdr
+        ob_kind=""; ob_tid=""
+        ob_hdr="$(sed -n '1,10p' "$path" 2>/dev/null)"
+        [[ "$ob_hdr" =~ (^|$'\n')kind:[[:space:]]*([A-Za-z_-]+) ]] && ob_kind="${BASH_REMATCH[2]}"
+        [[ "$ob_hdr" =~ (^|$'\n')task_id:[[:space:]]*([^[:space:]]+) ]] && ob_tid="${BASH_REMATCH[2]}"
+        ob_body="$(awk 'NR==1 && /^---$/ {fm=1; next} fm && /^---$/ {fm=0; next} !fm' "$path" 2>/dev/null)"
+        ob_body="${ob_body:0:2000}"
         if coord_inbox_write outbox "$(printf '%s\n\nTriggering message: %s\n' "$wake_prompt" "$path")" \
             "$(coord_meta issue="$issue" outboxKind="$ob_kind" taskId="$ob_tid" outboxBody="$ob_body" outboxPath="$path")"; then
             log_event coord.inbox.write "issue=$issue trigger=outbox:$(basename "$path")"
