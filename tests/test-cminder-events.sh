@@ -167,3 +167,15 @@ check "repo: dotted name"      "acme/a.b-c"   "$(repo_for https://github.com/acm
 check "repo: non-GitHub omits" "-"            "$(repo_for https://gitlab.com/acme/proj.git)"
 check "repo: lookalike host omits" "-"        "$(repo_for https://evilgithub.com/acme/proj.git)"
 check "repo: no remote omits"  "-"            "$(repo_for none)"
+
+# ── issue #1142: outcome events say what the task was ────────────────────────
+WD="$T/ws/wt-issue-7/.swarm/tasks"; mkdir -p "$WD/status"
+printf '# Fix PR #3587 fast-lane failure\n\nbody token: abc\n' > "$WD/done/20261208-000000-3587.md"
+printf '{"task_id":"20261208-000000-3587","outcome":"ok","started":null}\n' > "$WD/done/20261208-000000-3587.ok.json"
+printf '{"state":"ready-for-review","pr":3587,"note":"opened PR, awaiting review"}\n' > "$WD/status/20261208-000000-3587.json"
+printf '{"task_id":"20261208-000001-3588","outcome":"ok"}\n' > "$WD/done/20261208-000001-3588.ok.json"
+"$EV" sweep --project "$P"
+check "outcome with brief+status: title, pr, state, note" "Fix PR #3587 fast-lane failure|3587|ready-for-review|opened PR, awaiting review" \
+    "$(jq -sr '.[]|select(.eventKey=="outcome:20261208-000000-3587.ok.json")|.payload|"\(.taskTitle)|\(.pr)|\(.state)|\(.note)"' "$BODIES")"
+check "outcome without brief or status: no extra keys" "false false false false" \
+    "$(jq -sr '.[]|select(.eventKey=="outcome:20261208-000001-3588.ok.json")|.payload|"\(has("taskTitle")) \(has("pr")) \(has("state")) \(has("note"))"' "$BODIES")"

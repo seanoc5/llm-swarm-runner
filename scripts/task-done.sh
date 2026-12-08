@@ -237,13 +237,36 @@ fi
 # gate above already refused every other case) — either way, tolerate it
 # still being gone here too — the outcome record below is what
 # actually matters.
+# issue #1142: the claim time is the brief's ctime in processing/ — claim_next_task's
+# `mv inbox -> processing` is a rename, which stamps ctime (mtime would still be the
+# brief's write time). Read it before the move below, which stamps ctime again.
+CLAIM_EPOCH=""
+for f in "$BRIEF" "$DONE_BRIEF"; do
+    [ -f "$f" ] && { CLAIM_EPOCH="$(stat -c %Z "$f" 2>/dev/null || true)"; break; }
+done
 if [ -f "$BRIEF" ]; then
     mv "$BRIEF" "$DONE/${TASK_ID}.md"
 fi
 
-FINISHED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+FINISHED_EPOCH="$(date +%s)"
+FINISHED="$(date -u -d "@$FINISHED_EPOCH" +%Y-%m-%dT%H:%M:%SZ)"
+STARTED_JSON="null"
+DURATION_JSON="null"
+if [[ "$CLAIM_EPOCH" =~ ^[0-9]+$ ]] && [ "$CLAIM_EPOCH" -le "$FINISHED_EPOCH" ]; then
+    STARTED_JSON="\"$(date -u -d "@$CLAIM_EPOCH" +%Y-%m-%dT%H:%M:%SZ)\""
+    DURATION_JSON=$((FINISHED_EPOCH - CLAIM_EPOCH))
+fi
 EXIT_CODE=0
 [ "$OUTCOME" = "err" ] && EXIT_CODE=1
+
+# issue #1142: an err with no reason argument says why from the worker's status note
+# (a blocked/err worker writes one), else says plainly that none was given.
+if [ "$OUTCOME" = "err" ] && [ -z "$REASON" ]; then
+    if command -v jq >/dev/null 2>&1; then
+        REASON="$(jq -r '.note // empty' "$QUEUE_ROOT/status/${TASK_ID}.json" 2>/dev/null || true)"
+    fi
+    [ -n "$REASON" ] || REASON="worker reported err without a reason"
+fi
 
 REASON_JSON="null"
 if [ -n "$REASON" ]; then
@@ -258,9 +281,9 @@ TMP="$(mktemp "$DONE/.tmp.task-done-XXXXXX")"
 cat > "$TMP" <<EOF
 {
   "task_id": "$TASK_ID",
-  "started": null,
+  "started": $STARTED_JSON,
   "finished": "$FINISHED",
-  "duration_seconds": null,
+  "duration_seconds": $DURATION_JSON,
   "exit_code": $EXIT_CODE,
   "outcome": "$OUTCOME",
   "reason": $REASON_JSON,
