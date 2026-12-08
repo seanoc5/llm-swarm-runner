@@ -168,7 +168,27 @@ while IFS= read -r f; do
     issue="$(first_num '^([0-9]+)$' "$(jq -r '.issue // empty' "$f" 2>/dev/null)")"
     [ -n "$issue" ] || issue="$(first_num 'wt-issue-([0-9]+)' "$f")"
     pr="$(first_num '^([0-9]+)$' "$(jq -r '.pr // empty' "$f" 2>/dev/null)")"
-    enqueue "outcome:$base" "$kind" "$(iso_mtime "$f")" "$issue" "$pr" "$text"
+    # issue #1142: say what the task was. Title = the brief's first heading (done/<id>.md
+    # beside the outcome); pr/state/note come from the worker's status file when present.
+    dd="$(dirname "$f")"; tid="${base%.*.json}"
+    title=""
+    if [ -f "$dd/$tid.md" ]; then
+        title="$(grep -m1 -E '^#+ +[^ ]' "$dd/$tid.md" 2>/dev/null | sed -E 's/^#+ +//; s/[[:space:]]+$//' | scrub)"
+        title="${title:0:120}"
+    fi
+    sf="$dd/../status/$tid.json"
+    extra="$(jq -nc --arg t "$title" --rawfile sraw <([ -f "$sf" ] && cat "$sf" || echo '{}') --arg re "$SECRET_RE" '
+        ($sraw | (try fromjson catch {})) as $s
+        | (if ($s|type) != "object" then {} else $s end) as $s
+        | def clean: if type == "string" and (test($re) or test("token|secret|passw|api.?key|authorization|credential"; "i")) then empty else .[0:500] end;
+        (if $t != "" then {taskTitle:$t} else {} end)
+        + (if ($s.state|type) == "string" then {state:($s.state|clean)} else {} end)
+        + (if ($s.note|type) == "string" then {note:($s.note|clean)} else {} end)
+        + (if ($s.pr|type) == "number" then {pr:$s.pr} else {} end)' 2>/dev/null || true)"
+    [ -n "$extra" ] || extra="{}"
+    [ -n "$pr" ] || pr="$(jq -r '.pr // empty' <<<"$extra")"
+    extra="$(jq -c 'del(.pr)' <<<"$extra")"
+    enqueue "outcome:$base" "$kind" "$(iso_mtime "$f")" "$issue" "$pr" "$text" "$extra"
 done < <(outcome_files | sort)
 
 # PR merged/closed markers (issue #1132): cminder-pr-event.sh record drops one per PR
