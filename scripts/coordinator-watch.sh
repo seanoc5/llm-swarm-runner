@@ -2176,6 +2176,7 @@ CONFIG  (precedence: shell env > <project>/.swarm/.env > <sandbox>/.env.example)
     WORKER_AUTO_DELIVER               1       (issue #313) end a parked-at-rest interactive worker session (/quit) so its listener claims an already-queued requeue.sh brief; see header comment
     WORKER_DELIVER_POLL_SECS                2       capture-pane poll interval while waiting for the session to end
     WORKER_DELIVER_END_TIMEOUT_SECS         15      max wait for the session to actually end after /quit
+    WORKER_DELIVER_LISTENER_WAIT_SECS       900     (issue #1145) total wait when claude exited but the listener is still running its acceptance check / outcome write
     WORKER_DELIVER_BACKOFF_SECS             600     cooldown for a window after a failed delivery attempt
     WORKER_DELIVER_MAX_FAILURES             3       consecutive failures before giving up on a window entirely
     WORKER_DELIVER_HARD_RESTART_AFTER       1       failed /quit attempts before hard-restarting a clean finished worker (#941)
@@ -2566,6 +2567,8 @@ EVENTS LOG
                            does NOT reset those (a human's manual release must not re-arm
                            automatic /quit delivery — see worker_deliver_detect_claim's header
                            comment); see worker.deliver.giving_up below)
+      worker.deliver.extend   (issue #1145) END_TIMEOUT passed but claude had exited and the listener is still
+                           running its check/outcome write; keeps waiting up to WORKER_DELIVER_LISTENER_WAIT_SECS (once per attempt)
       worker.deliver.timeout  gave up waiting for the session to end after /quit (issue, waited) —
                            counted as a failure (worker_deliver_record_failure)
       worker.deliver.delivered_as_text  composer already empty at the end-timeout — no ghost text
@@ -3036,6 +3039,8 @@ WORKER_COMPACT_MAX_FAILURES="${WORKER_COMPACT_MAX_FAILURES:-3}"
 WORKER_AUTO_DELIVER="${WORKER_AUTO_DELIVER:-1}"
 WORKER_DELIVER_POLL_SECS="${WORKER_DELIVER_POLL_SECS:-2}"
 WORKER_DELIVER_END_TIMEOUT_SECS="${WORKER_DELIVER_END_TIMEOUT_SECS:-15}"
+# issue #1145: extended wait once claude has exited but the listener is still busy (check/outcome).
+WORKER_DELIVER_LISTENER_WAIT_SECS="${WORKER_DELIVER_LISTENER_WAIT_SECS:-900}"
 WORKER_DELIVER_BACKOFF_SECS="${WORKER_DELIVER_BACKOFF_SECS:-600}"
 WORKER_DELIVER_MAX_FAILURES="${WORKER_DELIVER_MAX_FAILURES:-3}"
 # issue #941: failed /quit attempts before hard-restarting a clean, finished worker.
@@ -9696,6 +9701,29 @@ worker_deliver_record_gave_up_stall() {
 # so a dirty worktree logs the skip once per brief, not every sweep.
 declare -A WORKER_DELIVER_HARD_RESTART_SKIP_BRIEF=()
 
+# worker_deliver_listener_busy <win> <wt_dir> (issue #1145)
+#
+# True (rc 0) when a /quit that did not free the brief within
+# WORKER_DELIVER_END_TIMEOUT_SECS is nonetheless NOT ignored: claude already
+# exited and the worker's listener is doing its post-agent work (the
+# acceptance check, outcome write) before its claim_next_task. That work takes
+# minutes, so the 15 s wait read it as "ignored /quit" and hard-restarted a
+# live listener (losing the worker's context). Evidence of "listener busy":
+# the pane's foreground is no longer an agent ("shell"), or a fresh
+# <task_id>.check-claim dir exists under status/ (the check's own process can
+# make the pane read "cli"). A claim older than WORKER_DELIVER_LISTENER_WAIT_SECS
+# is stale (crashed check) and does not count.
+worker_deliver_listener_busy() {
+    local win="$1" wt_dir="$2" claims_only="${3:-}" claim mtime
+    [ -n "$claims_only" ] || [ "$(worker_pane_state "$win")" != "shell" ] || return 0
+    for claim in "$wt_dir"/.swarm/tasks/status/*.check-claim; do
+        [ -d "$claim" ] || continue
+        mtime="$(mtime_epoch "$claim")" || continue
+        [ $(( $(date +%s) - mtime )) -lt "$WORKER_DELIVER_LISTENER_WAIT_SECS" ] && return 0
+    done
+    return 1
+}
+
 # worker_deliver_hard_restart <issue> <wt_dir> <brief>
 #
 # Issue #659: a done worker whose session ignores /quit (an active /loop
@@ -9731,6 +9759,8 @@ worker_deliver_hard_restart() {
     elif [ "$unpushed" != "0" ]; then
         reason=unpushed
     fi
+    # issue #1145: never kill a window whose listener is mid-check/outcome write.
+    [ -n "$reason" ] || { worker_deliver_listener_busy "iss-$issue" "$wt_dir" claims_only && reason=listener_busy; }
     if [ -n "$reason" ]; then
         if [ "${WORKER_DELIVER_HARD_RESTART_SKIP_BRIEF[$issue]:-}" != "$brief" ]; then
             WORKER_DELIVER_HARD_RESTART_SKIP_BRIEF[$issue]="$brief"
@@ -10084,10 +10114,22 @@ maybe_worker_deliver_brief() {
     # same-poll-window pane-state flap can, and it's true success — the
     # brief left inbox/ — independent of whatever the pane happens to be
     # rendering at that instant.
-    local waited=0
+    local waited=0 listener_busy_logged=""
     while worker_pending_brief "$wt_dir"; do
         sleep "$WORKER_DELIVER_POLL_SECS"
         waited=$((waited + WORKER_DELIVER_POLL_SECS))
+        # issue #1145: past the base wait, keep waiting while the listener is
+        # demonstrably alive and busy (claude exited; check/outcome running).
+        # Only a session still ignoring /quit falls through to timeout.
+        if [ "$waited" -ge "$WORKER_DELIVER_END_TIMEOUT_SECS" ] &&
+           [ "$waited" -lt "$WORKER_DELIVER_LISTENER_WAIT_SECS" ] &&
+           worker_deliver_listener_busy "$win" "$wt_dir"; then
+            if [ -z "${listener_busy_logged:-}" ]; then
+                listener_busy_logged=1
+                log_event worker.deliver.extend "issue=$issue waited=${waited}s reason=listener_busy"
+            fi
+            continue
+        fi
         if [ "$waited" -ge "$WORKER_DELIVER_END_TIMEOUT_SECS" ]; then
             # Final re-check right at the boundary: the mv could land in the
             # gap between the loop's last poll and this instant. Never let a
