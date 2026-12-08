@@ -5529,7 +5529,7 @@ ready_sweep_pass() {
         fi
         if [[ "$line" =~ ^#([0-9]+)\ parked-green:.*risk=([a-z]+),\ issue=([0-9]+|none),\ sha=([0-9a-fA-F]+) ]]; then
             pr="${BASH_REMATCH[1]}" key="${BASH_REMATCH[1]}:${BASH_REMATCH[4]}"
-            local pg_risk="${BASH_REMATCH[2]}" pg_sha="${BASH_REMATCH[4]}"
+            local pg_risk="${BASH_REMATCH[2]}" pg_sha="${BASH_REMATCH[4]}" pg_issue="${BASH_REMATCH[3]}"
             pgseen[$key]=1
             [ -z "${PARKED_GREEN_HANDLED[$key]:-}" ] || continue
             # Note-only: this pass never runs pr-ready.sh on a banner-less draft (the
@@ -5542,7 +5542,7 @@ ready_sweep_pass() {
                 continue
             fi
             if coord_inbox_write parked_green "Draft PR #$pr is green with no banner; its worker may have parked (risk $pg_risk, head ${pg_sha:0:7}). Check for a live iss window first; if none, run pr-ready.sh $pr (it runs the self-review for this risk level). One note per head sha." \
-                "$(coord_meta pr="$pr" prs="$pr" headSha="$pg_sha" risk="$pg_risk" issue="${BASH_REMATCH[3]}")"; then
+                "$(coord_meta pr="$pr" prs="$pr" headSha="$pg_sha" risk="$pg_risk" issue="${pg_issue//none/}")"; then
                 log_event coord.inbox.write "trigger=parked_green pr=$pr sha=$pg_sha"
             else
                 echo "[$(date +%T)] WARN: failed to write coord-inbox parked-green note for PR #$pr" >&2
@@ -10505,6 +10505,8 @@ coord_inbox_write() {
         [ -e "$stale_note" ] && continue
         rm -f "$stale_marker" 2>/dev/null || true
     done < <(find "$COORD_INBOX_SELF_DIR" -maxdepth 1 -name '*.self' -mmin +60 -print 2>/dev/null)
+    # issue #1141: sidecars outlive their note's archive move; age them out here too.
+    find "$COORD_INBOX_DIR" -maxdepth 1 -name '*.meta.json' -type f -mtime +14 -delete 2>/dev/null || true
     tmp="$(mktemp "$COORD_INBOX_DIR/.tmp.coord-inbox.XXXXXX" 2>/dev/null)" || return 1
     printf '%s\n' "$content" > "$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
     final="$COORD_INBOX_DIR/$(date -u +%Y%m%dT%H%M%SZ)-${kind}-$$-${RANDOM}.md"
