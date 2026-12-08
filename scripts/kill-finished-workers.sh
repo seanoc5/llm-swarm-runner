@@ -115,6 +115,10 @@ FLAGS
     -h, --help              Show this help and exit
     -a, --all               Include active windows (claude still running).
                             PR-check + idle-min still apply unless overridden.
+        --long              Instead of the iss-* pass, reap finished long-*
+                            windows opened by run-long.sh (issue #1146):
+                            those whose log's last line is EXIT=<code>.
+                            Honors --dry-run; ignores every other flag.
         --no-pr-check       Skip 'gh pr view fix/issue-N' check (avoid network)
         --merged-only       STRICT: only reap when PR state is MERGED.
                             Strictest mode — guarantees no unmerged work
@@ -185,6 +189,7 @@ WITH_WT=0
 DRY=0
 YES=0
 NO_COMPOSE_DOWN=0
+LONG=0
 REFUSE_NONEMPTY_INBOX=0
 PR_CHECK=1
 MERGED_ONLY=0
@@ -253,6 +258,7 @@ while [[ $# -gt 0 ]]; do
         --refuse-nonempty-inbox) REFUSE_NONEMPTY_INBOX=1; shift ;;
         -n|--dry-run)         DRY=1; shift ;;
         -y|--yes)             YES=1; shift ;;
+        --long)               LONG=1; shift ;;
         --no-pr-check)        PR_CHECK=0; shift ;;
         --merged-only)        MERGED_ONLY=1; shift ;;
         --pr-finalized)       PR_FINALIZED=1; shift ;;
@@ -279,6 +285,30 @@ fi
 if ! tmux has-session -t "$SESSION_NAME" 2>/dev/null; then
     echo "ERROR: tmux session '$SESSION_NAME' does not exist" >&2
     exit 1
+fi
+
+# issue #1146: --long reaps finished run-long.sh windows and nothing else.
+if [ "$LONG" = "1" ]; then
+    reaped=0
+    while IFS= read -r w; do
+        [ -n "$w" ] || continue
+        lg="$(tmux show-options -wqv -t "$SESSION_NAME:=$w" @long_log 2>/dev/null || true)"
+        [ -n "$lg" ] || lg="$PROJECT_DIR/.swarm/long/${w#long-}.log"
+        if [ -f "$lg" ] && tail -n 1 "$lg" | grep -Eq '^EXIT=[0-9]+$'; then
+            if [ "$DRY" = "1" ]; then
+                echo "would close $w ($(tail -n 1 "$lg"))"
+            else
+                tmux kill-window -t "$SESSION_NAME:=$w" 2>/dev/null || true
+                log_event reap.long "window=$w log=$lg $(tail -n 1 "$lg")"
+                echo "closed $w ($(tail -n 1 "$lg"))"
+            fi
+            reaped=$((reaped + 1))
+        else
+            echo "kept $w (no EXIT= line yet in $lg)"
+        fi
+    done < <(tmux list-windows -t "$SESSION_NAME" -F '#W' 2>/dev/null | grep '^long-' || true)
+    echo "Done. $([ "$DRY" = "1" ] && echo "Would close" || echo "Closed") $reaped long-* window(s)."
+    exit 0
 fi
 
 # Confirmation gate for the most destructive combo.
