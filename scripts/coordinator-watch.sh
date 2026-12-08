@@ -5116,16 +5116,18 @@ pr_ci_green_note() {
     [ ! -e "$mark" ] || return 0
     # Read the cache directly: pr_risk_glyph returns nothing under WATCH_WINDOW_FLAG_RISK=0
     # (issue #1036), which would rate every PR "high or unrated".
+    local mcmd
     case "${PR_RISK_CACHE[$pr]:-}" in
-        🟢) risk="low";    cmd="swarm-merge.sh $pr --auto-low" ;;
-        🟡) risk="medium"; cmd="swarm-merge.sh $pr --auto-medium" ;;
-        *)  risk="";       cmd="swarm-merge.sh $pr (high or unrated: needs the operator's merge decision)" ;;
+        🟢) risk="low";    mcmd="swarm-merge.sh $pr --auto-low";    cmd="$mcmd" ;;
+        🟡) risk="medium"; mcmd="swarm-merge.sh $pr --auto-medium"; cmd="$mcmd" ;;
+        *)  risk="";       mcmd="swarm-merge.sh $pr"; cmd="swarm-merge.sh $pr (high or unrated: needs the operator's merge decision)" ;;
     esac
     if [ "$DRY_RUN" = "1" ]; then
         echo "[DRY] would write coord-inbox pr_ci_green note for PR #$pr (sha ${h:0:7})"
         return 0
     fi
-    if coord_inbox_write pr_ci_green "$(printf 'PR #%s (worker iss-%s) is ready to merge: CI is green on %s and the worker is done. If a merge was refused earlier on swarm-hold:ci, re-run it now: %s. Check gh pr view %s --json labels first: a leftover swarm-hold:ci/:review still refuses (lift-hold.sh leaves them), so run pr-ready.sh %s once to clear it, then merge. One note per head sha.\n' "$pr" "$issue" "${h:0:7}" "$cmd" "$pr" "$pr")"; then
+    if coord_inbox_write pr_ci_green "$(printf 'PR #%s (worker iss-%s) is ready to merge: CI is green on %s and the worker is done. If a merge was refused earlier on swarm-hold:ci, re-run it now: %s. Check gh pr view %s --json labels first: a leftover swarm-hold:ci/:review still refuses (lift-hold.sh leaves them), so run pr-ready.sh %s once to clear it, then merge. One note per head sha.\n' "$pr" "$issue" "${h:0:7}" "$cmd" "$pr" "$pr")" \
+        "$(coord_meta issue="$issue" pr="$pr" prs="$pr" headSha="$h" risk="$risk" mergeCommand="$mcmd")"; then
         log_event coord.inbox.write "trigger=pr_ci_green pr=$pr sha=$h risk=${risk:-none}"
         mkdir -p "$PR_CI_GREEN_NOTED_DIR" "$PR_CI_GREEN_RING_DIR" 2>/dev/null || true
         : > "$mark" 2>/dev/null || true
@@ -5210,7 +5212,8 @@ sidelined_ci_failing_note() {
         echo "[DRY] would write coord-inbox ci_failing note for PR #$pr (sidelined iss-$issue, sha ${h:0:7})"
         return 0
     fi
-    if coord_inbox_write ci_failing "$(printf 'PR #%s (worker iss-%s, sidelined) has red CI on %s and nobody is watching it: the worker was sidelined, so no window or brief exists. Queue a fix brief with requeue.sh %s <brief-file> (the watcher wakes the worker when a slot is free) or push the fix yourself. One note per head sha.\n' "$pr" "$issue" "${h:0:7}" "$issue")"; then
+    if coord_inbox_write ci_failing "$(printf 'PR #%s (worker iss-%s, sidelined) has red CI on %s and nobody is watching it: the worker was sidelined, so no window or brief exists. Queue a fix brief with requeue.sh %s <brief-file> (the watcher wakes the worker when a slot is free) or push the fix yourself. One note per head sha.\n' "$pr" "$issue" "${h:0:7}" "$issue")" \
+        "$(coord_meta issue="$issue" pr="$pr" prs="$pr" headSha="$h")"; then
         log_event coord.inbox.write "trigger=ci_failing pr=$pr sha=$h sidelined=1"
         mkdir -p "$CI_FAILING_RING_DIR" 2>/dev/null && : > "$CI_FAILING_RING_DIR/$pr-$h" 2>/dev/null || true
         SIDELINED_CI_NOTED[$pr]="$h"
@@ -5480,7 +5483,8 @@ ready_sweep_pass() {
             [ -z "${CI_FAILING_NOTED[$key]:-}" ] || continue
             if [ "$DRY_RUN" = "1" ]; then
                 echo "[DRY] would write coord-inbox ci-failing note for parked PR #$pr (sha ${BASH_REMATCH[2]})"
-            elif coord_inbox_write ci_failing "Parked draft PR #$pr has red CI on ${BASH_REMATCH[2]:0:7}; its worker may already have ended (check for a live iss window first). If nobody owns the fix, queue a fix brief or push it yourself, then re-run pr-ready.sh $pr. One note per head sha."; then
+            elif coord_inbox_write ci_failing "Parked draft PR #$pr has red CI on ${BASH_REMATCH[2]:0:7}; its worker may already have ended (check for a live iss window first). If nobody owns the fix, queue a fix brief or push it yourself, then re-run pr-ready.sh $pr. One note per head sha." \
+                "$(coord_meta pr="$pr" prs="$pr" headSha="${BASH_REMATCH[2]}")"; then
                 log_event coord.inbox.write "trigger=ci_failing pr=$pr sha=${BASH_REMATCH[2]}"
                 # coord_inbox_write drops a self-marker, so on_inbox_drop stays silent. Do NOT ring here:
                 # coord_ring_doorbell can block on llm-start.sh under COORD_WAKE_LOCK and this pass runs in
@@ -5537,7 +5541,8 @@ ready_sweep_pass() {
                 echo "[DRY] would write coord-inbox parked-green note for draft PR #$pr (risk $pg_risk, sha ${pg_sha:0:7})"
                 continue
             fi
-            if coord_inbox_write parked_green "Draft PR #$pr is green with no banner; its worker may have parked (risk $pg_risk, head ${pg_sha:0:7}). Check for a live iss window first; if none, run pr-ready.sh $pr (it runs the self-review for this risk level). One note per head sha."; then
+            if coord_inbox_write parked_green "Draft PR #$pr is green with no banner; its worker may have parked (risk $pg_risk, head ${pg_sha:0:7}). Check for a live iss window first; if none, run pr-ready.sh $pr (it runs the self-review for this risk level). One note per head sha." \
+                "$(coord_meta pr="$pr" prs="$pr" headSha="$pg_sha" risk="$pg_risk" issue="${BASH_REMATCH[3]}")"; then
                 log_event coord.inbox.write "trigger=parked_green pr=$pr sha=$pg_sha"
             else
                 echo "[$(date +%T)] WARN: failed to write coord-inbox parked-green note for PR #$pr" >&2
@@ -6299,7 +6304,7 @@ watcher_sibling_sweep_pass() {
         fi
         body="$(printf 'The coordinator-watch.sh watcher for sibling project %s is not running, and that project started a worker at %s. While it is down nothing there delivers outcomes, outbox messages or ready sweeps, and its coordinator may not know (issue #756; a dead watcher is otherwise silent).\n\nIf it was stopped on purpose, silence this with `%s --pause %s`. Otherwise restart it: `cd %s && NON_INTERACTIVE=1 %s/llm-start.sh`. Tell the operator rather than restarting another swarm yourself.\n' \
             "$dir" "$last" "$WATCHER_CHECK" "$dir" "$dir" "$LLM_SWARM_DIR")"
-        if coord_inbox_write watcher_dead "$body"; then
+        if coord_inbox_write watcher_dead "$body" "$(coord_meta project="$(basename "$dir")")"; then
             log_event watch.sibling_watcher_dead "dir=$dir last_worker_start=$last"
             log_event coord.inbox.write "trigger=watcher_dead dir=$dir"
             # coord_inbox_write drops a self-marker, so nothing rings for this note. Queue a ring for
@@ -6476,7 +6481,7 @@ stranded_brief_sweep_pass() {
             continue
         fi
 
-        if coord_inbox_write stranded_brief "$(stranded_brief_body "$issue" "$wt" "$lines")"; then
+        if coord_inbox_write stranded_brief "$(stranded_brief_body "$issue" "$wt" "$lines")" "$(coord_meta issue="$issue")"; then
             log_event watch.stranded_brief_sweep "issue=$issue dir=$wt reason=detected"
             log_event coord.inbox.write "trigger=stranded_brief issue=$issue"
             STRANDED_BRIEF_LOGGED[$issue]=1
@@ -6578,6 +6583,7 @@ sideline_idle_pass() {
         echo "[$(date +%T)] sidelined issue #$issue ($reason, idle $((idle / 60))m) — slot freed"
         if [ "$reason" != "finished" ]; then
             coord_inbox_write sidelined_worker "$(sidelined_worker_body "$issue" "$reason" "$wt_dir" "$((idle / 60))")" \
+                "$(coord_meta issue="$issue")" \
                 && log_event coord.inbox.write "trigger=sidelined_worker issue=$issue"
         fi
     done < <(own_worktree_dirs_for_scan "$PROJECT_DIR")
@@ -10461,8 +10467,26 @@ worker_compact_pass() {
 # marker only means this file's own arrival gets treated as if it were an
 # external drop (one extra, harmless debounce-covered wake re-check under
 # the default DEBOUNCE_SECS), not a correctness problem.
+# coord_meta <key=value>... -> one-line JSON of the non-empty pairs (issue #1141).
+# issue/pr/prNumber-ish keys become numbers, prs/issues take "1,2,3" -> [1,2,3],
+# everything else stays a string. cminder-events.sh sends these as payload fields
+# so corpusminder never regex-parses the note text for them.
+coord_meta() {
+    local a args=() k v
+    for a in "$@"; do
+        k="${a%%=*}"; v="${a#*=}"
+        [ -n "$v" ] || continue
+        case "$k" in
+            issue|pr) [[ "$v" =~ ^[0-9]+$ ]] || continue; args+=(--argjson "$k" "$v") ;;
+            prs|issues) [[ "$v" =~ ^[0-9]+(,[0-9]+)*$ ]] || continue; args+=(--argjson "$k" "[$v]") ;;
+            *) args+=(--arg "$k" "$v") ;;
+        esac
+    done
+    jq -nc '$ARGS.named' "${args[@]}" 2>/dev/null || echo '{}'
+}
+
 coord_inbox_write() {
-    local kind="$1" content="$2" tmp final marker stale_marker stale_note
+    local kind="$1" content="$2" meta="${3:-}" tmp final marker stale_marker stale_note
     mkdir -p "$COORD_INBOX_DIR" "$COORD_INBOX_PROCESSED_DIR" "$COORD_INBOX_SELF_DIR" 2>/dev/null || true
     # A marker whose .md file on_inbox_drop never got to see (the watcher
     # exited right after this write, or wasn't running at all) would
@@ -10486,7 +10510,13 @@ coord_inbox_write() {
     final="$COORD_INBOX_DIR/$(date -u +%Y%m%dT%H%M%SZ)-${kind}-$$-${RANDOM}.md"
     marker="$COORD_INBOX_SELF_DIR/$(basename "$final").self"
     touch "$marker" 2>/dev/null || true
-    mv -f "$tmp" "$final" 2>/dev/null || { rm -f "$tmp" "$marker" 2>/dev/null; return 1; }
+    # issue #1141: structured facts beside the note (<name>.meta.json, same pattern as
+    # coordinator-reports). Written BEFORE the .md appears so a sweep that sees the note
+    # always sees its sidecar. Best-effort: a note without one falls back to text parsing.
+    if [ -n "$meta" ] && [ "$meta" != "{}" ]; then
+        printf '%s\n' "$meta" > "${final%.md}.meta.json" 2>/dev/null || rm -f "${final%.md}.meta.json" 2>/dev/null
+    fi
+    mv -f "$tmp" "$final" 2>/dev/null || { rm -f "$tmp" "$marker" "${final%.md}.meta.json" 2>/dev/null; return 1; }
     # COORD_MODE=split (issue #767): the conversation session is never woken, so an
     # urgent item is surfaced as a window flag instead. No-op in resident mode.
     coord_split_flag_urgent "$final" "$PROJECT_DIR" || true
@@ -12042,7 +12072,12 @@ on_message() {
     if [ "$DRY_RUN" = "1" ]; then
         echo "[$(date +%T)] [DRY] would write coord-inbox entry: issue=$issue path=$path"
     else
-        if coord_inbox_write outbox "$(printf '%s\n\nTriggering message: %s\n' "$wake_prompt" "$path")"; then
+        local ob_kind ob_body ob_tid
+        ob_kind="$(sed -nE '1,10s/^kind:[[:space:]]*([A-Za-z_-]+).*/\1/p' "$path" 2>/dev/null | head -n1)"
+        ob_tid="$(sed -nE '1,10s/^task_id:[[:space:]]*([^[:space:]]+).*/\1/p' "$path" 2>/dev/null | head -n1)"
+        ob_body="$(awk 'NR==1 && /^---$/ {fm=1; next} fm && /^---$/ {fm=0; next} !fm' "$path" 2>/dev/null | head -c 2000)"
+        if coord_inbox_write outbox "$(printf '%s\n\nTriggering message: %s\n' "$wake_prompt" "$path")" \
+            "$(coord_meta issue="$issue" outboxKind="$ob_kind" taskId="$ob_tid" outboxBody="$ob_body" outboxPath="$path")"; then
             log_event coord.inbox.write "issue=$issue trigger=outbox:$(basename "$path")"
         else
             echo "[$(date +%T)] WARN: failed to write coord-inbox entry for $path" >&2
@@ -12377,7 +12412,11 @@ Re-check your own picture of outstanding decisions/PRs/issues against this (gh p
     if [ "$DRY_RUN" = "1" ]; then
         echo "[DRY] would write coord-inbox activity entry"
     else
-        if coord_inbox_write activity "$body"; then
+        local a_prs a_issues
+        a_prs="$(grep -oE '(PR|pull/) ?#?[0-9]+' <<<"$lines" | grep -oE '[0-9]+' | sort -un | paste -sd, -)"
+        a_issues="$(grep -oE '[Ii]ssue #[0-9]+' <<<"$lines" | grep -oE '[0-9]+' | sort -un | paste -sd, -)"
+        # No single subject: send every PR/issue the findings name, never one "primary".
+        if coord_inbox_write activity "$body" "$(coord_meta prs="$a_prs" issues="$a_issues")"; then
             log_event coord.inbox.write "trigger=activity_poll"
         else
             echo "[$(date +%T)] WARN: failed to write coord-inbox activity entry" >&2
