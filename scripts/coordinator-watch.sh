@@ -13065,7 +13065,7 @@ dispatch_retry_pass() {
     [ "$WATCH_DISPATCH_RETRY_TTL_SECS" -gt 0 ] || return 0
     [ -e "$SWARM_PARKED_FILE" ] && return 0
     dispatch_pause_active && return 0
-    local f issue ts reason last now out rc slots
+    local f issue ts reason last now out rc slots wins
     now=$(date +%s)
     for f in "$DISPATCH_RETRY_DIR"/*; do
         [ -f "$f" ] || continue
@@ -13077,7 +13077,8 @@ dispatch_retry_pass() {
         if [ $((now - ts)) -ge "$WATCH_DISPATCH_RETRY_TTL_SECS" ]; then
             rm -f "$f"; log_event dispatch.retry_expired "issue=$issue reason=$reason"; continue
         fi
-        if tmux list-windows -t "$SESSION_NAME" -F '#{window_name}' 2>/dev/null | grep -qx "iss-$issue"; then
+        wins="$(tmux list-windows -t "$SESSION_NAME" -F '#{window_name}' 2>/dev/null || true)"
+        if grep -qx "iss-$issue" <<<"$wins"; then
             rm -f "$f"; log_event dispatch.retry_dropped "issue=$issue reason=window_alive"; continue
         fi
         if [ "$reason" = host_load ] && [ $((now - last)) -lt "$WATCH_DISPATCH_RETRY_LOAD_GAP_SECS" ]; then continue; fi
