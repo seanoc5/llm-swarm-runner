@@ -68,6 +68,10 @@ reset; marker 77 spawn_stagger; RC=5; run_pass
 check "already running (exit 5): marker removed" "no" "$(has 77)"
 reset; marker 77 spawn_stagger; RC=3; OUT="cap.refused reason=spawn_stagger"; run_pass
 check "still staggered (exit 3): marker kept" "yes" "$(has 77)"
+reset; marker 77 spawn_stagger; RC=3; OUT="cap.refused reason=host_load"; run_pass
+check "stagger then load refusal: marker reason follows, so the load gap applies" "host_load" "$(cut -d" " -f2 "$DISPATCH_RETRY_DIR/77")"
+run_pass
+check "...and the next tick waits" "0" "$(calls)"
 reset; marker 77 spawn_stagger; RC=3; OUT="cap.refused reason=max_workers"; run_pass
 check "a different cap (exit 3): marker dropped, idle_capacity takes over" "no" "$(has 77)"
 reset; marker 77 spawn_stagger; RC=2; run_pass

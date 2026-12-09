@@ -13092,7 +13092,9 @@ dispatch_retry_pass() {
             0|5|6) rm -f "$f"; log_event dispatch.retry "issue=$issue reason=$reason result=rc$rc" ;;
             3)
                 case "$out" in
-                    *"cap.refused reason=spawn_stagger"*|*"cap.refused reason=host_load"*) ;;   # still waiting: marker stays
+                    # still waiting: the marker stays and its reason follows the latest refusal
+                    *"cap.refused reason=host_load"*) printf '%s host_load %s\n' "$ts" "$now" > "$f" 2>/dev/null || true ;;
+                    *"cap.refused reason=spawn_stagger"*) printf '%s spawn_stagger %s\n' "$ts" "$now" > "$f" 2>/dev/null || true ;;
                     *) rm -f "$f"; log_event dispatch.retry_dropped "issue=$issue reason=cap_other" ;;
                 esac ;;
             *) rm -f "$f"; log_event dispatch.retry_dropped "issue=$issue reason=exit_$rc" ;;
