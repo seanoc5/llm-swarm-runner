@@ -73,3 +73,8 @@ grep -q 'check TIMED OUT (exit \$rc, \$reason) — not a test failure' "$W" || r
 ( eval "$(sed -n '/^check_timed_out()/p' "$L")"; check_timed_out 124 && check_timed_out 137 && ! check_timed_out 1 && ! check_timed_out 0 ) \
     || red "check_timed_out must match 124/137 only"
 green "exit 124/137 reported as timed out, not failed"
+
+# Default cap is 1 (issue #1160 measurement: timeouts 12% / 39% / 76% at 1 / 2 / 3+ running).
+grep -q 'WORKER_CHECK_MAX_CONCURRENT:-1}' "$W" || red "watcher default for WORKER_CHECK_MAX_CONCURRENT must be 1"
+grep -q '^# WORKER_CHECK_MAX_CONCURRENT=1$' "$ROOT/.env.example" || red ".env.example must show default 1"
+green "default cap is 1"

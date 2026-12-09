@@ -7407,7 +7407,7 @@ execute_check() {
         printf 'PASS_CLOSE_SECS=%q\n' "${CHECK_PASS_CLOSE_SECS:-10}"
         printf 'SLOT_LIB=%q\n'    "$SCRIPT_DIR/check-slot.sh"
         printf 'SLOT_DIR=%q\n'    "${CHECK_SLOT_DIR:-$HOST_STATE_DIR/check-slots}"
-        printf 'SLOT_COUNT=%q\n'  "${WORKER_CHECK_MAX_CONCURRENT:-2}"
+        printf 'SLOT_COUNT=%q\n'  "${WORKER_CHECK_MAX_CONCURRENT:-1}"
         # Mirrors record_check_result's output shape exactly — see that
         # function if this drifts. Kept as inline shell (not a call back
         # into this script) because this runs as a separate tmux process.
