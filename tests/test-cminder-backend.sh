@@ -59,7 +59,7 @@ NEEDS_YOU_BACKEND=file "$NY" add --check-source operator --background "$BG" --pr
 check "backend=file: no calls either" "0" "$(calls)"
 set +e; NEEDS_YOU_BACKEND=bogus "$NY" render --project "$P" >/dev/null 2>&1; ec=$?; set -e
 check "an unknown backend is refused" "2" "$ec"
-NEEDS_YOU_BACKEND=file "$NY" done A1 --project "$P"
+NEEDS_YOU_BACKEND=file "$NY" done N1 --project "$P"
 
 # ── render closing line, both backends (no contradictory endings) ────────────
 for B in file corpusminder; do
@@ -75,7 +75,7 @@ for B in file corpusminder; do
     out="$("$NY" render --project "$Q")"
     check "$B: open items print exactly one Do now line" "1" "$(grep -c '^Do now:' <<<"$out")"
     check "$B: open items never print Nothing to do / Nothing needed" "0" "$(grep -ciE 'nothing (to do|needed)' <<<"$out" || true)"
-    check "$B: the Do now line names the label only (issue #1016)" "Do now: A1" "$(grep '^Do now:' <<<"$out")"
+    check "$B: the Do now line names the label only (issue #1016)" "Do now: N1" "$(grep '^Do now:' <<<"$out")"
     check "$B: the rendered list passes the reply lint" "" "$("$LINT" <<<"$out" | cut -d: -f1 | paste -sd, -)"
 done
 check "the 2026-11-09 fixture is flagged by the lint" "two-endings" "$("$LINT" < "$FX/incident-contradictory-ending.txt" | cut -d: -f1 | sort -u | paste -sd, -)"
@@ -102,8 +102,8 @@ check "done completes the corpusminder item" "1" "$(cut -f1 "$CALLS" | grep -c '
 FAIL=1 "$NY" add --check-source operator --background "$BG" --project "$C" --title "Outage item" --do 'run `x`' >/dev/null 2>"$T/err" && ec=0 || ec=$?
 check "an outage does not fail add" "0" "$ec"
 check "...it warns" "1" "$(grep -c 'corpusminder filing failed' "$T/err")"
-check "...and the item is still in the local list" "A1" "$(labels "$C")"
-FAIL=1 "$NY" done A1 --project "$C" 2>"$T/err"
+check "...and the item is still in the local list" "N1" "$(labels "$C")"
+FAIL=1 "$NY" done N1 --project "$C" 2>"$T/err"
 check "an outage does not fail done; the item closes locally" "" "$(labels "$C")"
 
 # ── empty fields: "none" placeholders are dropped ────────────────────────────
