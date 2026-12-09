@@ -39,11 +39,17 @@ grep -q "queued" "$T/third.err" || red "queued notice missing"
 [ "$(( $(date +%s) - $(stat -c %Y "$T/claim") ))" -lt 30 ] || red "claim dir not refreshed while queued (reap TTL would expire)"
 green "third check waits with the cap at 2 (and keeps its claim fresh)"
 
+# Abort while queued (Ctrl-C in the pane) ends the wait promptly with rc 3.
+( . "$LIB"; me=$BASHPID; ( sleep 1; kill -USR1 $me ) & trap 'CHECK_SLOT_ABORT=1' USR1
+  s=$(date +%s); check_slot_acquire "$SLOTS" 2 0 30; rc=$?
+  [ "$rc" = 3 ] && [ $(( $(date +%s) - s )) -lt 10 ] ) || red "abort while queued should return 3 within a few seconds"
+green "interrupt while queued aborts the wait"
 # A freed slot lets the queued check in, having waited.
 ( . "$LIB"; check_slot_acquire "$SLOTS" 2 20 1 || exit 9; echo "${CHECK_SLOT_WAITED}" > "$T/fourth.waited" ) \
     || red "queued check never got the slot freed by a finished holder"
 [ "$(cat "$T/fourth.waited")" -ge 1 ] || red "expected a non-zero wait before the slot freed"
 green "queued check starts once a holder finishes"
+
 kill "$h1" "$h2" 2>/dev/null; wait 2>/dev/null
 
 # Bad args fail loudly, not open.
@@ -53,7 +59,7 @@ green "bad slot count rejected"
 # Runner script: slot is taken before the timeout clock starts, and released afterwards.
 W="$ROOT/scripts/coordinator-watch.sh"
 acq=$(grep -n 'check_slot_acquire "\$SLOT_DIR"' "$W" | cut -d: -f1 | head -1)
-tmo=$(grep -n '^timeout -k 30 "\$TIMEOUT_SECS"' "$W" | cut -d: -f1 | head -1)
+tmo=$(grep -n "^timeout -k 30 \"\$TIMEOUT_SECS\"" "$W" | cut -d: -f1 | head -1)
 rel=$(grep -n '^exec 9>&-' "$W" | cut -d: -f1 | head -1)
 [ -n "$acq" ] && [ -n "$tmo" ] && [ -n "$rel" ] || red "runner is missing acquire/timeout/release lines ($acq $tmo $rel)"
 [ "$acq" -lt "$tmo" ] && [ "$tmo" -lt "$rel" ] || red "order must be acquire($acq) < timeout($tmo) < release($rel)"

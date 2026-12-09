@@ -7427,7 +7427,7 @@ superseded() {  # pane respawned for a newer check, or killed with its window
 }
 trap superseded HUP TERM
 interrupted=0
-trap 'interrupted=1; [ -n "$tpid" ] && kill -INT -- "-$tpid" 2>/dev/null' INT
+trap 'interrupted=1; CHECK_SLOT_ABORT=1; [ -n "$tpid" ] && kill -INT -- "-$tpid" 2>/dev/null' INT
 
 { echo "--- check-on-done: issue #$ISSUE (task $TASK_ID) ---"; echo "check: $CHECK_CMD"; } | tee "$LOG_FILE" "$WT_LOG_FILE"
 # issue #1160: wait for a host-wide check slot BEFORE the timeout clock starts.
@@ -7435,18 +7435,22 @@ trap 'interrupted=1; [ -n "$tpid" ] && kill -INT -- "-$tpid" 2>/dev/null' INT
 if [ "$SLOT_COUNT" != 0 ] && [ -r "$SLOT_LIB" ]; then
     . "$SLOT_LIB"
     # Called directly (not in a pipe): a subshell would drop the fd-9 lock.
-    check_slot_acquire "$SLOT_DIR" "$SLOT_COUNT" 0 5 "$CLAIM_DIR"
+    check_slot_acquire "$SLOT_DIR" "$SLOT_COUNT" 0 5 "$CLAIM_DIR" || [ "$interrupted" = 1 ] || true
     if [ "${CHECK_SLOT_WAITED:-0}" -gt 0 ]; then
         echo "--- check queued ${CHECK_SLOT_WAITED}s for a check slot; timeout clock starts now ---" | tee -a "$LOG_FILE" "$WT_LOG_FILE"
         printf '%s  %-15s %s\n' "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" 'watch.check_slot' \
             "issue=$ISSUE task_id=$TASK_ID result=acquired queued_secs=$CHECK_SLOT_WAITED" >> "$EVENTS_LOG"
     fi
 fi
+if [ "$interrupted" = 1 ]; then   # Ctrl-C while queued: never start the check
+    rc=130
+else
 timeout -k 30 "$TIMEOUT_SECS" bash -c "$CHECK_CMD" 9>&- > >(tee -ia "$LOG_FILE" "$WT_LOG_FILE") 2>&1 &
 tpid=$!
 rc=0; wait "$tpid" || rc=$?
 while kill -0 "$tpid" 2>/dev/null; do rc=0; wait "$tpid" || rc=$?; done
 tpid=""
+fi
 exec 9>&-   # release the check slot now: a failed check's pane stays open for review
 
 reason=""
