@@ -229,7 +229,7 @@ Print a 3-line run summary (bottom line with real numbers, what changed in Needs
 ```
 ## Run digest — <time> (woke for: <kinds from the inbox>)
 **A. Needs you (ranked by risk × age):**
-- **A1** 🟡 PR #689 (data-authority pages) — <quoted Bottom line>; <caveat + recommendation>. `merge PR 689` in the conversation session. Default if silent: stays open. https://github.com/<owner>/<repo>/pull/689
+- **689a** 🟡 PR #689 (data-authority pages) — <quoted Bottom line>; <caveat + recommendation>. `merge PR 689` in the conversation session. Default if silent: stays open. https://github.com/<owner>/<repo>/pull/689
 **What surprised me:** <deltas, or "Nothing">
 **Moved since last run:** #707 merged; iss-702 opened PR #710.
 **In flight:** iss-593 (active ~40m).
