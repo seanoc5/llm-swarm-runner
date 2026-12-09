@@ -664,6 +664,11 @@ json_num_field() {
     sed -n "s/.*\"$2\":\([0-9-][0-9]*\).*/\1/p" "$1" 2>/dev/null | sed -n 1p
 }
 
+# check_timed_out <exit> (issue #1160) — 124 is timeout(1)'s own status, 137 is
+# the SIGKILL that timeout -k sends a check that ignored SIGTERM. Either way the
+# check never finished, so it says nothing about the code.
+check_timed_out() { [ "$1" = 124 ] || [ "$1" = 137 ]; }
+
 # try_reuse_check_on_done (issue #579) — see the "Executed acceptance
 # checks" header above for the full rationale. Looks for
 # .swarm/tasks/status/<task_id>.check.json (coordinator-watch.sh's
@@ -794,7 +799,11 @@ run_check() {
     if [ "$CHECK_EXIT" -eq 0 ]; then
         echo "[$(date +%T)] Acceptance check PASS (exit 0)."
     else
-        echo "[$(date +%T)] Acceptance check FAIL (exit $CHECK_EXIT; 124 = timed out after ${CHECK_TIMEOUT}s). Output tail:"
+        if check_timed_out "$CHECK_EXIT"; then
+            echo "[$(date +%T)] Acceptance check TIMED OUT (exit $CHECK_EXIT; killed after ${CHECK_TIMEOUT}s) — not a test failure. Output tail:"
+        else
+            echo "[$(date +%T)] Acceptance check FAIL (exit $CHECK_EXIT). Output tail:"
+        fi
         printf '%s\n' "$CHECK_TAIL" | sed 's/^/    /'
     fi
 }
@@ -1730,11 +1739,21 @@ while true; do
                     [ -e "$stale" ] && mv "$stale" "${stale%.json}.attempt1.json" 2>/dev/null || true
                 done
 
-                RETRY_TASK="## Retry — previous attempt failed the acceptance check
+                if check_timed_out "$CHECK_EXIT"; then
+                    RETRY_HEAD="## Retry — previous attempt's acceptance check timed out
+
+The acceptance check \`$CHECK_CMD\` TIMED OUT (exit $CHECK_EXIT) before it
+finished. This is NOT a test failure: no test was shown to be red, and the host
+may simply have been busy. Do not change code just to make it pass. Re-run the
+check yourself, and fix only what it actually reports. Last lines of its output:"
+                else
+                    RETRY_HEAD="## Retry — previous attempt failed the acceptance check
 
 A previous attempt at the task below did not pass its acceptance check.
 The check command \`$CHECK_CMD\` exited $CHECK_EXIT. Last lines of its
-output:
+output:"
+                fi
+                RETRY_TASK="$RETRY_HEAD
 
 \`\`\`
 $CHECK_TAIL
