@@ -49,14 +49,18 @@ lines() { seq 1 "$1" | sed 's/^/line /'; }
   u 2026-11-10T13:00:00Z "go"                             # closes gap 2; opens trailing gap (0 turns)
   # Day 2026-11-12 is deliberately absent (empty day).
   u 2026-11-13T07:00:00Z "morning"
-  a 2026-11-13T07:00:01Z "$(lines 51)"                    # trailing gap: 1 turn, 51 lines (> screen)
+  a 2026-11-13T07:00:01Z "$(lines 51)"                    # open gap: 1 turn, 51 lines (> screen)
+  # Operator goes away: only automated turns follow, into the next UTC day.
+  u 2026-11-14T03:00:00Z "Inbox: 1 item(s) in .swarm/coord-inbox/ — read and act" '{"origin":{"kind":"human"}}'
+  a 2026-11-14T03:00:30Z "$(lines 2)"                     # open gap: 2nd turn, 2 lines, on 11-14
+  tool_res 2026-11-14T03:01:00Z                           # last activity = 03:01 (20.0h after "morning")
   echo 'not json at all'                                  # tolerated
 } > "$ROOT/$SLUG/s.jsonl"
 
-JSON=$(SWARM_TRANSCRIPT_ROOT="$ROOT" "$SCOREBOARD" --operator-gaps --json --since 2026-11-10 --until 2026-11-13 "$PROJ")
+JSON=$(SWARM_TRANSCRIPT_ROOT="$ROOT" "$SCOREBOARD" --operator-gaps --json --since 2026-11-10 --until 2026-11-14 "$PROJ")
 D() { printf '%s' "$JSON" | jq -c --arg d "$1" '.swarms[0].days[] | select(.day == $d)'; }
 
-printf '%s' "$JSON" | jq -e '.swarms[0].days | length == 4' >/dev/null || red "expected 4 day rows"
+printf '%s' "$JSON" | jq -e '.swarms[0].days | length == 5' >/dev/null || red "expected 5 day rows"
 
 # 11-10: gaps = [5 turns/67 lines], [1/4], [0/0 opened by "go" at 13:00 -> same day]
 D 2026-11-10 | jq -e '.gaps == 3 and .operator_gap_turns_max == 5 and .operator_gap_lines_max == 67
@@ -68,17 +72,34 @@ D 2026-11-11 | jq -e '.gaps == 0 and (has("operator_gap_turns_max") | not)' >/de
 D 2026-11-12 | jq -e '.gaps == 0' >/dev/null || red "2026-11-12 should be empty"
 green "empty days have no gaps"
 
-D 2026-11-13 | jq -e '.gaps == 1 and .operator_gap_turns_max == 1 and .operator_gap_lines_max == 51 and .operator_gaps_over_screen == 1' >/dev/null \
-    || red "2026-11-13 trailing gap wrong: $(D 2026-11-13)"
-green "open trailing gap counts and 51 lines is over a screen"
+# The transcript ends in automated turns after the last operator message ("morning",
+# 11-13 07:00): that open gap is NOT a closed gap, and shows on the days it happened.
+D 2026-11-13 | jq -e '.gaps == 0 and (has("operator_gap_turns_max") | not)
+    and .operator_gap_open_turns == 1 and .operator_gap_open_lines == 51' >/dev/null \
+    || red "2026-11-13 open-gap day wrong: $(D 2026-11-13)"
+D 2026-11-14 | jq -e '.gaps == 0 and .operator_gap_open_turns == 1 and .operator_gap_open_lines == 2' >/dev/null \
+    || red "2026-11-14 open-gap day wrong: $(D 2026-11-14)"
+printf '%s' "$JSON" | jq -e '.swarms[0].open_gap
+    | .opened == "2026-11-13T07:00:00Z" and .last_activity == "2026-11-14T03:01:00Z" and .age_hours == 20
+      and .turns == 2 and .lines == 53 and .over_screen == true' >/dev/null \
+    || red "open_gap summary wrong: $(printf '%s' "$JSON" | jq -c '.swarms[0].open_gap')"
+green "open trailing gap is reported per day and as an open_gap summary (2 turns, 53 lines, 20h), not as a closed gap"
+
+# A transcript whose last operator message is followed by nothing: open gap of 0 turns.
+printf '%s\n' "$(u 2026-11-20T08:00:00Z "hello")" > "$TEST_DIR/quiet.jsonl"
+SWARM_TRANSCRIPT_ROOT="$ROOT" "$SCOREBOARD" --operator-gaps --json --since 2026-11-20 --until 2026-11-20 "$TEST_DIR/quiet.jsonl" \
+    | jq -e '.swarms[0].open_gap.turns == 0 and .swarms[0].open_gap.lines == 0 and .swarms[0].open_gap.over_screen == false' >/dev/null \
+    || red "quiet open gap wrong"
+green "an operator message with nothing after it is an empty open gap"
 
 # Table: empty day prints n/a; row names appear in the header.
-OUT=$(SWARM_TRANSCRIPT_ROOT="$ROOT" "$SCOREBOARD" --operator-gaps --since 2026-11-10 --until 2026-11-13 "$PROJ")
-for h in operator_gap_turns_max operator_gap_lines_max operator_gaps_over_screen; do
+OUT=$(SWARM_TRANSCRIPT_ROOT="$ROOT" "$SCOREBOARD" --operator-gaps --since 2026-11-10 --until 2026-11-14 "$PROJ")
+for h in operator_gap_turns_max operator_gap_lines_max operator_gaps_over_screen operator_gap_open_turns operator_gap_open_lines; do
     grep -q "$h" <<<"$OUT" || red "header $h missing"
 done
 grep -E '2026-11-12' <<<"$OUT" | grep -q 'n/a' || red "empty day should print n/a"
-green "table has the three row names and n/a for the empty day"
+grep -q 'OPEN GAP since operator turn 2026-11-13T07:00:00Z (20h' <<<"$OUT" || red "open gap summary line missing"
+green "table has the row names, n/a for the empty day and the open-gap line"
 
 # Missing transcript dir: n/a, exit 0.
 MISSING="$TEST_DIR/other"; mkdir -p "$MISSING"

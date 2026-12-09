@@ -56,9 +56,14 @@
 #                  operator_gap_turns_max   most assistant text turns in one gap
 #                  operator_gap_lines_max   most assistant visible-text lines in one gap
 #                  operator_gaps_over_screen gaps longer than 50 lines (1 screen)
-#                plus gaps, median_turns, median_lines. A gap belongs to the day of
-#                the operator turn that opens it; the still-open gap after the last
-#                operator turn counts (that is what the operator returns to). An
+#                plus gaps, median_turns, median_lines. A closed gap belongs to the
+#                day of the operator turn that opens it. The still-open gap after the
+#                last operator turn (the one the operator returns to; taken from the
+#                transcript with the latest activity) is NOT in those columns: it is
+#                reported as operator_gap_open_turns / operator_gap_open_lines per day
+#                (assistant text on that day inside the open gap, so an away day shows
+#                up on its own date) and as an "open_gap" summary per swarm (opened,
+#                last_activity, age_hours between them, turns, lines, over_screen). An
 #                operator turn is a non-sidechain user entry that is not a tool
 #                result, doorbell ("Inbox:"), peer message (cross-session-message),
 #                hook feedback, compaction summary or task-notification (the last
@@ -99,7 +104,7 @@ while [ $# -gt 0 ]; do
         --night) NIGHT=1
                  # optional YYYY-MM-DD operand (local date of the night)
                  if [ $# -gt 0 ] && [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then NIGHT_DATE="$1"; shift; fi ;;
-        -h|--help)sed -n "2,/^set -euo/{/^set -euo/!p}" "$0" | sed -n '2,50p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,/^[^#]/{/^[^#]/!p}' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) ARGS+=("$a") ;;
     esac
 done
@@ -143,15 +148,21 @@ if [ "$GAPS" = "1" ]; then
         | reduce .[] as $e ({gaps: [], cur: null};
             if $e | operator_turn then
                 (if .cur != null then .gaps += [.cur] else . end)
-                | .cur = {day: $e.timestamp[0:10], turns: 0, lines: 0}
-            elif $e.type == "assistant" and .cur != null then
-                ($e | aturn) as $t
-                | if ($t | length) > 0 then
-                    .cur.turns += 1
-                    | .cur.lines += ([$t[] | sub("\\s+$"; "") | split("\n") | length] | add)
+                | .cur = {day: $e.timestamp[0:10], opened: $e.timestamp, last: $e.timestamp,
+                         turns: 0, lines: 0, open: false, by_day: {}}
+            elif .cur != null then
+                .cur.last = $e.timestamp
+                | if $e.type == "assistant" then
+                    ($e | aturn) as $t
+                    | if ($t | length) > 0 then
+                        ([$t[] | sub("\\s+$"; "") | split("\n") | length] | add) as $n
+                        | .cur.turns += 1 | .cur.lines += $n
+                        | .cur.by_day[$e.timestamp[0:10]].turns += 1
+                        | .cur.by_day[$e.timestamp[0:10]].lines += $n
+                      else . end
                   else . end
             else . end)
-        | (.gaps + (if .cur != null then [.cur] else [] end))[]' < "$1" | jq -c .
+        | (.gaps + (if .cur != null then [.cur + {open: true}] else [] end))[]' < "$1" | jq -c .
     }
 
     SWARM_ROWS=""
@@ -161,7 +172,7 @@ if [ "$GAPS" = "1" ]; then
             slug=$(cd "$a" && pwd -P | sed 's|[/.]|-|g')
             tfiles=()
             if [ -d "$TROOT/$slug" ]; then
-                while IFS= read -r f; do tfiles+=("$f"); done < <(find "$TROOT/$slug" -maxdepth 1 -name '*.jsonl' -type f -newermt "$GAPS_SINCE" | sort| sort)
+                while IFS= read -r f; do tfiles+=("$f"); done < <(find "$TROOT/$slug" -maxdepth 1 -name '*.jsonl' -type f -newermt "$GAPS_SINCE" | sort)
             fi
         elif [ -f "$a" ]; then
             label=$(basename "$a"); tfiles=("$a")
@@ -181,33 +192,52 @@ if [ "$GAPS" = "1" ]; then
         fi
         SWARM_ROWS+=$(jq -n --arg swarm "$label" --argjson gaps "$gaps" --argjson days "$DAYS_JSON" --argjson have "${#tfiles[@]}" '
             def median: sort | if length == 0 then null else (length as $n | if $n % 2 == 1 then .[($n - 1) / 2] else (.[$n / 2 - 1] + .[$n / 2]) / 2 end) end;
-            {swarm: $swarm, transcripts: $have,
-             days: [$days[] as $d
-                | ($gaps | map(select(.day == $d))) as $g
-                | if ($g | length) == 0 then {day: $d, gaps: 0}
-                  else {day: $d, gaps: ($g | length),
-                        operator_gap_turns_max: ($g | map(.turns) | max),
-                        operator_gap_lines_max: ($g | map(.lines) | max),
-                        operator_gaps_over_screen: ($g | map(select(.lines > 50)) | length),
-                        median_turns: ($g | map(.turns) | median),
-                        median_lines: ($g | map(.lines) | median)} end]}' -c)$'\n'
+            def ts: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
+            # The open gap is the trailing gap of the transcript with the latest
+            # activity: the operator is still away from it. Trailing gaps of older
+            # sessions ended with the session and stay in the closed numbers.
+            ($gaps | map(select(.open)) | max_by(.last)) as $o
+            | ($gaps | map(select(. != $o))) as $closed
+            | {swarm: $swarm, transcripts: $have,
+               open_gap: (if $o == null then null else
+                   {opened: $o.opened, last_activity: $o.last,
+                    age_hours: ((($o.last | ts) - ($o.opened | ts)) / 360 | round / 10),
+                    turns: $o.turns, lines: $o.lines, over_screen: ($o.lines > 50)} end),
+               days: [$days[] as $d
+                | ($closed | map(select(.day == $d))) as $g
+                | ($o.by_day[$d]? // null) as $ob
+                | (if $ob == null then {} else {operator_gap_open_turns: $ob.turns, operator_gap_open_lines: $ob.lines} end) as $open
+                | (if ($g | length) == 0 then {day: $d, gaps: 0}
+                   else {day: $d, gaps: ($g | length),
+                         operator_gap_turns_max: ($g | map(.turns) | max),
+                         operator_gap_lines_max: ($g | map(.lines) | max),
+                         operator_gaps_over_screen: ($g | map(select(.lines > 50)) | length),
+                         median_turns: ($g | map(.turns) | median),
+                         median_lines: ($g | map(.lines) | median)} end) + $open]}' -c)$'\n'
     done
     if [ "$JSON_OUT" = "1" ]; then
         printf '%s' "$SWARM_ROWS" | jq -s --argjson since "\"$GAPS_SINCE\"" '{screen_lines: 50, swarms: .}'
         exit 0
     fi
     {
-        echo "SWARM|DAY|GAPS|operator_gap_turns_max|operator_gap_lines_max|operator_gaps_over_screen|MEDIAN_TURNS|MEDIAN_LINES"
+        echo "SWARM|DAY|GAPS|operator_gap_turns_max|operator_gap_lines_max|operator_gaps_over_screen|MEDIAN_TURNS|MEDIAN_LINES|operator_gap_open_turns|operator_gap_open_lines"
         printf '%s' "$SWARM_ROWS" | jq -r '
             . as $s | .days[]
             | [$s.swarm, .day, (if $s.transcripts == 0 then "n/a" else .gaps end),
                (.operator_gap_turns_max // "n/a"), (.operator_gap_lines_max // "n/a"),
-               (.operator_gaps_over_screen // "n/a"), (.median_turns // "n/a"), (.median_lines // "n/a")]
+               (.operator_gaps_over_screen // "n/a"), (.median_turns // "n/a"), (.median_lines // "n/a"),
+               (.operator_gap_open_turns // "-"), (.operator_gap_open_lines // "-")]
             | join("|")'
     } | column -t -s'|'
     echo ""
     echo "Gaps between consecutive operator turns, from coordinator transcripts under $TROOT (UTC days)."
-    echo "Over screen = more than 50 assistant text lines in one gap. n/a = no transcript or no gap that day."
+    echo "Over screen = more than 50 assistant text lines in one gap. n/a = no transcript or no closed gap that day."
+    echo "open_* = assistant turns/lines that day inside the gap still open (after the operator's last turn); - = none."
+    printf '%s' "$SWARM_ROWS" | jq -r '
+        .swarm + ": " + (if .open_gap == null then "no open gap"
+            else "OPEN GAP since operator turn " + .open_gap.opened + " (" + (.open_gap.age_hours | tostring)
+                 + "h to last activity " + .open_gap.last_activity + "): " + (.open_gap.turns | tostring)
+                 + " turns, " + (.open_gap.lines | tostring) + " lines" + (if .open_gap.over_screen then " (over one screen)" else "" end) end)'
     exit 0
 fi
 
