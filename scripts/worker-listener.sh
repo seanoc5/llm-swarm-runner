@@ -190,6 +190,10 @@ HEADLESS="${WORKER_HEADLESS:-0}"
 CHECK_ENABLED="${WORKER_CHECK:-1}"
 CHECK_TIMEOUT="${WORKER_CHECK_TIMEOUT:-600}"
 CHECK_RETRY="${WORKER_CHECK_RETRY:-1}"
+# issue #1161: longest the listener keeps waiting for a watcher check that is
+# still queued for a host-wide check slot (that time is not part of CHECK_TIMEOUT).
+CHECK_QUEUE_MAX_SECS="${WORKER_CHECK_QUEUE_MAX_SECS:-3600}"
+CHECK_QUEUE_EXPIRED=0
 # issue #494: seconds between "check still running" lines while a check runs
 # (0 disables them).
 CHECK_HEARTBEAT="${WORKER_CHECK_HEARTBEAT:-30}"
@@ -709,10 +713,29 @@ try_reuse_check_on_done() {
     # once the claim clears do we know it's safe to either reuse (if its
     # result does match current HEAD) or run fresh ourselves (nothing else
     # is using the worktree any more).
+    # issue #1161: while the watcher's check is queued for a check slot (marker
+    # <task_id>.check-queued, written by its runner) the wait doesn't count
+    # against CHECK_TIMEOUT — only running time does — but is capped by
+    # CHECK_QUEUE_MAX_SECS. Past that we report it and do NOT run our own
+    # check: that would collide with the watcher's in this worktree and add
+    # the very load the slot cap removes.
+    local queued_mark="$STATUS/${TASK_ID}.check-queued" qwaited=0
+    CHECK_QUEUE_EXPIRED=0
     while [ -d "$claim_dir" ]; do
-        [ "$waited" -lt "$CHECK_TIMEOUT" ] || return 1
+        if [ -e "$queued_mark" ]; then
+            if [ "$qwaited" -ge "$CHECK_QUEUE_MAX_SECS" ]; then
+                CHECK_QUEUE_EXPIRED=1
+                CHECK_EXIT=124
+                CHECK_TAIL="check queued too long: still waiting for a check slot after ${qwaited}s (WORKER_CHECK_QUEUE_MAX_SECS=$CHECK_QUEUE_MAX_SECS); not running our own check — the watcher's is still pending"
+                echo "[$(date +%T)] $CHECK_TAIL"
+                return 0
+            fi
+            qwaited=$((qwaited + 2))
+        else
+            [ "$waited" -lt "$CHECK_TIMEOUT" ] || return 1
+            waited=$((waited + 2))
+        fi
         sleep 2
-        waited=$((waited + 2))
     done
 
     [ -f "$check_json" ] || return 1
@@ -1719,7 +1742,7 @@ while true; do
             elif [ -z "$CHECK_CMD" ] || ! try_reuse_check_on_done; then
                 run_check_claimed
             fi
-            if [ -n "$CHECK_EXIT" ] && [ "$CHECK_EXIT" -ne 0 ] && [ "$CHECK_RETRY" = "1" ] && [ -z "${LAUNCH_BLOCKED:-}" ]; then
+            if [ -n "$CHECK_EXIT" ] && [ "$CHECK_EXIT" -ne 0 ] && [ "$CHECK_RETRY" = "1" ] && [ "$CHECK_QUEUE_EXPIRED" != 1 ] && [ -z "${LAUNCH_BLOCKED:-}" ]; then
                 echo "[$(date +%T)] Check failed — retrying once with failure output injected."
                 mv "$DONE/${TASK_ID}.check.log" "$DONE/${TASK_ID}.check.attempt1.log" 2>/dev/null || true
 

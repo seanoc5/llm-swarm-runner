@@ -7408,6 +7408,9 @@ execute_check() {
         printf 'SLOT_LIB=%q\n'    "$SCRIPT_DIR/check-slot.sh"
         printf 'SLOT_DIR=%q\n'    "${CHECK_SLOT_DIR:-$HOST_STATE_DIR/check-slots}"
         printf 'SLOT_COUNT=%q\n'  "${WORKER_CHECK_MAX_CONCURRENT:-1}"
+        # issue #1161: marker the worker-listener reads to tell "queued for a slot"
+        # (waits, not counted against its timeout) from "check running".
+        printf 'QUEUED_MARK=%q\n' "${claim_dir%.check-claim}.check-queued"
         # Mirrors record_check_result's output shape exactly — see that
         # function if this drifts. Kept as inline shell (not a call back
         # into this script) because this runs as a separate tmux process.
@@ -7415,6 +7418,7 @@ execute_check() {
 record() {  # <state> <check_exit|null> [reason]
     local ts; ts=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
     printf '{"task_id":"%s","state":"%s","check_exit":%s,"head_sha":"%s","ts":"%s"}\n' "$TASK_ID" "$1" "$2" "$HEAD_SHA" "$ts" > "$CHECK_JSON"
+    rm -f "$QUEUED_MARK"
     rmdir "$CLAIM_DIR" 2>/dev/null || true
     printf '%s  %-15s %s\n' "$ts" 'watch.check_on_done' \
         "issue=$ISSUE task_id=$TASK_ID result=$1 check_exit=$2${3:+ reason=$3} log=$LOG_FILE" >> "$EVENTS_LOG"
@@ -7434,8 +7438,10 @@ trap 'interrupted=1; check_slot_abort=1; [ -n "$tpid" ] && kill -INT -- "-$tpid"
 # 0 = unlimited (no cap). The slot rides on this shell's fd 9; the check runs with 9>&-.
 if [ "$SLOT_COUNT" != 0 ] && [ -r "$SLOT_LIB" ]; then
     . "$SLOT_LIB"
+    : > "$QUEUED_MARK" 2>/dev/null || true
     # Called directly (not in a pipe): a subshell would drop the fd-9 lock.
     check_slot_acquire "$SLOT_DIR" "$SLOT_COUNT" 0 5 "$CLAIM_DIR" || [ "$interrupted" = 1 ] || true
+    rm -f "$QUEUED_MARK"
     if [ "${CHECK_SLOT_WAITED:-0}" -gt 0 ]; then
         echo "--- check queued ${CHECK_SLOT_WAITED}s for a check slot; timeout clock starts now ---" | tee -a "$LOG_FILE" "$WT_LOG_FILE"
         printf '%s  %-15s %s\n' "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" 'watch.check_slot' \
