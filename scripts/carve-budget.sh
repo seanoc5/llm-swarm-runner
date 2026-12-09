@@ -10,6 +10,10 @@
 #       other = gh failure (do not carve on an unknown count).
 set -euo pipefail
 
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/_load-env.sh
+. "$SELF_DIR/_load-env.sh" "$PWD"
+
 CAP="${CARVE_MAX_PER_DAY:-6}"
 case "$CAP" in ''|*[!0-9]*) echo "carve-budget: CARVE_MAX_PER_DAY must be a number, got '$CAP'" >&2; exit 2;; esac
 
