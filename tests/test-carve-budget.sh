@@ -37,8 +37,8 @@ run 9 CARVE_MAX_PER_DAY=6
 run 5
 [[ "$OUT" == *"cap=6 remaining=1"* ]] && ok "default cap is 6" || bad "default cap" "$OUT"
 
-run 0 CARVE_MAX_PER_DAY=0
-[ "$RC" != 0 ] && ok "cap 0 turns carving off" || bad "cap 0" "rc=$RC out=$OUT"
+rm -f "$TMP/calls"; run 0 CARVE_MAX_PER_DAY=0
+{ [ "$RC" = 4 ] && [ ! -e "$TMP/calls" ]; } && ok "cap 0: exit 4 (disabled), gh never queried" || bad "cap 0" "rc=$RC out=$OUT"
 
 run 0 CARVE_MAX_PER_DAY=abc
 [ "$RC" = 2 ] && ok "non-numeric cap rejected (exit 2)" || bad "bad cap" "rc=$RC out=$OUT"
