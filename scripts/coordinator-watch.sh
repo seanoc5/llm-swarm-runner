@@ -7427,7 +7427,7 @@ superseded() {  # pane respawned for a newer check, or killed with its window
 }
 trap superseded HUP TERM
 interrupted=0
-trap 'interrupted=1; CHECK_SLOT_ABORT=1; [ -n "$tpid" ] && kill -INT -- "-$tpid" 2>/dev/null' INT
+trap 'interrupted=1; check_slot_abort=1; [ -n "$tpid" ] && kill -INT -- "-$tpid" 2>/dev/null' INT
 
 { echo "--- check-on-done: issue #$ISSUE (task $TASK_ID) ---"; echo "check: $CHECK_CMD"; } | tee "$LOG_FILE" "$WT_LOG_FILE"
 # issue #1160: wait for a host-wide check slot BEFORE the timeout clock starts.

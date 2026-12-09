@@ -40,7 +40,7 @@ grep -q "queued" "$T/third.err" || red "queued notice missing"
 green "third check waits with the cap at 2 (and keeps its claim fresh)"
 
 # Abort while queued (Ctrl-C in the pane) ends the wait promptly with rc 3.
-( . "$LIB"; me=$BASHPID; ( sleep 1; kill -USR1 $me ) & trap 'CHECK_SLOT_ABORT=1' USR1
+( . "$LIB"; me=$BASHPID; ( sleep 1; kill -USR1 $me ) & trap 'check_slot_abort=1' USR1
   s=$(date +%s); check_slot_acquire "$SLOTS" 2 0 30; rc=$?
   [ "$rc" = 3 ] && [ $(( $(date +%s) - s )) -lt 10 ] ) || red "abort while queued should return 3 within a few seconds"
 green "interrupt while queued aborts the wait"

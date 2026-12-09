@@ -14,7 +14,7 @@
 # or is killed, so a crashed check never leaks a slot. Run the check itself
 # with `9>&-` so a leftover child can't hold it.
 #
-# Setting CHECK_SLOT_ABORT=1 (e.g. from an INT trap) ends the wait: returns 3.
+# Setting check_slot_abort=1 (e.g. from an INT trap) ends the wait: returns 3.
 # Returns 0 holding a slot (prints "queued" to stderr first if it had to wait),
 # 1 if max-wait-secs (default 0 = wait forever) elapsed, 2 on bad arguments.
 # Sets CHECK_SLOT_WAITED (seconds spent queued) and CHECK_SLOT_INDEX.
@@ -51,6 +51,6 @@ check_slot_acquire() {
         [ -n "$claim" ] && touch "$claim" 2>/dev/null
         # sleep in the background so a trap (Ctrl-C) fires immediately, not after $poll
         sleep "$poll" & wait $!
-        [ "${CHECK_SLOT_ABORT:-0}" = 1 ] && { exec 9>&-; return 3; }
+        [ "${check_slot_abort:-0}" = 1 ] && { exec 9>&-; return 3; }
     done
 }
