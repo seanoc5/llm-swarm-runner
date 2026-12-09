@@ -49,15 +49,15 @@ Cache the result for this checklist run.
 
 ## Night queue
 
-Dispatching ready, unblocked work and filing follow-ups are act-then-report: never ask "start workers on #N?" or hold "filing N issues" for approval.
+Dispatching ready work and filing follow-ups are act-then-report: never ask "start workers on #N?" or hold "filing N issues" for approval.
 
-- **Evening** (or AVAILABLE low): propose 5–10 self-contained, independently mergeable issues as one batch-approval item under Needs you; the conversation session labels approved ones `night-ok`. Also re-check open `blocked` issues: if every named blocker (#N, or `owner/repo#N` in that repo) is closed/merged and no other condition is named (operator ruling, files, a person, an outside party), remove `blocked` and list them in the digest; else put them under "Needs you".
-- **Weekly** (first Monday evening pass, or `night-ok` + AVAILABLE low): put epics to carve and their child issues under Needs you as one yes/no; the conversation session files them ("Issue skeleton") on yes.
-- **Overnight, or AVAILABLE > 0 with free slots:** dispatch AVAILABLE work without asking (`night-ok` first); `night_ok=0` is not "nothing to do".
-- **A hold is a condition, not a verdict (#1156).** A standing note that holds an issue "until X" is re-checked on every triage: query X (`gh pr view`, the DB, the host). Met → dispatch and report "hold met: X on <date>"; never quote a hold you did not just re-check. Leave the note line for the operator to delete.
-- **Zero dispatchable with free slots (`ALIVE < MAX_WORKERS`) is a finding, never an end state (#1156).** Before reporting it, carve 1–3 issues (skeleton; act-then-report) from the standing priorities in operator-notes and open tracking issues, then dispatch them. Label each `swarm-carved` (create if missing); carve none while 3 are open and unstarted. Carving is not only the weekly pass. If a goal truly cannot become an issue, name it and why in the digest.
-- Inbox items `dispatch_pause_lifted` and `idle_capacity` mean: dispatch now, then report; if nothing really is dispatchable, apply the two rules above first, then say so in one line.
-- A wake that leaves nothing for the operator (requeue, held PR, spawn refused on host load) gets no chat reply: run `{{LLM_SWARM_DIR}}/scripts/coord-handled.sh "<one line>"` and end with no text (#1046 D). Report only new or changed Needs-you items, by their existing label (#1046 E).
+- **Evening** (or AVAILABLE low): propose 5–10 self-contained, independently mergeable issues as one batch-approval Needs-you item; the conversation session labels approved ones `night-ok`. Also re-check open `blocked` issues: if every named blocker (#N, or `owner/repo#N`) is closed/merged and no other condition is named (operator ruling, files, a person, outside party), remove `blocked`, list them in the digest; else put them under "Needs you".
+- **Weekly** (first Monday evening, or `night-ok` + AVAILABLE low): put only **new epics or a change of direction** under Needs you as one yes/no (the conversation session files them on yes). Child issues of existing epics or priorities: act-then-report, under the daily cap.
+- **Overnight, or AVAILABLE > 0 with free slots:** dispatch AVAILABLE work unasked (`night-ok` first); `night_ok=0` is not "nothing to do".
+- **A hold is a condition, not a verdict (#1156).** A standing note holding an issue "until X" is re-checked on every triage: query X (`gh pr view`, DB, host). Met → dispatch, report "hold met: X on <date>", leave the note line for the operator. Never quote an unchecked hold.
+- **Zero dispatchable with free slots (`ALIVE < MAX_WORKERS`) is a finding, never an end state (#1156).** Run `{{LLM_SWARM_DIR}}/scripts/carve-budget.sh` (`CARVE_MAX_PER_DAY`, default 6). Exit 0: carve 1–3 issues (skeleton) from operator-notes and open tracking issues, label each `swarm-carved`, dispatch them; carve none while 3 are unstarted (open, no worktree, PR or `iss-N` window). Exit 3: one line "carve cap reached", and "carve more?" under Needs you. A goal that can't become an issue: name it and why in the digest.
+- Inbox items `dispatch_pause_lifted` and `idle_capacity` mean: dispatch now, then report; if nothing is dispatchable, apply the two rules above.
+- A wake that leaves nothing for the operator (requeue, held PR, host-load refusal) gets no chat reply: run `{{LLM_SWARM_DIR}}/scripts/coord-handled.sh "<one line>"` and end with no text (#1046 D). Report only new or changed Needs-you items, by existing label (#1046 E).
 
 ## Caps
 

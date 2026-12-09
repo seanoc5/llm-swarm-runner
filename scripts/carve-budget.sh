@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+#
+# carve-budget.sh — how many issues the coordinator may still self-carve today (#1156).
+#
+# Counts `swarm-carved` issues (open or closed) created since 00:00 UTC today
+# and compares to CARVE_MAX_PER_DAY (default 6; 0 = carving off).
+#
+# Output (one line): "carve-budget: used=U cap=C remaining=R"
+# Exit: 0 remaining > 0, 3 cap reached (put "carve more?" under Needs you),
+#       other = gh failure (do not carve on an unknown count).
+set -euo pipefail
+
+CAP="${CARVE_MAX_PER_DAY:-6}"
+case "$CAP" in ''|*[!0-9]*) echo "carve-budget: CARVE_MAX_PER_DAY must be a number, got '$CAP'" >&2; exit 2;; esac
+
+TODAY="$(date -u +%Y-%m-%d)"
+USED="$(gh issue list --state all --label swarm-carved --search "created:>=$TODAY" \
+    --limit 200 --json number --jq length)"
+
+REMAIN=$((CAP - USED)); [ "$REMAIN" -lt 0 ] && REMAIN=0
+echo "carve-budget: used=$USED cap=$CAP remaining=$REMAIN"
+[ "$REMAIN" -gt 0 ] || exit 3
