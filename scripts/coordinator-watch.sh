@@ -2030,6 +2030,11 @@
 #                           (#1046 A) "Unchanged" means nothing NEW: a set that only
 #                           shrank (issues closed or picked up) stays quiet; a newly
 #                           listed issue, or a newly night-ok one, notes within one check.
+#   WATCH_IDLE_CAPACITY_RETEST_SECS=3600
+#                           (#1156) With zero live iss-* workers, the unchanged-set
+#                           suppression above lapses this long after the last note, so
+#                           an idle swarm with open issues is asked again instead of
+#                           staying silent until the next outside event. 0=off.
 #   WATCH_APPROVAL_REMIND=1 (#1046 B) An open "Pending your approval:" question is
 #                           re-pinged to the OPERATOR (not as a coordinator wake) at
 #                           approval ages WAKE_SECS x1, x2, x4, x8 (45 min, 1.5 h, 3 h,
@@ -2198,6 +2203,8 @@ CONFIG  (precedence: shell env > <project>/.swarm/.env > <sandbox>/.env.example)
     WATCH_IDLE_CAPACITY_WAKE_SECS 2700  at most one idle-capacity note per interval while slots are free and issues are dispatchable (0=off); see header comment
     WATCH_IDLE_CAPACITY_CHECK_SECS 600  minimum gap between available-issues.sh queries for the above
     WATCH_IDLE_CAPACITY_REPEAT_SECS 21600  no repeat idle-capacity note for an unchanged issue set within this window
+    WATCH_IDLE_CAPACITY_RETEST_SECS 3600  with zero live workers, note again after this long even if the issue set is unchanged (#1156; 0=off)
+    WATCH_DISPATCH_RETRY_TTL_SECS 1200  a spawn_stagger/host_load refusal queued by provision-worker.sh is retried this long, then dropped (#1156; 0=off)
     WATCH_CAPACITY_POLL_SECS 60   tick of the loop running both checks above
 
 DEFAULT WAKE_PROMPT (top-up mode)
@@ -3770,8 +3777,9 @@ WATCH_DISPATCH_PAUSE_WAKE="${WATCH_DISPATCH_PAUSE_WAKE:-1}"
 WATCH_IDLE_CAPACITY_WAKE_SECS="${WATCH_IDLE_CAPACITY_WAKE_SECS:-2700}"
 WATCH_IDLE_CAPACITY_CHECK_SECS="${WATCH_IDLE_CAPACITY_CHECK_SECS:-600}"
 WATCH_IDLE_CAPACITY_REPEAT_SECS="${WATCH_IDLE_CAPACITY_REPEAT_SECS:-21600}"
+WATCH_IDLE_CAPACITY_RETEST_SECS="${WATCH_IDLE_CAPACITY_RETEST_SECS:-3600}"
 WATCH_CAPACITY_POLL_SECS="${WATCH_CAPACITY_POLL_SECS:-60}"
-for _v in WATCH_IDLE_CAPACITY_WAKE_SECS WATCH_IDLE_CAPACITY_CHECK_SECS WATCH_IDLE_CAPACITY_REPEAT_SECS WATCH_CAPACITY_POLL_SECS; do
+for _v in WATCH_IDLE_CAPACITY_WAKE_SECS WATCH_IDLE_CAPACITY_CHECK_SECS WATCH_IDLE_CAPACITY_REPEAT_SECS WATCH_IDLE_CAPACITY_RETEST_SECS WATCH_CAPACITY_POLL_SECS; do
     if ! [[ "${!_v}" =~ ^[0-9]+$ ]]; then
         echo "ERROR: $_v must be a non-negative integer (got: ${!_v})" >&2
         exit 1
@@ -3791,6 +3799,10 @@ APPROVAL_REMIND_LOG="$PROJECT_DIR/.swarm/approval-reminders.log"
 DISPATCH_PAUSE_SEEN_FILE="$PROJECT_DIR/.swarm/dispatch-pause-seen"
 # issue #803: provision-worker.sh writes "<epoch> <max_load> <issue>" here when it refuses for host_load.
 HOST_LOAD_REFUSED_FILE="$PROJECT_DIR/.swarm/host-load-refused"
+# issue #1156: provision-worker.sh queues spawn_stagger/host_load refusals here, one "<epoch> <reason>" file per issue.
+DISPATCH_RETRY_DIR="$PROJECT_DIR/.swarm/dispatch-retry"
+WATCH_DISPATCH_RETRY_TTL_SECS="${WATCH_DISPATCH_RETRY_TTL_SECS:-1200}"
+WATCH_DISPATCH_RETRY_LOAD_GAP_SECS="${WATCH_DISPATCH_RETRY_LOAD_GAP_SECS:-300}"
 # issue #729: ready_sweep_pass (timer-loop process) drops one file per new ci_failing
 # note here; ci_failing_ring_pass (run_capacity_wake_loop process) rings for them.
 CI_FAILING_RING_DIR="$PROJECT_DIR/.swarm/ci-failing-ring-pending"
@@ -13035,6 +13047,58 @@ host_load_wake_pass() {
     coord_ring_doorbell host_load_cleared "slots=$slots"
 }
 
+# dispatch_retry_pass (issue #1156 D5)
+#
+# provision-worker.sh refuses a spawn for a short wait (cap.refused reason=
+# spawn_stagger or host_load, exit 3) and leaves .swarm/dispatch-retry/<issue>
+# ("<epoch> <reason> [<last attempt epoch>]"). Nothing used to retry those, so a
+# direct dispatch that lost the stagger race (3 of 4 workers in the 2026-12-08
+# fand-etl incident) waited for a human. This pass re-runs provision-worker.sh
+# for each marker: exit 0/5/6 (started, already running, still starting) drops
+# it; exit 3 for the same short wait keeps it; any other outcome drops it and is
+# logged (the issue is visible to idle_capacity again, since a refusal discards
+# its fresh worktree). Markers expire after WATCH_DISPATCH_RETRY_TTL_SECS, and
+# host_load retries are spaced WATCH_DISPATCH_RETRY_LOAD_GAP_SECS apart.
+# Silent while parked or paused (markers kept for when that lifts).
+dispatch_retry_pass() {
+    [ -d "$DISPATCH_RETRY_DIR" ] || return 0
+    [ "$WATCH_DISPATCH_RETRY_TTL_SECS" -gt 0 ] || return 0
+    [ -e "$SWARM_PARKED_FILE" ] && return 0
+    dispatch_pause_active && return 0
+    local f issue ts reason last now out rc slots
+    now=$(date +%s)
+    for f in "$DISPATCH_RETRY_DIR"/*; do
+        [ -f "$f" ] || continue
+        issue="$(basename "$f")"
+        [[ "$issue" =~ ^[0-9]+$ ]] || continue
+        read -r ts reason last < "$f" 2>/dev/null || continue
+        [[ "$ts" =~ ^[0-9]+$ ]] || { rm -f "$f"; continue; }
+        [[ "${last:-}" =~ ^[0-9]+$ ]] || last=0
+        if [ $((now - ts)) -ge "$WATCH_DISPATCH_RETRY_TTL_SECS" ]; then
+            rm -f "$f"; log_event dispatch.retry_expired "issue=$issue reason=$reason"; continue
+        fi
+        if tmux list-windows -t "$SESSION_NAME" -F '#{window_name}' 2>/dev/null | grep -qx "iss-$issue"; then
+            rm -f "$f"; log_event dispatch.retry_dropped "issue=$issue reason=window_alive"; continue
+        fi
+        if [ "$reason" = host_load ] && [ $((now - last)) -lt "$WATCH_DISPATCH_RETRY_LOAD_GAP_SECS" ]; then continue; fi
+        slots="$(capacity_free_slots)" || slots=0
+        [ "$slots" -gt 0 ] || continue
+        if [ "$DRY_RUN" = "1" ]; then echo "[DRY] would retry queued dispatch of issue #$issue ($reason)"; continue; fi
+        printf '%s %s %s\n' "$ts" "$reason" "$now" > "$f" 2>/dev/null || true
+        rc=0
+        out="$(timeout 300 "$PROVISION_WORKER" "$issue" "$PROJECT_DIR" 2>&1)" || rc=$?
+        case "$rc" in
+            0|5|6) rm -f "$f"; log_event dispatch.retry "issue=$issue reason=$reason result=rc$rc" ;;
+            3)
+                case "$out" in
+                    *"cap.refused reason=spawn_stagger"*|*"cap.refused reason=host_load"*) ;;   # still waiting: marker stays
+                    *) rm -f "$f"; log_event dispatch.retry_dropped "issue=$issue reason=cap_other" ;;
+                esac ;;
+            *) rm -f "$f"; log_event dispatch.retry_dropped "issue=$issue reason=exit_$rc" ;;
+        esac
+    done
+}
+
 # idle_capacity_outcome_pass (issue #901, ADR 0008 F4/D7)
 #
 # Measures what an idle_capacity wake achieved. The wake pass leaves a snapshot
@@ -13091,7 +13155,7 @@ idle_capacity_wake_pass() {
     [ -e "$SWARM_PARKED_FILE" ] && return 0
     dispatch_pause_active && return 0
 
-    local now last slots age counts ready night_ok set_hash set_nums seen_hash seen_ts seen_nums
+    local now last slots age counts ready night_ok set_hash set_nums seen_hash seen_ts seen_nums retest
     now=$(date +%s)
     last="$(cat "$IDLE_CAPACITY_WAKE_FILE" 2>/dev/null)" || last=0
     [[ "$last" =~ ^[0-9]+$ ]] || last=0
@@ -13125,7 +13189,16 @@ idle_capacity_wake_pass() {
     seen_hash=""; seen_ts=0; seen_nums=""
     [ -r "$IDLE_CAPACITY_SET_FILE" ] && read -r seen_hash seen_ts seen_nums < "$IDLE_CAPACITY_SET_FILE"
     [[ "$seen_ts" =~ ^[0-9]+$ ]] || seen_ts=0
-    if [ -n "$set_hash" ] && [ $((now - seen_ts)) -lt "$WATCH_IDLE_CAPACITY_REPEAT_SECS" ] \
+    # #1156: zero live workers for RETEST_SECS since the last note is not "unchanged,
+    # nothing to do": a run that read a stale hold or found "0 dispatchable" must be
+    # asked again, or the swarm stays silent until the next outside event (3.5 h).
+    retest=0
+    if [ "$WATCH_IDLE_CAPACITY_RETEST_SECS" -gt 0 ] && [ $((now - seen_ts)) -ge "$WATCH_IDLE_CAPACITY_RETEST_SECS" ] \
+        && [ "$(tmux list-windows -t "$SESSION_NAME" -F '#{window_name}' 2>/dev/null | grep -c '^iss-' || true)" -eq 0 ]; then
+        retest=1
+        log_event capacity.idle_check "slots=$slots ready=$ready reason=idle_retest"
+    fi
+    if [ "$retest" -eq 0 ] && [ -n "$set_hash" ] && [ $((now - seen_ts)) -lt "$WATCH_IDLE_CAPACITY_REPEAT_SECS" ] \
         && { [ "$set_hash" = "$seen_hash" ] || { [ -n "$seen_nums" ] && ! idle_set_has_new "$set_nums" "$seen_nums"; }; }; then
         [ "$set_hash" = "$seen_hash" ] || printf '%s %s %s\n' "$set_hash" "$seen_ts" "$set_nums" > "$IDLE_CAPACITY_SET_FILE" 2>/dev/null || true
         log_event capacity.idle_check "slots=$slots ready=$ready reason=unchanged_set"
@@ -13136,7 +13209,7 @@ idle_capacity_wake_pass() {
     printf '%s\n' "$now" > "$IDLE_CAPACITY_WAKE_FILE" 2>/dev/null || true
     if [ "$DRY_RUN" = "1" ]; then
         echo "[DRY] would write coord-inbox entry: trigger=idle_capacity slots=$slots ready=$ready"
-    elif coord_inbox_write idle_capacity "Idle capacity: $slots worker slot(s) free and $ready open issue(s) pass available-issues.sh with no worktree here ($night_ok of them labelled night-ok). Dispatch AVAILABLE work without asking (\`night-ok\` first); \`night_ok=0\` is not \"nothing to do\". Act, then report; if none of it is really dispatchable (epics, open PRs), say so in one line."; then
+    elif coord_inbox_write idle_capacity "Idle capacity: $slots worker slot(s) free and $ready open issue(s) pass available-issues.sh with no worktree here ($night_ok of them labelled night-ok). Dispatch AVAILABLE work without asking (\`night-ok\` first); \`night_ok=0\` is not \"nothing to do\". Act, then report; if none of it is really dispatchable (epics, open PRs), re-check any standing hold's condition and carve 1-3 issues from the standing priorities in operator-notes before saying so (one line)."; then
         log_event coord.inbox.write "trigger=idle_capacity slots=$slots ready=$ready"
         printf '%s %s %s\n' "$set_hash" "$now" "$set_nums" > "$IDLE_CAPACITY_SET_FILE" 2>/dev/null || true
         { printf '%s %s %s %s\n' "$now" "$slots" "$ready" "$night_ok"; tmux list-windows -t "$SESSION_NAME" -F '#{window_name}' 2>/dev/null | grep '^iss-' || true; } > "$IDLE_CAPACITY_OUTCOME_FILE" 2>/dev/null || true
@@ -13382,6 +13455,7 @@ run_capacity_wake_loop() {
         sleep "$WATCH_CAPACITY_POLL_SECS"
         dispatch_pause_wake_pass || true
         host_load_wake_pass || true
+        dispatch_retry_pass || true
         idle_capacity_wake_pass || true
         approval_reminder_pass || true
         blocked_pr_sweep_pass || true
