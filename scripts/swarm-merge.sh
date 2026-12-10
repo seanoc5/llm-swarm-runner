@@ -1589,26 +1589,43 @@ fi
 echo "[6/6] running local-branch sweep…"
 run_sweep
 
-# issue #1185: optional project hook. After [ff] succeeds, run an executable
+# issue #1185: optional project hook. After [ff] succeeds, start an executable
 # <project>/.swarm/post-merge.sh from the main checkout with the PR number as
-# $1 (e.g. to refresh tables built from files the PR changed). Never changes the
-# merge's exit status; a failure or timeout is reported loudly instead.
-# SWARM_POST_MERGE_TIMEOUT_SECS (default 120, SIGKILL 5s after) bounds it.
+# $1 (e.g. to refresh tables built from files the PR changed). It runs DETACHED
+# (setsid + background) so the merge returns at once and the hook cannot be
+# killed with the merge script when the caller's tool-call cap expires.
+# SWARM_POST_MERGE_TIMEOUT_SECS (default 120, SIGKILL 5s after) bounds it. The
+# wrapper appends output to <project>/.swarm/post-merge.log, logs
+# merge.post_hook_started now and merge.post_hook pr=N rc=X when it ends, and on
+# a non-zero rc drops a note in the coordinator inbox. Never changes the
+# merge's exit status.
 run_post_merge_hook() {
-  local dir="$1" pr="$2" hook rc=0
+  local dir="$1" pr="$2" hook plog
   hook="$dir/.swarm/post-merge.sh"
+  plog="$dir/.swarm/post-merge.log"
   [ -f "$hook" ] || return 0
   if [ ! -x "$hook" ]; then
     echo "[post-merge] $(c_amber "⚠ $hook exists but is not executable — skipped (chmod +x it)")"
     return 0
   fi
-  echo "[post-merge] running .swarm/post-merge.sh $pr…"
-  (cd "$dir" && timeout -k 5 "${SWARM_POST_MERGE_TIMEOUT_SECS:-120}" "$hook" "$pr") || rc=$?
-  if [ "$rc" = 0 ]; then
-    echo "[post-merge] exit 0 ✓"
-  else
-    echo "[post-merge] $(c_red "✗ FAILED (exit $rc$([ "$rc" = 124 ] && echo ', timed out')) — PR #$pr IS merged; the project's post-merge refresh did not complete. Run $hook $pr by hand.")" >&2
-  fi
+  log_event merge.post_hook_started "pr=$pr hook=$hook log=$plog"
+  echo "[post-merge] started .swarm/post-merge.sh $pr in the background (limit ${SWARM_POST_MERGE_TIMEOUT_SECS:-120}s); log: $plog"
+  echo "[post-merge] the result lands in $EVENTS_LOG as merge.post_hook; a failure also writes a coordinator inbox note"
+  setsid nohup bash -c '
+    dir=$1 pr=$2 hook=$3 limit=$4 events=$5 inbox=$6 plog=$7
+    rc=0
+    printf "=== %s post-merge pr=%s start\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$pr"
+    (cd "$dir" && timeout -k 5 "$limit" "$hook" "$pr") || rc=$?
+    printf "=== %s post-merge pr=%s rc=%s\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$pr" "$rc"
+    printf "%s  %-15s %s\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" merge.post_hook "pr=$pr rc=$rc log=$plog" >> "$events" 2>/dev/null
+    if [ "$rc" != 0 ] && mkdir -p "$inbox" 2>/dev/null; then
+      printf "PR #%s IS merged, but its project post-merge hook failed (rc=%s%s). Log: %s\nRun %s %s by hand once fixed.\n" \
+        "$pr" "$rc" "$([ "$rc" = 124 ] && echo ", timed out")" "$plog" "$hook" "$pr" \
+        > "$inbox/$(date -u +%Y%m%dT%H%M%SZ)-post_hook_failed-$$.md" 2>/dev/null
+    fi
+  ' _ "$dir" "$pr" "$hook" "${SWARM_POST_MERGE_TIMEOUT_SECS:-120}" "$EVENTS_LOG" \
+    "${COORD_INBOX_DIR:-$dir/.swarm/coord-inbox}" "$plog" >> "$plog" 2>&1 < /dev/null &
+  disown 2>/dev/null || true
   return 0
 }
 
