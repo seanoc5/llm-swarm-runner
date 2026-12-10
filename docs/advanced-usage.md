@@ -194,6 +194,23 @@ docker inspect swarm-llm-<project>-iss-<N> \
 
 The non-`/home`-or-docker-socket lines should be exactly the host paths you put in `EXTRA_MOUNTS`. If a path is missing, the propagation broke somewhere between `.swarm/.env` and the `docker run` invocation. Don't bother with `tmux show-env … EXTRA_MOUNTS` — `EXTRA_MOUNTS` never lands in the tmux session environment; it travels as a prefix on the `tmux new-window` command that starts the worker listener (`provision-worker.sh:412`), not through `tmux new-session -e`/`set-environment`, so `show-env` shows nothing even on a healthy setup. Instead check the listener's actual launch command with `tmux -L swarm-<project> capture-pane -t llm-<project>:iss-<N> -pS -100` (scroll to the top of the pane for the `EXTRA_MOUNTS=...` prefix), or just read `<project>/.swarm/.env` directly.
 
+### Read-only sibling-repo mirrors (`SIBLING_REPOS`)
+
+When workers need to read another app's code (for example an audit across a family of apps), prefer `SIBLING_REPOS` over `EXTRA_MOUNTS=/opt/work/<sibling>:ro`. `EXTRA_MOUNTS` mounts the **live working checkout**: whatever branch a session has out, uncommitted edits, and gitignored secret files such as `.env` and `.env.old`. `SIBLING_REPOS` mounts a clean snapshot instead.
+
+```bash
+# <project>/.swarm/.env
+SIBLING_REPOS=seanoc5/corpusminder-spring,seanoc5/fand-app,seanoc5/SAMlytics=/opt/work/springboot/SAMlytics
+```
+
+- Each entry is `owner/repo`, optionally `owner/repo=/host/checkout`. Without the path, `scripts/sibling-mirrors.sh` searches `SIBLING_SEARCH_DIRS` (default `/opt/work`, depth 3) for a checkout whose `origin` is that repo.
+- On the host, the script runs `git fetch origin` in that checkout (never touching its working tree or branch) and keeps a detached `git worktree` at `origin/<default>` under `${SWARM_MIRROR_DIR:-/opt/work/.swarm-mirrors}/<owner>/swarm-mirror-<repo>`. It shares the checkout's object store, so the only new disk is the tracked files. `git worktree list` in the sibling shows the `swarm-mirror-*` entries; the swarm's reapers only act on `wt-issue-N` directories and ignore them.
+- Workers see it read-only at `/siblings/<repo>`, and the brief gets one line listing each with its commit. Only the mirror directory is mounted; its `.git` is a pointer file, so the sibling's `.git/config` (whose remote URL could embed a token) stays on the host. Consequence: no `git log` inside the container; it is a snapshot.
+- Secret files never reach the container: the mirror holds tracked files only (no untracked `.env*`), and after every checkout the script deletes any tracked `.env`, `.env.*` (except `*.example`, `*.sample`, `*.template`, `*.dist`), `.envrc` and `auth*.json`, then asserts none remain.
+- Refresh runs at worker spawn and from the coordinator watcher's timer, at most once per `SIBLING_REFRESH_SECS` (default 900) per repo, under a per-repo `flock` so concurrent provisions do not race. A failed fetch keeps the previous mirror.
+- Fetches happen host-side, so this works with a fine-grained `GH_TOKEN` (`docs/gh-token-scoping.md`).
+- Mirrors are mounted at `/siblings/<repo>`, so two siblings with the same repo name under different owners collide; the later mount wins.
+
 ### Shared read-only JVM dependency cache (`SANDBOX_DEP_CACHE`)
 
 Every fresh worker container starts with an empty `GRADLE_USER_HOME`, so without this knob each worker re-downloads the same jars from Maven Central on every `./gradlew` invocation — slow, and on a swarm running several JVM workers concurrently, redundant N times over. `SANDBOX_DEP_CACHE` points `sandbox.sh` at a host-maintained Gradle module cache that gets bind-mounted **read-only** into every worker and exported as `GRADLE_RO_DEP_CACHE`, which Gradle's [shared read-only dependency cache](https://docs.gradle.org/current/userguide/dependency_resolution.html#sub:shared-readonly-cache) feature reads from before hitting the network. It replaces an earlier per-project stopgap of hand-declaring `EXTRA_MOUNTS` + a `.sandbox-env` line for the same effect.
