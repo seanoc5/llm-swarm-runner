@@ -1593,7 +1593,7 @@ run_sweep
 # <project>/.swarm/post-merge.sh from the main checkout with the PR number as
 # $1 (e.g. to refresh tables built from files the PR changed). Never changes the
 # merge's exit status; a failure or timeout is reported loudly instead.
-# SWARM_POST_MERGE_TIMEOUT_SECS (default 300) bounds it.
+# SWARM_POST_MERGE_TIMEOUT_SECS (default 120, SIGKILL 5s after) bounds it.
 run_post_merge_hook() {
   local dir="$1" pr="$2" hook rc=0
   hook="$dir/.swarm/post-merge.sh"
@@ -1603,7 +1603,7 @@ run_post_merge_hook() {
     return 0
   fi
   echo "[post-merge] running .swarm/post-merge.sh $pr…"
-  (cd "$dir" && timeout "${SWARM_POST_MERGE_TIMEOUT_SECS:-300}" "$hook" "$pr") || rc=$?
+  (cd "$dir" && timeout -k 5 "${SWARM_POST_MERGE_TIMEOUT_SECS:-120}" "$hook" "$pr") || rc=$?
   if [ "$rc" = 0 ]; then
     echo "[post-merge] exit 0 ✓"
   else
