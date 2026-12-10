@@ -10,8 +10,8 @@
 # k = kdeyoga: only after the operator approved the "Restart suggested" item. The
 #     approval is the operator's answer (an Admin/Owner posting without an API key),
 #     which cminder-answers.sh delivers as a *-cminder_answer-* inbox file naming that
-#     item. A file that is not one of those, names no open restart item for this app,
-#     or was already used once, is refused.
+#     item. A file that is not one of those, names no open restart item for this app, answers anything but approve/yes/go,
+#     has no plain yes in it, or was already used once, is refused.
 #
 # The app is never an argument: it is SWARM_DEPLOY_APP from <project>/.swarm/.env
 # (e.g. fand-app). Unset = no deploys for this swarm. One swarm, one app.
@@ -67,8 +67,11 @@ run)
         label="$(sed -n 's/^Operator answer from corpusminder to needs-you item \([^ ]*\) .*/\1/p' "$approval")"; label="${label%%$'\n'*}"
         [ -n "$label" ] || die "$approval does not name a needs-you item"
         [ -s "$store" ] || die "no needs-you store at $store"
-        title="$(jq -r --arg l "$label" 'select(.label == $l) | .title' "$store" | tail -n 1)"
-        case "$title" in "Restart suggested: $app "*|"Restart suggested: $app") ;; *) die "item $label ('$title') is not a Restart suggested item for $app" ;; esac
+        title="$(jq -r --arg l "$label" 'select(.label == $l and (.done | not)) | .title' "$store" | tail -n 1)"
+        case "$title" in "Restart suggested: $app "*|"Restart suggested: $app") ;; *) die "item $label ('$title') is not an open Restart suggested item for $app" ;; esac
+        # The operator's words must be a plain yes: "no", a question or anything else is not approval.
+        reply="$(sed -n '/This is an instruction from the operator:$/,$p' "$approval" | sed '1d' | grep -v '^[[:space:]]*$' | sed -n 1p)"
+        grep -qiE '^[[:space:]]*(approve[d]?|yes|y|go|ok|okay|deploy)[[:space:]]*[.!]?[[:space:]]*$' <<<"$reply" || die "the operator's answer ('$reply') is not a plain approval (approve / yes / go): not deploying"
         used="$project/.swarm/deploy-approvals-used"
         ! grep -qxF "$(basename "$approval")" "$used" 2>/dev/null || die "approval $(basename "$approval") was already used"
     fi

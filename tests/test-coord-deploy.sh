@@ -41,8 +41,13 @@ ans() { printf 'Operator answer from corpusminder to needs-you item %s ("t", cor
 ans 20261209T000000Z-cminder_info-1-0001.md R1
 check "an info file is not approval" "1" "$(run run k --approval "$IN/20261209T000000Z-cminder_info-1-0001.md" | grep -c 'not approval')"
 ans 20261209T000001Z-cminder_answer-1-0002.md R2
-check "approval for another app's item is refused" "1" "$(run run k --approval "$IN/20261209T000001Z-cminder_answer-1-0002.md" | grep -c 'not a Restart suggested item for fand-app')"
+check "approval for another app's item is refused" "1" "$(run run k --approval "$IN/20261209T000001Z-cminder_answer-1-0002.md" | grep -c 'not an open Restart suggested item for fand-app')"
 check "nothing ran so far" "0" "$(calls)"
+ans 20261209T000009Z-cminder_answer-1-0009.md R1; sed -i 's/^approve$/no, not yet/' "$IN/20261209T000009Z-cminder_answer-1-0009.md"
+check "an operator 'no' is not approval" "1 0" "$(run run k --approval "$IN/20261209T000009Z-cminder_answer-1-0009.md" | grep -c 'not a plain approval') $(calls)"
+ans 20261209T000008Z-cminder_answer-1-0008.md R3
+printf '%s\n' '{"label":"R3","kind":"decision","title":"Restart suggested: fand-app on kdeyoga (commit abc1234ff)","done":true}' >> "$P/.swarm/needs-you.jsonl"
+check "an answer to a closed item is not approval" "1" "$(run run k --approval "$IN/20261209T000008Z-cminder_answer-1-0008.md" | grep -c 'not an open Restart suggested')"
 ans 20261209T000002Z-cminder_answer-1-0003.md R1
 check "dry-run on k with approval runs the stub with --dry-run" "k fand-app --dry-run" "$(run run k --dry-run --approval "$IN/20261209T000002Z-cminder_answer-1-0003.md" >/dev/null; sed -n 1p "$CALLS")"
 check "...and does not spend the approval" "0" "$(cat "$P/.swarm/deploy-approvals-used" 2>/dev/null | wc -l | tr -d " ")"
@@ -61,5 +66,7 @@ run suggest --commit abc1234ff --result "minti9 healthy" >/dev/null
 check "suggest files one decision item titled Restart suggested for the own app" "decision Restart suggested: fand-app on kdeyoga (commit abc1234ff)" \
     "$(jq -r '"\(.kind) \(.title)"' "$P/.swarm/needs-you.jsonl")"
 check "...and its check passes while minti9 is on the commit and kdeyoga is not" "0" "$(jq -r .checkResult "$P/.swarm/needs-you.jsonl")"
-check "suggest is refused once kdeyoga already runs the commit" "1" \
-    "$(SWARM_DEPLOY_STATUS_CMD=/bin/echo run suggest --commit abc1234ff --result x | grep -c . | sed 's/^[1-9].*/1/')"
+rm -f "$P/.swarm/needs-you.jsonl"
+printf '#!/usr/bin/env bash\necho abc1234ff\n' > "$T/status-same.sh"; chmod +x "$T/status-same.sh"
+SWARM_DEPLOY_STATUS_CMD="$T/status-same.sh" run suggest --commit abc1234ff --result x >/dev/null
+check "suggest files nothing when kdeyoga already runs the commit" "0" "$(cat "$P/.swarm/needs-you.jsonl" 2>/dev/null | wc -l | tr -d ' ')"
