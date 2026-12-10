@@ -71,3 +71,29 @@ ff_ln=$(grep -n 'echo "\[ff\] \$FF_MSG"' "$SCRIPT" | head -1 | cut -d: -f1)
 hk_ln=$(grep -n 'run_post_merge_hook "\$MAIN_WT"' "$SCRIPT" | head -1 | cut -d: -f1)
 [ "$hk_ln" -gt "$ff_ln" ] || fail "hook must run after the ff message"
 ok "hook is wired inside the ff-success branch"
+
+# Serialization: two back-to-back merges never run their hooks at once, and the
+# second still runs (waits) with the newer PR number.
+SER="$TMP/ser"; : > "$SER"
+cat > "$D/.swarm/post-merge.sh" <<HOOK
+#!/usr/bin/env bash
+echo "start \$1" >> "$SER"; sleep 1; echo "end \$1" >> "$SER"
+HOOK
+run_post_merge_hook "$D" 21 >/dev/null 2>&1
+run_post_merge_hook "$D" 22 >/dev/null 2>&1
+wait_end 5   # runs so far: 7, 8, 9 + these two
+[ "$(tr '\n' ' ' < "$SER")" = "start 21 end 21 start 22 end 22 " ] || fail "hooks overlapped or reordered: $(tr '\n' ' ' < "$SER")"
+grep -q 'merge.post_hook  *pr=22 rc=0' "$EVENTS_LOG" || fail "second queued hook did not run to rc=0"
+ok "back-to-back hooks are serialized: the second waits, then runs"
+
+# A held lock past the wait budget: rc=75, logged, inbox note, hook not run.
+: > "$SER"
+( flock 9; sleep 4 ) 9>"$D/.swarm/post-merge.lock" &
+holder=$!; sleep 0.3
+SWARM_POST_MERGE_TIMEOUT_SECS=1 SWARM_POST_MERGE_LOCK_MARGIN_SECS=0 run_post_merge_hook "$D" 23 >/dev/null 2>&1
+wait_end 6
+wait "$holder"
+grep -q 'merge.post_hook  *pr=23 rc=75' "$EVENTS_LOG" || fail "lock-wait timeout rc=75 not logged"
+[ ! -s "$SER" ] || fail "hook ran despite lock-wait timeout"
+grep -q 'lock wait timed out' "$D"/.swarm/coord-inbox/*post_hook_failed* || fail "lock timeout not in inbox note"
+ok "lock-wait timeout: rc=75 logged, inbox note written, hook skipped"
