@@ -18,7 +18,7 @@ P="$T/p"; IN="$P/.swarm/coord-inbox"; CALLS="$T/calls.log"; : > "$CALLS"
 cat > "$T/deploy.sh" <<STUB
 #!/usr/bin/env bash
 echo "\$*" >> "$CALLS"
-[ -z "\${DEPLOY_FAIL:-}" ] || { echo "unhealthy, rolling back"; exit 1; }
+[ -z "\${DEPLOY_FAIL:-}" ] || { echo "unhealthy, rolling back"; echo "\${DEPLOY_ROLL_LINE-rolled back to previous build}"; exit 1; }
 echo healthy
 STUB
 chmod +x "$T/deploy.sh"
@@ -42,6 +42,9 @@ check "m refuses a short SHA" "1" "$(run run m --commit abc12 | grep -c 'full 40
 check "minti9 result line says verified" "1" "$(run run m | grep -c 'DEPLOY RESULT: verified')"
 : > "$CALLS"
 check "a failed minti9 deploy reports rolled-back" "1" "$(DEPLOY_FAIL=1 run run m | grep -c 'DEPLOY RESULT: rolled-back')"
+check "'NOT rolled back' is failed, not rolled-back" "0 1" "$(DEPLOY_FAIL=1 DEPLOY_ROLL_LINE='NOT rolled back' run run m | grep -c 'DEPLOY RESULT: rolled-back') $(DEPLOY_FAIL=1 DEPLOY_ROLL_LINE='NOT rolled back' run run m | grep -c 'DEPLOY RESULT: failed')"
+check "'rollback failed' is failed" "1" "$(DEPLOY_FAIL=1 DEPLOY_ROLL_LINE='rollback failed' run run m | grep -c 'DEPLOY RESULT: failed')"
+check "no rollback line at all is failed" "1" "$(DEPLOY_FAIL=1 DEPLOY_ROLL_LINE='' run run m | grep -c 'DEPLOY RESULT: failed')"
 : > "$CALLS"
 export SWARM_DEPLOY_STATUS_CMD="$T/status.sh"
 check "kdeyoga without --approval: refused" "0 1" "$(run run k >/dev/null; calls) $(run run k | grep -c 'needs the operator')"
@@ -64,6 +67,7 @@ ans 20261209T000002Z-cminder_answer-1-0003.md R1
 : > "$CALLS"
 check "a short SHA is refused on k" "1 0" "$(run run k --commit abc1234ff --approval "$IN/20261209T000002Z-cminder_answer-1-0003.md" | grep -c 'full 40-character') $(calls)"
 check "k is refused when minti9 runs another SHA" "1 0" "$(MINTI_SHA=1111111111111111111111111111111111111111 run run k --commit $FULL --approval "$IN/20261209T000002Z-cminder_answer-1-0003.md" | grep -c 'minti9 does not run') $(calls)"
+check "k is refused when minti9 status prints a short SHA" "1 0" "$(MINTI_SHA=abc1234 run run k --commit $FULL --approval "$IN/20261209T000002Z-cminder_answer-1-0003.md" | grep -c 'minti9 does not run') $(calls)"
 check "k is refused when minti9 status prints nothing" "1 0" "$(MINTI_SHA= run run k --commit $FULL --approval "$IN/20261209T000002Z-cminder_answer-1-0003.md" | grep -c 'minti9 does not run') $(calls)"
 check "dry-run on k with approval runs the stub with --dry-run" "k fand-app --commit=$FULL --dry-run" "$(run run k --commit $FULL --dry-run --approval "$IN/20261209T000002Z-cminder_answer-1-0003.md" >/dev/null; sed -n 1p "$CALLS")"
 check "...and does not spend the approval" "0" "$(cat "$P/.swarm/deploy-approvals-used" 2>/dev/null | wc -l | tr -d " ")"

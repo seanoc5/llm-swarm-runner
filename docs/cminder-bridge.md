@@ -193,7 +193,9 @@ host's `deploy-app.sh` (waits for healthy, rolls back by itself, one lock per ap
   unset, so a swarm cannot restart another swarm's app. It also refuses inside a
   Docker container, so workers never deploy.
 - **minti9 (dev): no ask.** `coord-deploy.sh run m` prints the deploy output and one
-  `DEPLOY RESULT: verified | rolled-back | failed` line.
+  `DEPLOY RESULT: verified | rolled-back | failed` line. `rolled-back` only when the
+  deploy script prints a line starting "rolled back" or "rollback complete"; "NOT rolled back"
+  and anything unrecognised report `failed`.
 - **kdeyoga: operator approval.** `coord-deploy.sh suggest --commit SHA --result TEXT`
   files a decision item "Restart suggested: <app> on kdeyoga" whose check passes only
   while minti9 runs that commit and kdeyoga does not (it needs `SWARM_DEPLOY_STATUS_CMD`,

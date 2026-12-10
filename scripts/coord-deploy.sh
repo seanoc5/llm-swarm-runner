@@ -25,6 +25,8 @@
 # which refuses unless minti9 reports exactly the approved 40-char commit).
 #
 # Prints the deploy script's output, then one line: DEPLOY RESULT: verified | rolled-back | failed.
+# rolled-back needs a deploy-script line that STARTS with "rolled back" or "rollback complete";
+# "NOT rolled back", "rolling back", "rollback failed" and anything unrecognised are failed.
 set -uo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -90,7 +92,7 @@ run)
     printf '%s\n' "$out"
     [ "$target" != k ] || [ "$dry" = 1 ] || printf '%s\n' "$(basename "$approval")" >> "$project/.swarm/deploy-approvals-used"
     if [ "$ec" = 0 ]; then echo "DEPLOY RESULT: verified ($target $app)"
-    elif grep -qi 'roll' <<<"$out"; then echo "DEPLOY RESULT: rolled-back ($target $app, exit $ec)"
+    elif grep -qiE '^[[:space:]]*(rolled back|rollback (complete|completed|succeeded))\b' <<<"$out"; then echo "DEPLOY RESULT: rolled-back ($target $app, exit $ec)"
     else echo "DEPLOY RESULT: failed ($target $app, exit $ec)"; fi
     exit "$ec"
     ;;
