@@ -129,8 +129,11 @@ latest_action() {
 }
 refresh_loop() {
     local every="${COORD_BUSY_REFRESH_SECS:-60}" last="" act
+    local parent=$$   # in the backgrounded subshell $$ is still the wrapper's pid
     [[ "$every" =~ ^[0-9]+$ ]] && [ "$every" -gt 0 ] || every=60
     while sleep "$every"; do
+        # A SIGKILLed wrapper runs no trap: stop rather than keep a stale busy line up.
+        kill -0 "$parent" 2>/dev/null || exit 0
         act="$(latest_action)"
         [ -n "$act" ] && [ "$act" != "$last" ] || continue
         last="$act"

@@ -106,4 +106,26 @@ reset
 mkdir -p "$P/.swarm"; printf 'COORD_MODE=split\n' > "$P/.swarm/.env"
 CLAUDE_PROJECT_DIR="$P" "$ROOT/scripts/coord-hook.sh" UserPromptSubmit < "$T/hookin.json" >/dev/null 2>&1 || true
 check "UserPromptSubmit clears @swarm_signal" "yes" "$(log | grep -qF 'set-option -t llm-proj -u @swarm_signal' && echo yes || echo no)"
+
+# Orphaned refresh loop: SIGKILL runs no trap, so the loop must notice the dead
+# wrapper itself and exit instead of rewriting a stale "busy" line forever.
+OP="$T/orphan"; mkdir -p "$OP/.swarm"
+COORD_BUSY_REFRESH_SECS=1 COORD_WORK_RUN_CMD='sleep 60' "$RUN" "$OP" p >/dev/null 2>&1 &
+WRAP=$!
+LOOP=""
+for _ in $(seq 1 50); do
+    LOOP="$(ps -o pid=,comm= --ppid "$WRAP" 2>/dev/null | awk '$2 != "timeout" && $2 != "tee" && $2 != "sleep" {print $1; exit}' || true)"
+    [ -n "$LOOP" ] && break
+    sleep 0.1
+done
+[ -n "$LOOP" ] || red "could not find the refresh loop under wrapper $WRAP"
+kill -KILL "$WRAP"; wait "$WRAP" 2>/dev/null || true
+GONE=no
+for _ in $(seq 1 40); do
+    kill -0 "$LOOP" 2>/dev/null || { GONE=yes; break; }
+    sleep 0.1
+done
+pkill -x sleep -P 1 2>/dev/null || true
+[ "$GONE" = yes ] || kill -KILL "$LOOP" 2>/dev/null || true
+check "refresh loop exits within a couple of ticks after the wrapper is SIGKILLed" "yes" "$GONE"
 echo "all ok"
