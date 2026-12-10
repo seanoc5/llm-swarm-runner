@@ -99,7 +99,7 @@ green "outbox message for another task_id: not folded"
 
 # 5. decision-needed message (not a ci-handoff) for the same task does not fold.
 mkwt 915
-printf -- '---\nkind: decision-needed\ntask_id: t915\n---\nPick A or B\n' > "$TEST_DIR/wt-issue-915/.swarm/tasks/outbox/20261210T000000Z-d.md"
+printf -- '---\nkind: decision-needed\ntask_id: t915\n---\nPick A or B\n' > "$TEST_DIR/wt-issue-915/.swarm/tasks/outbox/20261210T000000Z-ci.md"
 mkitem 915
 echo '{"task_id":"t915","outcome":"ok"}' > "$TEST_DIR/wt-issue-915/.swarm/tasks/done/t915.ok.json"
 wait_for bash -c "[ \"\$(find '$INBOX_DIR' -name '*-outcome-*.md' | wc -l)\" -ge 4 ]" \
