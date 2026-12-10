@@ -308,7 +308,11 @@ resolve_open() {
     state="$(jq -rs --arg l "$lc" '[.[] | select((.label | ascii_downcase) == $l)] | if length == 0 then "none" elif any(.[]; .done != true) then "open:" + (map(select(.done != true))[0].label) else "done" end' "$store")"
     case "$state" in
         open:*) label="${state#open:}"; return ;;
-        done) if [ "${resolve_closed_ec:-0}" -ne 0 ]; then echo "needs-you.sh: $in is already done, so there is nothing to verify (exit $resolve_closed_ec)." >&2; exit "$resolve_closed_ec"; fi
+        done) if [ "${resolve_closed_attach:-0}" = 1 ]; then
+                  label="$(jq -rs --arg l "$lc" '[.[] | select((.label | ascii_downcase) == $l)] | last | .label' "$store")"
+                  already_closed=1; return
+              fi
+              if [ "${resolve_closed_ec:-0}" -ne 0 ]; then echo "needs-you.sh: $in is already done, so there is nothing to verify (exit $resolve_closed_ec)." >&2; exit "$resolve_closed_ec"; fi
               echo "needs-you.sh: $in is already done; nothing to do." >&2; exit 0 ;;
     esac
     m="$(jq -rs --arg i "$lc" '
@@ -431,11 +435,21 @@ case "$cmd" in
         ;;
     done)
         [ -n "$label" ] || die "done needs a label (e.g. A1)"
+        already_closed=0
+        # A done on an already-closed item with --resolution/--followup attaches them to it.
+        [ -z "$resolution$followups" ] || resolve_closed_attach=1
         resolve_open "$label"
         fu_json="$(printf '%s' "$followups" | jq -Rsc 'split("\n") | map(select(. != ""))')"
+        if [ "$already_closed" = 1 ]; then
+            old="$(jq -r --arg l "$label" 'select(.label == $l) | .resolution // empty' "$store")"
+            if [ -n "$old" ] && [ -n "$resolution" ] && [ "$old" != "$resolution" ]; then
+                echo "needs-you.sh: $label already has a resolution (\"$old\"); kept it and ignored the new one. Follow-ups were still added." >&2
+                resolution=""
+            fi
+        fi
         tmp="$(mktemp -p "$swarm" .tmp.needs-you-store.XXXXXX)"
-        jq -c --arg l "$label" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg res "$resolution" --argjson fu "$fu_json" \
-            'if .label == $l then .done = true | .closed = $at
+        jq -c --arg l "$label" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg res "$resolution" --argjson fu "$fu_json" --argjson ac "$already_closed" \
+            'if .label == $l then (if $ac == 1 then . else .done = true | .closed = $at end)
                 | (if $res != "" then .resolution = $res else . end)
                 | (if ($fu | length) > 0 then .followups = ((.followups // []) + $fu | unique) else . end)
              else . end' "$store" > "$tmp" && mv -f "$tmp" "$store" \
@@ -463,7 +477,7 @@ case "$cmd" in
                         + (if (.followups | length) > 0 then "\nFollow-ups:\n" + (.followups | map("- " + .) | join("\n")) else "" end))}' <<<"$outcome")" >/dev/null 2>&1 \
                         || echo "needs-you.sh: could not comment the outcome on corpusminder item $cmid for $label" >&2
                 fi
-                cm_api POST "/api/items/$cmid/complete" >/dev/null 2>&1 \
+                [ "$already_closed" = 1 ] || cm_api POST "/api/items/$cmid/complete" >/dev/null 2>&1 \
                     || echo "needs-you.sh: could not complete corpusminder item $cmid for $label; close it there by hand" >&2
             fi
         fi

@@ -116,6 +116,28 @@ check "a comment is posted with the follow-up URL" "1" "$(grep 'POST .*cm.test/a
 "$NY" find a1 --project "$E" > "$T/find.out"
 check "find shows the resolution" "1" "$(grep -c 'Resolution: accept all 10' "$T/find.out")"
 check "find shows a follow-up" "1" "$(grep -c 'issues/213' "$T/find.out")"
+# PR #1173: a done on an already-closed item attaches --resolution/--followup instead of dropping them
+H="$T/h"; mkdir -p "$H/.swarm"
+"$NY" add --check-source operator --background "$BG" --project "$H" --title "Late answer" --do 'Say `late`' >/dev/null
+"$NY" done A1 --project "$H"
+closed_at="$(jq -r .closed "$H/.swarm/needs-you.jsonl")"
+: > "$CALLS"
+set +e; "$NY" done A1 --resolution "ship it" --followup https://github.com/o/ui/issues/300 --project "$H" 2>"$T/err"; ec=$?; set -e
+check "late done exits 0" "0" "$ec"
+check "late done stores the resolution on the closed item" "ship it" "$(jq -r .resolution "$H/.swarm/needs-you.jsonl")"
+check "late done stores the follow-up" "https://github.com/o/ui/issues/300" "$(jq -r '.followups | join(",")' "$H/.swarm/needs-you.jsonl")"
+check "late done keeps the original close time" "$closed_at" "$(jq -r .closed "$H/.swarm/needs-you.jsonl")"
+check "late done PATCHes the outcome with fields kept" "ship it|Late answer" "$(grep -P 'PATCH .*cm.test/api/items/42\t' "$CALLS" | cut -f2 | jq -r '.fields | [.resolution, .problem] | join("|")')"
+check "late done posts the comment" "1" "$(grep -c 'POST .*cm.test/api/items/42/comments' "$CALLS")"
+check "late done does not complete the item twice" "0" "$(grep -c '/complete' "$CALLS" || true)"
+"$NY" done a1 --resolution "other answer" --followup https://github.com/o/ui/issues/300 --followup https://github.com/o/ui/pull/301 --project "$H" 2>"$T/err"
+check "second late done keeps the old resolution" "ship it" "$(jq -r .resolution "$H/.swarm/needs-you.jsonl")"
+check "...warns about it" "1" "$(grep -c 'already has a resolution' "$T/err")"
+check "...and dedupes follow-ups" "2" "$(jq -r '.followups | length' "$H/.swarm/needs-you.jsonl")"
+: > "$CALLS"
+"$NY" done A1 --project "$H" 2>"$T/err"
+check "late done with no flags changes nothing and calls nothing" "0" "$(wc -l < "$CALLS")"
+check "...and says already done" "1" "$(grep -c 'already done' "$T/err")"
 # GET fails: no PATCH at all (it could erase fields); the comment still goes out
 G="$T/g"; mkdir -p "$G/.swarm"
 "$NY" add --check-source operator --background "$BG" --project "$G" --title "Keep fields" --do 'Say `keep`' >/dev/null
