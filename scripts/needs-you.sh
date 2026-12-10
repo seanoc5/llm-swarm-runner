@@ -217,6 +217,7 @@ cm_file() {
         --arg forum "${CMINDER_FORUM_ID:-}" --arg lbl "$1" '
         {kind: (if .kind == "decision" then "DECISION" else "TODO" end),
          label: .title,
+         slug: ($lbl | ascii_downcase),
          description: (if (.background // "") != "" then .background else .rec end),
          targetUrl: (if .url != "" then .url else null end),
          fields: ({swarm: $swarm, repo: $repo, issue: $issue, item: $lbl, problem: .title, background: (.background // ""), recommendation: .rec,
@@ -226,7 +227,12 @@ cm_file() {
                   | with_entries(select(.value != "")))}
         + (if $forum != "" then {forumId: ($forum | tonumber)} else {} end)
         | if .description == "" then del(.description) else . end' <<<"$item")"
-    resp="$(cm_api POST /api/items "$body")" && jq -r '.id // empty' <<<"$resp"
+    # The slug is the Needs-you label, so searching the label finds the item (#1183). A taken slug
+    # answers 409 (cm_api's --fail hides the code), so any failure retries once without the slug.
+    if ! resp="$(cm_api POST /api/items "$body")"; then
+        resp="$(cm_api POST /api/items "$(jq -c 'del(.slug)' <<<"$body")")" || return 1
+    fi
+    jq -r '.id // empty' <<<"$resp"
 }
 
 # run_check <cmd>: sets check_ec and check_out (last output line). Never aborts the script.
