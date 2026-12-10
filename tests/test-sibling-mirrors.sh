@@ -119,6 +119,20 @@ git -C "$T/pusher" commit -q --allow-empty -m v5; git -C "$T/pusher" push -q ori
 SIBLING_GEN_KEEP_SECS=0 "$SCRIPT" ensure >/dev/null 2>&1
 [ ! -e "$old_gen" ] && [ -f "$m/app.txt" ] && ok "old snapshot dirs garbage-collected after the keep window" || bad "old snapshot not collected"
 
+# GC ages from SUPERSESSION, not creation (PR #1170 review): an old-created
+# snapshot superseded just now survives; one superseded past the grace period goes.
+gm="$T/mirrors/acme"; cur_gen="$(readlink -f "$m")"
+old_a="$gm/swarm-mirror-alpha.g1000-1"; old_b="$gm/swarm-mirror-alpha.g1001-1"
+mkdir -p "$old_a" "$old_b"; echo x > "$old_a/f"; echo x > "$old_b/f"
+touch "$old_a.superseded"                        # created long ago, superseded just now
+touch -d '2 days ago' "$old_b.superseded"        # superseded past the 1-day grace
+git -C "$T/pusher" commit -q --allow-empty -m v6; git -C "$T/pusher" push -q origin main
+echo 1 > "$T/mirrors/.state/acme__alpha.stamp"
+"$SCRIPT" ensure >/dev/null 2>&1
+[ -d "$old_a" ] && ok "old-created, just-superseded snapshot survives GC" || bad "recently superseded snapshot deleted"
+[ ! -e "$old_b" ] && [ ! -e "$old_b.superseded" ] && ok "snapshot superseded past the grace period is removed" || bad "stale superseded snapshot kept"
+[ -d "$(readlink -f "$m")" ] && [ -f "$m/app.txt" ] && ok "current snapshot is never deleted" || bad "current snapshot missing"
+
 # Secret check fails CLOSED (PR #1170 review): a mirror that still holds a secret
 # file after scrubbing is never listed, so neither provision-worker's brief line
 # nor sandbox.sh's -v mount can see it. An unremovable .env (inside a read-only

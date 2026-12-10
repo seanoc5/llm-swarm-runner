@@ -28,7 +28,8 @@
 #                                                     remote is owner/repo
 #   SIBLING_GEN_KEEP_SECS 86400                       how long a superseded snapshot
 #                                                     directory is kept for running
-#                                                     workers before it is deleted
+#                                                     workers, counted from when it
+#                                                     was superseded (not created)
 #
 # LAYOUT  <SWARM_MIRROR_DIR>/<owner>/swarm-mirror-<repo> is a SYMLINK to the
 # current snapshot directory swarm-mirror-<repo>.g<epoch>-<pid> (a detached git
@@ -210,15 +211,19 @@ refresh_one() {
     fi
     # Swap in with an atomic rename of a symlink. A pre-symlink (legacy) mirror
     # directory is moved aside first (running containers keep their mount of it).
-    local tmp="$m.new.$$"
+    local tmp="$m.new.$$" prev=""
+    [ -L "$m" ] && prev="$(readlink -f "$m")"
     ln -s "$(basename "$gen")" "$tmp" || { discard_gen "$root" "$gen"; exec {lockfd}>&-; return 1; }
     if [ -e "$m" ] && [ ! -L "$m" ]; then
         mv -T "$m" "$m.legacy.$now-$$" || { rm -f "$tmp"; discard_gen "$root" "$gen"; exec {lockfd}>&-; return 1; }
+        touch -- "$m.legacy.$now-$$.superseded" 2>/dev/null || true
         git -C "$root" worktree prune 2>/dev/null || true
     fi
     if ! mv -T "$tmp" "$m"; then
         rm -f "$tmp"; discard_gen "$root" "$gen"; exec {lockfd}>&-; return 1
     fi
+    # The swap just superseded the previous snapshot: start its keep-window clock now.
+    [ -n "$prev" ] && [ -d "$prev" ] && { touch -- "$prev.superseded" 2>/dev/null || true; }
     gc_gens "$root" "$owner" "$repo" "$now" "$(readlink -f "$m")"
     echo "$now" > "$stamp"
     exec {lockfd}>&-
@@ -229,22 +234,28 @@ refresh_one() {
 discard_gen() {
     git -C "$1" worktree remove --force "$2" >/dev/null 2>&1 || rm -rf -- "$2"
     [ -e "$2" ] && rm -rf -- "$2"
+    rm -f -- "$2.superseded"
     git -C "$1" worktree prune 2>/dev/null || true
 }
 
 # gc_gens <root> <owner> <repo> <now> <current-dir> — delete superseded snapshot
-# (and moved-aside legacy) directories older than GEN_KEEP_SECS. Younger ones stay
-# so running workers that mounted them keep a valid tree.
+# (and moved-aside legacy) directories whose SUPERSEDED time is older than
+# GEN_KEEP_SECS. Age runs from the swap that replaced a snapshot (mtime of its
+# sibling "<dir>.superseded" marker), not from its creation: a day-old snapshot
+# that was current until a moment ago still has running workers mounted on it.
+# The current snapshot is never deleted. A non-current directory with no marker
+# (older layout) gets one now, so its window starts at this GC rather than expiring.
 gc_gens() {
-    local root="$1" owner="$2" repo="$3" now="$4" current="$5" g b rest ts
+    local root="$1" owner="$2" repo="$3" now="$4" current="$5" g mk sup
     for g in "$MIRROR_DIR/$owner/swarm-mirror-$repo".g* "$MIRROR_DIR/$owner/swarm-mirror-$repo".legacy.*; do
+        [[ "$g" == *.superseded ]] && continue
         [ -d "$g" ] && [ ! -L "$g" ] || continue
         [ "$(readlink -f "$g")" = "$current" ] && continue
-        b="${g##*/}"
-        rest="${b#"swarm-mirror-$repo".g}"; [ "$rest" = "$b" ] && rest="${b#"swarm-mirror-$repo".legacy.}"
-        [[ "$rest" =~ ^([0-9]+)-[0-9]+$ ]] || continue
-        ts="${BASH_REMATCH[1]}"
-        [ $((now - ts)) -gt "$GEN_KEEP_SECS" ] && discard_gen "$root" "$g"
+        mk="$g.superseded"
+        [ -f "$mk" ] || { touch -- "$mk" 2>/dev/null || true; continue; }
+        sup="$(stat -c %Y -- "$mk" 2>/dev/null)" || continue
+        [[ "$sup" =~ ^[0-9]+$ ]] || continue
+        [ $((now - sup)) -gt "$GEN_KEEP_SECS" ] && discard_gen "$root" "$g"
     done
 }
 
