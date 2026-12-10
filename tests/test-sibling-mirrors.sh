@@ -79,6 +79,22 @@ for _ in 1 2 3 4; do "$SCRIPT" ensure >"$T/c.$_" 2>&1 & done; wait
 v3="$(git -C "$T/origin/alpha.git" rev-parse --short=12 main)"
 [ "$(git -C "$T/mirrors/acme/swarm-mirror-alpha" rev-parse --short=12 HEAD)" = "$v3" ] && ! grep -l "failed\|lock timeout" "$T"/c.* >/dev/null 2>&1 && ok "concurrent ensure is serialised, no errors" || bad "concurrent ensure: $(cat "$T"/c.*)"
 
+# Atomic swap (PR #1170 review): the mounted path is a symlink to a snapshot dir;
+# a refresh stages the new tree in a NEW dir, so the mounted path never holds a
+# secret file, even briefly, and the previous snapshot stays valid for running
+# containers. A post-checkout hook probes the mounted path while the new tree is
+# being checked out (that is when a tracked .env lands on disk).
+m="$T/mirrors/acme/swarm-mirror-alpha"
+[ -L "$m" ] && ok "mounted path is a symlink to the current snapshot" || bad "mirror path not a symlink"
+old_gen="$(readlink -f "$m")"
+cat > "$T/work/alpha/.git/hooks/post-checkout" <<HOOK
+#!/bin/sh
+echo ran >> "$T/probe"
+[ -e "$m/.env" ] && echo LEAK >> "$T/probe"
+exit 0
+HOOK
+chmod +x "$T/work/alpha/.git/hooks/post-checkout"
+
 # A repo that TRACKS secret-named files gets them scrubbed from the mirror.
 echo "TOKEN=x" > "$T/pusher/.env"; echo '{}' > "$T/pusher/auth.json"; echo 'export X=1' > "$T/pusher/.envrc"
 git -C "$T/pusher" add -f .env auth.json .envrc; git -C "$T/pusher" commit -qm "oops tracked secrets"; git -C "$T/pusher" push -q origin main
@@ -86,6 +102,22 @@ echo 1 > "$T/mirrors/.state/acme__alpha.stamp"
 "$SCRIPT" ensure >/dev/null 2>"$T/err"
 m="$T/mirrors/acme/swarm-mirror-alpha"
 [ ! -e "$m/.env" ] && [ ! -e "$m/auth.json" ] && [ ! -e "$m/.envrc" ] && grep -q "removing tracked secret-named" "$T/err" && ok "tracked .env/.envrc/auth*.json scrubbed with warning" || bad "secrets remain in mirror"
+grep -q '^ran$' "$T/probe" && ! grep -q LEAK "$T/probe" && ok "mounted path never held a secret file while the new tree was staged" || bad "probe: $(cat "$T/probe" 2>/dev/null)"
+new_gen="$(readlink -f "$m")"
+[ "$new_gen" != "$old_gen" ] && [ -f "$new_gen/app.txt" ] && ok "refresh flipped the symlink to a new snapshot dir" || bad "symlink not flipped"
+[ -d "$old_gen" ] && [ "$(cat "$old_gen/app.txt")" = "v3" ] && ok "previous snapshot dir kept intact for running containers" || bad "old snapshot gone"
+rm -f "$T/work/alpha/.git/hooks/post-checkout"
+# Same SHA, clean tree: no new snapshot is built.
+echo 1 > "$T/mirrors/.state/acme__alpha.stamp"; "$SCRIPT" ensure >/dev/null 2>&1
+[ "$(readlink -f "$m")" = "$new_gen" ] && ok "unchanged origin SHA keeps the same snapshot dir" || bad "needless rebuild"
+# Superseded snapshots are deleted once older than SIBLING_GEN_KEEP_SECS.
+git -C "$T/pusher" pull -q origin main 2>/dev/null; echo v4 > "$T/pusher/app.txt"; git -C "$T/pusher" commit -qam v4; git -C "$T/pusher" push -q origin main
+echo 1 > "$T/mirrors/.state/acme__alpha.stamp"
+SIBLING_GEN_KEEP_SECS=0 "$SCRIPT" ensure >/dev/null 2>&1
+sleep 1; echo 1 > "$T/mirrors/.state/acme__alpha.stamp"
+git -C "$T/pusher" commit -q --allow-empty -m v5; git -C "$T/pusher" push -q origin main
+SIBLING_GEN_KEEP_SECS=0 "$SCRIPT" ensure >/dev/null 2>&1
+[ ! -e "$old_gen" ] && [ -f "$m/app.txt" ] && ok "old snapshot dirs garbage-collected after the keep window" || bad "old snapshot not collected"
 
 # Secret check fails CLOSED (PR #1170 review): a mirror that still holds a secret
 # file after scrubbing is never listed, so neither provision-worker's brief line
@@ -95,7 +127,13 @@ if [ "$(id -u)" != 0 ]; then
   mb="$T/mirrors/acme/swarm-mirror-beta"
   mkdir -p "$mb/locked"; echo "SECRET=2" > "$mb/locked/.env"; chmod 555 "$mb/locked"
   echo 1 > "$T/mirrors/.state/acme__beta.stamp"
-  SIBLING_REPOS="acme/alpha,acme/beta" out="$("$SCRIPT" ensure 2>"$T/err")"
+  # A fresh staged tree is rebuilt on every refresh; make its scrub fail with an
+  # rm shim that silently keeps .env files, so the tainted served tree has no clean replacement.
+  mkdir -p "$T/shim"
+  printf '#!/bin/sh\nfor a in "$@"; do case "$a" in */.env) exit 0 ;; esac; done\nexec /bin/rm "$@"\n' > "$T/shim/rm"; chmod +x "$T/shim/rm"
+  git clone -q "$T/origin/beta.git" "$T/pusherb" 2>/dev/null; echo "S=1" > "$T/pusherb/.env"
+  git -C "$T/pusherb" add -f .env; git -C "$T/pusherb" commit -qm "tracked secret"; git -C "$T/pusherb" push -q origin main
+  SIBLING_REPOS="acme/alpha,acme/beta" out="$(PATH="$T/shim:$PATH" "$SCRIPT" ensure 2>"$T/err")"
   ! grep -q "^beta	" <<<"$out" && grep -q "^alpha	" <<<"$out" && grep -q "secret check failed" "$T/err" && ok "ensure: mirror failing the secret check is not listed (alpha still is)" || bad "secret-failed mirror listed: $out / $(cat "$T/err")"
   line="$(awk -F'\t' '{printf "%s/siblings/%s@%s", (n++ ? ", " : ""), $1, $2}' <<<"$out")"
   ! grep -q "siblings/beta" <<<"$line" && ! grep -q "swarm-mirror-beta" <<<"$out" && ok "provision brief line and sandbox mount list omit the tainted mirror" || bad "tainted mirror reachable by consumers: $line"
@@ -118,6 +156,18 @@ fi
 # Bad entries and missing checkouts warn, never abort.
 SIBLING_REPOS="../evil/x,acme/ghost,acme/beta" out="$("$SCRIPT" ensure 2>"$T/err")"
 grep -q "invalid SIBLING_REPOS" "$T/err" && grep -q "no host checkout" "$T/err" && grep -q "^beta	" <<<"$out" && ok "invalid/missing entries warn; good entry still listed" || bad "bad-entry handling: $(cat "$T/err")"
+
+# Duplicate repo names (a/foo, b/foo) share one /siblings/<repo> mount point: the
+# later entry is refused with a clear message, the first wins, one line is listed.
+SIBLING_REPOS="acme/alpha,other/alpha" out="$("$SCRIPT" ensure 2>"$T/err")"
+[ "$(grep -c '^alpha	' <<<"$out")" = 1 ] && grep -q "^alpha	.*/acme/swarm-mirror-alpha$" <<<"$out" && grep -q "refusing SIBLING_REPOS entry 'other/alpha'.*already mounted from 'acme/alpha'" "$T/err" && ok "duplicate repo name refused with a clear message; first entry wins" || bad "duplicate handling: $out / $(cat "$T/err")"
+
+# Legacy layout (mirror dir is a real worktree, pre-symlink) migrates in place.
+mk_sibling gamma
+lm="$T/mirrors/acme/swarm-mirror-gamma"
+git -C "$T/work/gamma" worktree add --detach --force "$lm" origin/main >/dev/null 2>&1
+SIBLING_REPOS="acme/gamma" out="$("$SCRIPT" ensure 2>"$T/err")"
+[ -L "$lm" ] && grep -q "^gamma	" <<<"$out" && [ -f "$lm/app.txt" ] && ls -d "$lm".legacy.* >/dev/null 2>&1 && ok "legacy mirror directory migrated to a symlinked snapshot" || bad "legacy migration: $out / $(cat "$T/err")"
 
 # Unset knob: silent no-op.
 [ -z "$(SIBLING_REPOS= "$SCRIPT" ensure 2>&1)" ] && ok "unset SIBLING_REPOS is a no-op" || bad "unset not silent"

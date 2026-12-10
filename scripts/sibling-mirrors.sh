@@ -26,6 +26,22 @@
 #   SIBLING_SEARCH_DIRS   /opt/work                   colon list searched (depth 3)
 #                                                     for a checkout whose origin
 #                                                     remote is owner/repo
+#   SIBLING_GEN_KEEP_SECS 86400                       how long a superseded snapshot
+#                                                     directory is kept for running
+#                                                     workers before it is deleted
+#
+# LAYOUT  <SWARM_MIRROR_DIR>/<owner>/swarm-mirror-<repo> is a SYMLINK to the
+# current snapshot directory swarm-mirror-<repo>.g<epoch>-<pid> (a detached git
+# worktree). A refresh builds the next snapshot in a NEW sibling directory, scrubs
+# and checks it there, then flips the symlink with an atomic rename. The path
+# workers mount never holds a secret file, even briefly. Docker resolves the
+# symlink when a container starts, so a running worker keeps its old snapshot
+# directory (still valid, still clean) until it is deleted after
+# SIBLING_GEN_KEEP_SECS; new workers get the new one.
+#
+# One mount name per repo: /siblings/<repo> uses the bare repo name, so a second
+# SIBLING_REPOS entry with the same repo name (a/foo and b/foo) is refused with a
+# stderr message and the first entry wins.
 #
 # SAFETY
 #   - `git fetch` runs against the sibling's own checkout; a fetch never
@@ -34,7 +50,7 @@
 #     sibling says what they are. Swarm reapers only act on wt-issue-N dirs.
 #   - Callers mount ONLY the mirror dir. Its .git is a pointer file, so the
 #     sibling's .git/config (whose remote URL could embed a token) stays out.
-#   - After every checkout, secret-named files (.env, .env.*, .envrc,
+#   - After every checkout (in the staging directory, before it is swapped in), secret-named files (.env, .env.*, .envrc,
 #     auth*.json; not *.example/*.sample/*.template/*.dist) are removed from
 #     the mirror and the tree is asserted free of them.
 #   - A per-repo flock serialises concurrent provisions and the watcher sweep.
@@ -43,7 +59,7 @@ set -uo pipefail
 MODE="${1:-ensure}"
 case "$MODE" in
     ensure|list) ;;
-    -h|--help) sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,55p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "usage: sibling-mirrors.sh ensure|list" >&2; exit 2 ;;
 esac
 
@@ -55,6 +71,8 @@ REFRESH_SECS="${SIBLING_REFRESH_SECS:-900}"
 [[ "$REFRESH_SECS" =~ ^[0-9]+$ ]] || REFRESH_SECS=900
 SEARCH_DIRS="${SIBLING_SEARCH_DIRS:-/opt/work}"
 FETCH_TIMEOUT=120
+GEN_KEEP_SECS="${SIBLING_GEN_KEEP_SECS:-86400}"
+[[ "$GEN_KEEP_SECS" =~ ^[0-9]+$ ]] || GEN_KEEP_SECS=86400
 
 warn() { echo "sibling-mirrors: $*" >&2; }
 
@@ -77,7 +95,7 @@ scrub_secrets() {
             warn "removing tracked secret-named file from mirror: ${f#"$m"/}"
             rm -f -- "$f"
         fi
-    done < <(find "$m" -path "$m/.git" -prune -o -type f -print0 2>/dev/null)
+    done < <(find -H "$m" -path "$m/.git" -prune -o -type f -print0 2>/dev/null)
     secrets_present "$m" && return 1
     return 0
 }
@@ -91,7 +109,7 @@ secrets_present() {
             warn "ASSERTION FAILED: $f present in mirror"
             return 0
         fi
-    done < <(find "$m" -path "$m/.git" -prune -o -type f -print0 2>/dev/null)
+    done < <(find -H "$m" -path "$m/.git" -prune -o -type f -print0 2>/dev/null)
     return 1
 }
 
@@ -163,23 +181,74 @@ refresh_one() {
     fi
     ref="$(default_ref "$root")" || { warn "$owner/$repo: cannot resolve origin default branch"; exec {lockfd}>&-; return 1; }
 
-    if [ ! -f "$m/.git" ]; then
-        if ! git -C "$root" worktree add --detach --force "$m" "$ref" >/dev/null 2>&1; then
-            warn "$owner/$repo: git worktree add failed for $m"; exec {lockfd}>&-; return 1
-        fi
-    else
-        git -C "$m" checkout -q --detach -f "$ref" 2>/dev/null || { warn "$owner/$repo: checkout $ref failed in $m"; exec {lockfd}>&-; return 1; }
+    # Build the next snapshot in a fresh directory; the mounted path $m (a symlink
+    # to the current snapshot) is not touched until the new one is scrubbed+checked.
+    local want cur="" tainted=0 gen
+    want="$(git -C "$root" rev-parse --verify --quiet "$ref^{commit}")" || { warn "$owner/$repo: cannot resolve $ref"; exec {lockfd}>&-; return 1; }
+    if [ -f "$m/.git" ]; then
+        cur="$(git -C "$m" rev-parse HEAD 2>/dev/null)" || cur=""
+        secrets_present "$m" && tainted=1
     fi
-    # Only clean a directory that really is this mirror's own toplevel.
-    if [ "$(git -C "$m" rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$m" && pwd -P)" ]; then
-        git -C "$m" clean -fdxq 2>/dev/null || true
+    if [ -n "$cur" ] && [ "$cur" = "$want" ] && [ "$tainted" = 0 ] && [ -L "$m" ]; then
+        echo "$now" > "$stamp"; exec {lockfd}>&-; return 0   # already current and clean
     fi
-    scrub_secrets "$m" || { exec {lockfd}>&-; return 3; }   # 3 = secret check failed: never serve
+    gen="$MIRROR_DIR/$owner/swarm-mirror-$repo.g$now-$$"
+    if ! git -C "$root" worktree add --detach --force "$gen" "$want" >/dev/null 2>&1; then
+        warn "$owner/$repo: git worktree add failed for $gen"
+        discard_gen "$root" "$gen"; exec {lockfd}>&-; return 1
+    fi
+    # Only clean a directory that really is this snapshot's own toplevel.
+    if [ "$(git -C "$gen" rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$gen" && pwd -P)" ]; then
+        git -C "$gen" clean -fdxq 2>/dev/null || true
+    fi
+    if ! scrub_secrets "$gen"; then
+        discard_gen "$root" "$gen"
+        exec {lockfd}>&-
+        if [ "$tainted" = 1 ] || [ -z "$cur" ]; then return 3; fi   # nothing clean to serve
+        warn "$owner/$repo: refreshed tree failed the secret check and was discarded; keeping previous snapshot"
+        return 1
+    fi
+    # Swap in with an atomic rename of a symlink. A pre-symlink (legacy) mirror
+    # directory is moved aside first (running containers keep their mount of it).
+    local tmp="$m.new.$$"
+    ln -s "$(basename "$gen")" "$tmp" || { discard_gen "$root" "$gen"; exec {lockfd}>&-; return 1; }
+    if [ -e "$m" ] && [ ! -L "$m" ]; then
+        mv -T "$m" "$m.legacy.$now-$$" || { rm -f "$tmp"; discard_gen "$root" "$gen"; exec {lockfd}>&-; return 1; }
+        git -C "$root" worktree prune 2>/dev/null || true
+    fi
+    if ! mv -T "$tmp" "$m"; then
+        rm -f "$tmp"; discard_gen "$root" "$gen"; exec {lockfd}>&-; return 1
+    fi
+    gc_gens "$root" "$owner" "$repo" "$now" "$(readlink -f "$m")"
     echo "$now" > "$stamp"
     exec {lockfd}>&-
     return 0
 }
 
+# discard_gen <host-checkout> <dir> — remove a snapshot directory and its worktree entry.
+discard_gen() {
+    git -C "$1" worktree remove --force "$2" >/dev/null 2>&1 || rm -rf -- "$2"
+    [ -e "$2" ] && rm -rf -- "$2"
+    git -C "$1" worktree prune 2>/dev/null || true
+}
+
+# gc_gens <root> <owner> <repo> <now> <current-dir> — delete superseded snapshot
+# (and moved-aside legacy) directories older than GEN_KEEP_SECS. Younger ones stay
+# so running workers that mounted them keep a valid tree.
+gc_gens() {
+    local root="$1" owner="$2" repo="$3" now="$4" current="$5" g b rest ts
+    for g in "$MIRROR_DIR/$owner/swarm-mirror-$repo".g* "$MIRROR_DIR/$owner/swarm-mirror-$repo".legacy.*; do
+        [ -d "$g" ] && [ ! -L "$g" ] || continue
+        [ "$(readlink -f "$g")" = "$current" ] && continue
+        b="${g##*/}"
+        rest="${b#"swarm-mirror-$repo".g}"; [ "$rest" = "$b" ] && rest="${b#"swarm-mirror-$repo".legacy.}"
+        [[ "$rest" =~ ^([0-9]+)-[0-9]+$ ]] || continue
+        ts="${BASH_REMATCH[1]}"
+        [ $((now - ts)) -gt "$GEN_KEEP_SECS" ] && discard_gen "$root" "$g"
+    done
+}
+
+declare -A SEEN_NAMES=()
 IFS=',' read -ra ENTRIES <<< "$REPOS"
 for entry in "${ENTRIES[@]}"; do
     entry="${entry#"${entry%%[![:space:]]*}"}"; entry="${entry%"${entry##*[![:space:]]}"}"
@@ -191,6 +260,14 @@ for entry in "${ENTRIES[@]}"; do
         continue
     fi
     owner="${slug%%/*}"; repo="${slug##*/}"
+    # /siblings/<repo> is keyed by the bare repo name: two entries with the same
+    # name (a/foo, b/foo) would be a duplicate Docker mount point and stop every
+    # worker launching. Refuse the later one; the first entry wins.
+    if [ -n "${SEEN_NAMES[$repo]:-}" ]; then
+        warn "refusing SIBLING_REPOS entry '$slug': repo name '$repo' is already mounted from '${SEEN_NAMES[$repo]}' at /siblings/$repo (two siblings cannot share a name; rename one checkout or drop an entry)"
+        continue
+    fi
+    SEEN_NAMES[$repo]="$slug"
     m="$MIRROR_DIR/$owner/swarm-mirror-$repo"
     if [ "$MODE" = "ensure" ]; then
         rc=0; refresh_one "$owner" "$repo" "$explicit" || rc=$?
