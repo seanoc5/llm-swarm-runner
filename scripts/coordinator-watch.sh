@@ -11878,7 +11878,7 @@ on_outcome() {
     # arrives AFTER the ok outcome) is not merged: the outcome item is already
     # on disk by then. err outcomes and ok outcomes with no outbox keep theirs.
     local fold_msg=""
-    [ "$outcome" = "ok" ] && [ "$ONCE" != "1" ] && [ "$is_correction" = "0" ] && fold_msg="$(outcome_fold_outbox_msg "$path" "$task_id")"
+    [ "$outcome" = "ok" ] && [ "$ONCE" != "1" ] && [ "$is_correction" = "0" ] && fold_msg="$(outcome_fold_outbox_msg "$path" "$task_id")" || fold_msg=""
     if [ -n "$fold_msg" ] && [ "$DRY_RUN" != "1" ]; then
         log_event watch.outcome_folded "task=$task_id issue=$issue msg=$fold_msg"
         echo "[$(date +%T)] outcome: $path — folded into outbox message $fold_msg, no separate inbox item"
