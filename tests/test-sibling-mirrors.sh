@@ -3,6 +3,7 @@
 # Docker-free: exercises scripts/sibling-mirrors.sh against throwaway git
 # repos, plus static checks that sandbox.sh mounts only the mirror, :ro.
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/clean-env.sh"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SCRIPT="$ROOT/scripts/sibling-mirrors.sh"
 fail=0; ok() { echo "PASS: $1"; }; bad() { echo "FAIL: $1"; fail=1; }

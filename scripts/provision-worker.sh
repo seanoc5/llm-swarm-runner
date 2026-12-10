@@ -888,7 +888,11 @@ TMP="$(mktemp -p "$INBOX" .tmp.XXXXXX.md)"
     [ -n "$COMMENTS_SECTION" ] && printf '\n%s\n' "$COMMENTS_SECTION"
     [ -n "$PUSH_NOTE" ] && printf '\n%s\n' "$PUSH_NOTE"
     # #1168: one line listing read-only sibling mirrors and the commit each is at.
-    SIBLING_LINE="$("$SCRIPT_DIR/sibling-mirrors.sh" ensure 2>/dev/null | awk -F'\t' '{printf "%s/siblings/%s@%s", (n++ ? ", " : ""), $1, $2}')"
+    # Complete no-op (runs nothing) unless SIBLING_REPOS is set.
+    SIBLING_LINE=""
+    if [ -n "${SIBLING_REPOS:-}" ] && [ -x "$SCRIPT_DIR/sibling-mirrors.sh" ]; then
+        SIBLING_LINE="$("$SCRIPT_DIR/sibling-mirrors.sh" ensure 2>/dev/null | awk -F'\t' '{printf "%s/siblings/%s@%s", (n++ ? ", " : ""), $1, $2}' || true)"
+    fi
     [ -n "$SIBLING_LINE" ] && printf '\nRead-only sibling repos (snapshots of origin default branch, no git history): %s\n' "$SIBLING_LINE"
     true
 } > "$TMP"
