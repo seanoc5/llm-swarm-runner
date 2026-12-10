@@ -200,9 +200,9 @@ host's `deploy-app.sh` (waits for healthy, rolls back by itself, one lock per ap
   called as `CMD <m|k> <app>`, printing the deployed commit). The operator answers it
   in the forum, from any network that reaches the forum. Only an Admin or Owner posting
   without an API key becomes an instruction (see "Answers back" above), arriving as a
-  `*-cminder_answer-*` inbox file. `coord-deploy.sh run k --commit SHA --approval <that file>` checks the
+  `*-cminder_answer-*` inbox file. `coord-deploy.sh run k --commit SHA40 --approval <that file>` (full 40-char SHA) checks the
   filename, that the file names an open "Restart suggested: <own app>" item for that exact commit, that the operator's reply is a plain yes, and that the
-  approval was not used before (`.swarm/deploy-approvals-used`), then deploys. A
+  approval was not used before (`.swarm/deploy-approvals-used`) and that `SWARM_DEPLOY_STATUS_CMD m <app>` reports exactly that commit on minti9, then deploys with `--commit=<SHA>` so the host builds the approved commit, not whatever it picks. A
   `cminder_info` file never counts. The coordinator then closes the item with the outcome.
 - **Off-LAN desk (not automated here).** To make kdeyoga's corpusminder
   (`https://corpusminder.oconeco.com`, behind Cloudflare Access) one swarm's desk, set

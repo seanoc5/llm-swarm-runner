@@ -2,7 +2,7 @@
 #
 # coord-deploy.sh — a coordinator redeploys ITS OWN app, with the guards (issue #1169).
 #
-#   coord-deploy.sh run m [--dry-run] [--project DIR]
+#   coord-deploy.sh run m [--commit SHA40] [--dry-run] [--project DIR]
 #   coord-deploy.sh run k --commit SHA --approval <cminder_answer inbox file> [--dry-run] [--project DIR]
 #   coord-deploy.sh suggest --commit SHA --result TEXT [--url U] [--project DIR]
 #
@@ -19,9 +19,10 @@
 # Workers (Docker) never deploy: the script refuses inside a container.
 #
 # Knobs: SWARM_DEPLOY_APP, SWARM_DEPLOY_CMD (default /opt/work/sysadmin/deploy-app.sh;
-# called as: CMD <m|k> <app> [--dry-run]; it waits for healthy and rolls back itself),
+# called as: CMD <m|k> <app> [--commit=<40-char SHA>] [--dry-run]; it waits for healthy and rolls back itself),
 # SWARM_DEPLOY_STATUS_CMD (called as: CMD <m|k> <app>; prints the deployed commit and
-# exits 0 when the app is healthy. Needed by `suggest` for its --check).
+# exits 0 when the app is healthy. Needed by `suggest` for its --check, and by `run k`,
+# which refuses unless minti9 reports exactly the approved 40-char commit).
 #
 # Prints the deploy script's output, then one line: DEPLOY RESULT: verified | rolled-back | failed.
 set -uo pipefail
@@ -62,7 +63,8 @@ run)
     case "$target" in m|k) ;; *) die "target is m (minti9) or k (kdeyoga), not '${target}'" ;; esac
     if [ "$target" = k ]; then
         [ -n "$approval" ] && [ -n "$commit" ] || die "kdeyoga needs the operator's approval of one commit: file a Restart suggested item (suggest), then pass --commit SHA --approval <the cminder_answer inbox file>"
-        [[ "$commit" =~ ^[0-9a-f]{7,40}$ ]] || die "--commit must be a hex SHA"
+        [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "kdeyoga needs --commit as the full 40-character SHA (a short one can match another build)"
+        [ -n "${SWARM_DEPLOY_STATUS_CMD:-}" ] || die "SWARM_DEPLOY_STATUS_CMD is not set: cannot confirm minti9 runs ${commit:0:9}"
         case "$(basename "$approval")" in *-cminder_answer-*.md) ;; *) die "--approval must be a *-cminder_answer-* inbox file (an operator instruction); a cminder_info file is not approval" ;; esac
         [ -f "$approval" ] || die "approval file $approval not found"
         label="$(sed -n 's/^Operator answer from corpusminder to needs-you item \([^ ]*\) .*/\1/p' "$approval")"; label="${label%%$'\n'*}"
@@ -77,8 +79,13 @@ run)
         used="$project/.swarm/deploy-approvals-used"
         ! grep -qxF "$(basename "$approval")" "$used" 2>/dev/null || die "approval $(basename "$approval") was already used"
     fi
+    if [ "$target" = k ]; then
+        m_sha="$("$SWARM_DEPLOY_STATUS_CMD" m "$app" 2>/dev/null)" || m_sha=""
+        [ "$m_sha" = "$commit" ] || die "minti9 does not run ${commit:0:9} (status says '${m_sha:0:40}'): deploy it there first; not deploying to kdeyoga"
+    fi
     [ -x "$deploy_cmd" ] || die "deploy script $deploy_cmd is not executable here (it lives on the host, not in a worker container)"
-    args=("$target" "$app"); [ "$dry" = 0 ] || args+=(--dry-run)
+    [ "$target" = m ] && [ -n "$commit" ] && { [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "--commit must be the full 40-character SHA"; }
+    args=("$target" "$app"); [ -z "$commit" ] || args+=("--commit=$commit"); [ "$dry" = 0 ] || args+=(--dry-run)
     out="$("$deploy_cmd" "${args[@]}" 2>&1)"; ec=$?
     printf '%s\n' "$out"
     [ "$target" != k ] || [ "$dry" = 1 ] || printf '%s\n' "$(basename "$approval")" >> "$project/.swarm/deploy-approvals-used"

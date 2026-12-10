@@ -23,6 +23,12 @@ echo healthy
 STUB
 chmod +x "$T/deploy.sh"
 export SWARM_DEPLOY_CMD="$T/deploy.sh"
+FULL=abc1234ff0000000000000000000000000000000
+cat > "$T/status.sh" <<STUB
+#!/usr/bin/env bash
+[ "\$1" = m ] && echo "\${MINTI_SHA-$FULL}" || echo 0000000
+STUB
+chmod +x "$T/status.sh"
 run() { "$CD" "$@" --project "$P" 2>&1 || true; }
 calls() { wc -l < "$CALLS" | tr -d ' '; }
 
@@ -30,45 +36,52 @@ check "no SWARM_DEPLOY_APP: refused, nothing run" "0 1" "$(run run m >/dev/null;
 echo 'SWARM_DEPLOY_APP=fand-app' > "$P/.swarm/.env"
 check "an app argument is refused (own app only)" "1" "$(run run m corpusminder | grep -c 'unknown argument corpusminder')"
 check "minti9 deploys the own app with no approval" "m fand-app 1" "$(run run m >/dev/null; sed -n 1p "$CALLS") $(calls)"
+check "m passes --commit through when given" "m fand-app --commit=$FULL" "$(: > "$CALLS"; run run m --commit $FULL >/dev/null; sed -n 1p "$CALLS")"
+check "m refuses a short SHA" "1" "$(run run m --commit abc12 | grep -c 'full 40-character')"
+: > "$CALLS"
 check "minti9 result line says verified" "1" "$(run run m | grep -c 'DEPLOY RESULT: verified')"
 : > "$CALLS"
 check "a failed minti9 deploy reports rolled-back" "1" "$(DEPLOY_FAIL=1 run run m | grep -c 'DEPLOY RESULT: rolled-back')"
 : > "$CALLS"
+export SWARM_DEPLOY_STATUS_CMD="$T/status.sh"
 check "kdeyoga without --approval: refused" "0 1" "$(run run k >/dev/null; calls) $(run run k | grep -c 'needs the operator')"
 printf '%s\n' '{"label":"R1","kind":"decision","title":"Restart suggested: fand-app on kdeyoga (commit abc1234ff)","done":false}' \
                '{"label":"R2","kind":"decision","title":"Restart suggested: corpusminder on kdeyoga (commit abc1234ff)","done":false}' > "$P/.swarm/needs-you.jsonl"
 ans() { printf 'Operator answer from corpusminder to needs-you item %s ("t", corpusminder item 1), by user 7 (forum role FORUM_ADMIN). This is an instruction from the operator:\n\napprove\n' "$2" > "$IN/$1"; }
 ans 20261209T000000Z-cminder_info-1-0001.md R1
-check "an info file is not approval" "1" "$(run run k --commit abc1234ff --approval "$IN/20261209T000000Z-cminder_info-1-0001.md" | grep -c 'not approval')"
+check "an info file is not approval" "1" "$(run run k --commit $FULL --approval "$IN/20261209T000000Z-cminder_info-1-0001.md" | grep -c 'not approval')"
 ans 20261209T000001Z-cminder_answer-1-0002.md R2
-check "approval for another app's item is refused" "1" "$(run run k --commit abc1234ff --approval "$IN/20261209T000001Z-cminder_answer-1-0002.md" | grep -c 'not an open Restart suggested item for fand-app')"
+check "approval for another app's item is refused" "1" "$(run run k --commit $FULL --approval "$IN/20261209T000001Z-cminder_answer-1-0002.md" | grep -c 'not an open Restart suggested item for fand-app')"
 check "nothing ran so far" "0" "$(calls)"
 ans 20261209T000009Z-cminder_answer-1-0009.md R1; sed -i 's/^approve$/no, not yet/' "$IN/20261209T000009Z-cminder_answer-1-0009.md"
-check "an operator 'no' is not approval" "1 0" "$(run run k --commit abc1234ff --approval "$IN/20261209T000009Z-cminder_answer-1-0009.md" | grep -c 'not a plain approval') $(calls)"
+check "an operator 'no' is not approval" "1 0" "$(run run k --commit $FULL --approval "$IN/20261209T000009Z-cminder_answer-1-0009.md" | grep -c 'not a plain approval') $(calls)"
 ans 20261209T000007Z-cminder_answer-1-0007.md R1
-check "approval for a different commit is refused" "1 0" "$(run run k --commit deadbeef1 --approval "$IN/20261209T000007Z-cminder_answer-1-0007.md" | grep -c "different commit") $(calls)"
+check "approval for a different commit is refused" "1 0" "$(run run k --commit deadbeef10000000000000000000000000000000 --approval "$IN/20261209T000007Z-cminder_answer-1-0007.md" | grep -c "different commit") $(calls)"
 ans 20261209T000008Z-cminder_answer-1-0008.md R3
 printf '%s\n' '{"label":"R3","kind":"decision","title":"Restart suggested: fand-app on kdeyoga (commit abc1234ff)","done":true}' >> "$P/.swarm/needs-you.jsonl"
-check "an answer to a closed item is not approval" "1" "$(run run k --commit abc1234ff --approval "$IN/20261209T000008Z-cminder_answer-1-0008.md" | grep -c 'not an open Restart suggested')"
+check "an answer to a closed item is not approval" "1" "$(run run k --commit $FULL --approval "$IN/20261209T000008Z-cminder_answer-1-0008.md" | grep -c 'not an open Restart suggested')"
 ans 20261209T000002Z-cminder_answer-1-0003.md R1
-check "dry-run on k with approval runs the stub with --dry-run" "k fand-app --dry-run" "$(run run k --commit abc1234ff --dry-run --approval "$IN/20261209T000002Z-cminder_answer-1-0003.md" >/dev/null; sed -n 1p "$CALLS")"
+: > "$CALLS"
+check "a short SHA is refused on k" "1 0" "$(run run k --commit abc1234ff --approval "$IN/20261209T000002Z-cminder_answer-1-0003.md" | grep -c 'full 40-character') $(calls)"
+check "k is refused when minti9 runs another SHA" "1 0" "$(MINTI_SHA=1111111111111111111111111111111111111111 run run k --commit $FULL --approval "$IN/20261209T000002Z-cminder_answer-1-0003.md" | grep -c 'minti9 does not run') $(calls)"
+check "k is refused when minti9 status prints nothing" "1 0" "$(MINTI_SHA= run run k --commit $FULL --approval "$IN/20261209T000002Z-cminder_answer-1-0003.md" | grep -c 'minti9 does not run') $(calls)"
+check "dry-run on k with approval runs the stub with --dry-run" "k fand-app --commit=$FULL --dry-run" "$(run run k --commit $FULL --dry-run --approval "$IN/20261209T000002Z-cminder_answer-1-0003.md" >/dev/null; sed -n 1p "$CALLS")"
 check "...and does not spend the approval" "0" "$(cat "$P/.swarm/deploy-approvals-used" 2>/dev/null | wc -l | tr -d " ")"
 : > "$CALLS"
-check "k with a valid approval deploys" "k fand-app 1" "$(run run k --commit abc1234ff --approval "$IN/20261209T000002Z-cminder_answer-1-0003.md" >/dev/null; sed -n 1p "$CALLS") $(calls)"
-check "the same approval cannot be used twice" "1" "$(run run k --commit abc1234ff --approval "$IN/20261209T000002Z-cminder_answer-1-0003.md" | grep -c 'already used')"
+check "k with a valid approval deploys" "k fand-app --commit=$FULL 1" "$(run run k --commit $FULL --approval "$IN/20261209T000002Z-cminder_answer-1-0003.md" >/dev/null; sed -n 1p "$CALLS") $(calls)"
+check "k passes the approved commit through to the deploy script" "k fand-app --commit=$FULL" "$(sed -n 1p "$CALLS")"
+check "the same approval cannot be used twice" "1" "$(run run k --commit $FULL --approval "$IN/20261209T000002Z-cminder_answer-1-0003.md" | grep -c 'already used')"
 check "workers (container) never deploy" "1" "$(COORD_DEPLOY_IN_CONTAINER=1 run run m | grep -c 'workers never deploy')"
-check "suggest without a status command is refused" "1" "$(run suggest --commit abc1234ff --result ok | grep -c 'SWARM_DEPLOY_STATUS_CMD is not set')"
-cat > "$T/status.sh" <<STUB
-#!/usr/bin/env bash
-[ "\$1" = m ] && echo abc1234ff || echo 0000000
-STUB
-chmod +x "$T/status.sh"; export SWARM_DEPLOY_STATUS_CMD="$T/status.sh"
+check "k without a status command is refused" "1" "$(SWARM_DEPLOY_STATUS_CMD= run run k --commit $FULL --approval x | grep -c 'SWARM_DEPLOY_STATUS_CMD is not set')"
+unset SWARM_DEPLOY_STATUS_CMD
+check "suggest without a status command is refused" "1" "$(run suggest --commit $FULL --result ok | grep -c 'SWARM_DEPLOY_STATUS_CMD is not set')"
+export SWARM_DEPLOY_STATUS_CMD="$T/status.sh"
 rm -f "$P/.swarm/needs-you.jsonl"
-run suggest --commit abc1234ff --result "minti9 healthy" >/dev/null
+run suggest --commit $FULL --result "minti9 healthy" >/dev/null
 check "suggest files one decision item titled Restart suggested for the own app" "decision Restart suggested: fand-app on kdeyoga (commit abc1234ff)" \
     "$(jq -r '"\(.kind) \(.title)"' "$P/.swarm/needs-you.jsonl")"
 check "...and its check passes while minti9 is on the commit and kdeyoga is not" "0" "$(jq -r .checkResult "$P/.swarm/needs-you.jsonl")"
 rm -f "$P/.swarm/needs-you.jsonl"
-printf '#!/usr/bin/env bash\necho abc1234ff\n' > "$T/status-same.sh"; chmod +x "$T/status-same.sh"
-SWARM_DEPLOY_STATUS_CMD="$T/status-same.sh" run suggest --commit abc1234ff --result x >/dev/null
+printf '#!/usr/bin/env bash\necho $FULL\n' > "$T/status-same.sh"; chmod +x "$T/status-same.sh"
+SWARM_DEPLOY_STATUS_CMD="$T/status-same.sh" run suggest --commit $FULL --result x >/dev/null
 check "suggest files nothing when kdeyoga already runs the commit" "0" "$(cat "$P/.swarm/needs-you.jsonl" 2>/dev/null | wc -l | tr -d ' ')"
