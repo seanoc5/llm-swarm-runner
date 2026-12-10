@@ -25,9 +25,11 @@
 # which refuses unless minti9 reports exactly the approved 40-char commit).
 #
 # Prints the deploy script's output, then one line: DEPLOY RESULT: verified | rolled-back | failed.
-# rolled-back needs the host script's rollback line "==> rolling <app> on <host> back to <bak>" and no "NOT roll"
-# line; "failed to start ... rolling back" alone, "left running, NOT rolled back", "NOT rolling back" and
-# anything unrecognised are failed.
+# rolled-back needs the host script's rollback line "==> rolling <app> on <host> back to <bak>" (printed BEFORE it
+# copies the jar and restarts), then a verify "OK (http ...)" line AFTER it (the old build is live), and no "NOT roll"
+# line. A rollback line with a FAILED verify or nothing after it (the rollback itself failed), an OK that only
+# precedes the rollback line (the first deploy's own verify), "failed to start ... rolling back" alone,
+# "left running, NOT rolled back", "NOT rolling back" and anything unrecognised are failed.
 set -uo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -93,7 +95,7 @@ run)
     printf '%s\n' "$out"
     [ "$target" != k ] || [ "$dry" = 1 ] || printf '%s\n' "$(basename "$approval")" >> "$project/.swarm/deploy-approvals-used"
     if [ "$ec" = 0 ]; then echo "DEPLOY RESULT: verified ($target $app)"
-    elif grep -qE '==> rolling [^[:space:]]+ on [^[:space:]]+ back to ' <<<"$out" && ! grep -qE 'NOT roll' <<<"$out"; then echo "DEPLOY RESULT: rolled-back ($target $app, exit $ec)"
+    elif ! grep -qE 'NOT roll' <<<"$out" && awk '/==> rolling [^[:space:]]+ on [^[:space:]]+ back to /{ok=0; seen=1; next} seen && /^[[:space:]]*OK \(http/{ok=1} END{exit !ok}' <<<"$out"; then echo "DEPLOY RESULT: rolled-back ($target $app, exit $ec)"
     else echo "DEPLOY RESULT: failed ($target $app, exit $ec)"; fi
     exit "$ec"
     ;;

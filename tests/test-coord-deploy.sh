@@ -46,12 +46,17 @@ L287='12:00:02 ==> rolling myapp on minti9 back to /opt/bak/myapp-1'
 L259='12:00:03 !! myapp on minti9 is still migrating — left running, NOT rolled back'
 L242='STILL MIGRATING at the 600s cap — NOT rolling back.'
 res() { DEPLOY_FAIL=1 DEPLOY_OUT="$1" run run m | grep -o 'DEPLOY RESULT: [a-z-]*'; }
-check "line 262 + 287 (real rollback) reports rolled-back" "DEPLOY RESULT: rolled-back" "$(res "$L262"$'\n'"$L287")"
-check "line 287 alone reports rolled-back" "DEPLOY RESULT: rolled-back" "$(res "$L287")"
+OKL='  OK (http 200, 12s)'
+FAILL='  FAILED (crashed or crash-looping) — last log:'
+check "line 262 + 287 + OK (real rollback, old build live) reports rolled-back" "DEPLOY RESULT: rolled-back" "$(res "$L262"$'\n'"$L287"$'\n'"$OKL")"
+check "287 then OK reports rolled-back" "DEPLOY RESULT: rolled-back" "$(res "$L287"$'\n'"$OKL")"
+check "287 then FAILED (crashed) is failed" "DEPLOY RESULT: failed" "$(res "$L287"$'\n'"$FAILL")"
+check "287 with nothing after it is failed" "DEPLOY RESULT: failed" "$(res "$L287")"
+check "an OK only BEFORE 287 is failed" "DEPLOY RESULT: failed" "$(res "$OKL"$'\n'"$L287")"
+check "287 then OK then NOT roll is failed" "DEPLOY RESULT: failed" "$(res "$L287"$'\n'"$OKL"$'\n'"$L242")"
 check "line 262 alone ('rolling back' announcement) is failed" "DEPLOY RESULT: failed" "$(res "$L262")"
 check "line 259 (still migrating, NOT rolled back) is failed" "DEPLOY RESULT: failed" "$(res "$L259")"
 check "line 242 (cap, NOT rolling back) is failed" "DEPLOY RESULT: failed" "$(res "$L242")"
-check "287 plus a NOT roll line is failed" "DEPLOY RESULT: failed" "$(res "$L287"$'\n'"$L242")"
 check "no rollback output at all is failed" "DEPLOY RESULT: failed" "$(res "boom")"
 : > "$CALLS"
 export SWARM_DEPLOY_STATUS_CMD="$T/status.sh"
