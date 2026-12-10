@@ -498,6 +498,8 @@ Runs inside the worker sandbox. In **interactive mode** (default), between tasks
 
 The `check_*` fields are the **executed acceptance check** (concept adopted from ringer — see [`ringer-adoptions.md`](ringer-adoptions.md)): after the agent exits, the listener runs a per-issue check command and a task is `outcome: ok` only when both the agent exit code *and* the check exit code are 0. All three fields are `null` when no check is configured (resolution order: `<!-- SWARM_CHECK: <cmd> -->` marker in the brief → `.swarm/check.sh` in the worktree → `WORKER_CHECK_CMD` env). Full check output is archived at `done/<id>.check.log`. On check failure the listener re-dispatches the agent **once** with the failure output injected into the prompt and re-runs the check (`retried: true`; first attempt's output kept at `done/<id>.check.attempt1.log`; disable with `WORKER_CHECK_RETRY=0`).
 
+**Project post-merge hook** (issue #1185): after `swarm-merge.sh` fast-forwards the project checkout (`[ff]` succeeds), it runs an executable `<project>/.swarm/post-merge.sh` from that checkout with the merged PR number as `$1` (e.g. fand-etl refreshing status tables built from files the PR changed). The merge stays successful whatever the hook does; a non-zero exit or a timeout (`SWARM_POST_MERGE_TIMEOUT_SECS`, default 300) prints a red `[post-merge] FAILED` line to stderr. A non-executable hook is skipped with a warning. The file is on the `--auto-high` protected-paths list, since it runs unattended on the host.
+
 `status/<id>.json` is the worker's own hand-off signal — written by
 the worker (not the listener) immediately after opening a PR, or on
 reaching a terminal no-PR state (`blocked`, `done-no-pr`), so the

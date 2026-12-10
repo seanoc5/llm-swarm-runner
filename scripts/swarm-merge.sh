@@ -1589,6 +1589,29 @@ fi
 echo "[6/6] running local-branch sweep…"
 run_sweep
 
+# issue #1185: optional project hook. After [ff] succeeds, run an executable
+# <project>/.swarm/post-merge.sh from the main checkout with the PR number as
+# $1 (e.g. to refresh tables built from files the PR changed). Never changes the
+# merge's exit status; a failure or timeout is reported loudly instead.
+# SWARM_POST_MERGE_TIMEOUT_SECS (default 300) bounds it.
+run_post_merge_hook() {
+  local dir="$1" pr="$2" hook rc=0
+  hook="$dir/.swarm/post-merge.sh"
+  [ -f "$hook" ] || return 0
+  if [ ! -x "$hook" ]; then
+    echo "[post-merge] $(c_amber "⚠ $hook exists but is not executable — skipped (chmod +x it)")"
+    return 0
+  fi
+  echo "[post-merge] running .swarm/post-merge.sh $pr…"
+  (cd "$dir" && timeout "${SWARM_POST_MERGE_TIMEOUT_SECS:-300}" "$hook" "$pr") || rc=$?
+  if [ "$rc" = 0 ]; then
+    echo "[post-merge] exit 0 ✓"
+  else
+    echo "[post-merge] $(c_red "✗ FAILED (exit $rc$([ "$rc" = 124 ] && echo ', timed out')) — PR #$pr IS merged; the project's post-merge refresh did not complete. Run $hook $pr by hand.")" >&2
+  fi
+  return 0
+}
+
 # issue #641: a merge makes the project checkout stale by one commit; nothing
 # else fast-forwards it, so workers/watchers would keep running pre-fix scripts.
 # Best effort: never changes the exit status, warns when it cannot update.
@@ -1597,6 +1620,9 @@ if [ "$HOUSEKEEP_ONLY" != 1 ] && [ -n "$PR_NUM" ] && [ -f "$SCRIPT_DIR/_checkout
   . "$SCRIPT_DIR/_checkout-staleness.sh"
   if FF_MSG="$(checkout_ff_to_origin "$MAIN_WT")"; then
     echo "[ff] $FF_MSG"
+    # issue #1185: the project's own refresh step, only once its checkout is
+    # current (a stale checkout would run the old hook against old files).
+    run_post_merge_hook "$MAIN_WT" "$PR_NUM"
   else
     echo "[ff] $(c_amber "⚠ $FF_MSG")"
   fi
