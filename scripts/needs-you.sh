@@ -4,7 +4,8 @@
 #
 #   needs-you.sh add --title T --background B --do D [--kind decision|todo]
 #                    [--risk R] [--rec TEXT] [--default TEXT] [--url U] [--claim TEXT] (--check CMD | --check-source operator) [--project DIR]
-#   needs-you.sh done <label> [--project DIR]
+#   needs-you.sh done <label> [--resolution TEXT] [--followup URL]... [--project DIR]
+#   needs-you.sh find <label> [--project DIR]   # item + resolution + follow-ups, done items included
 #   needs-you.sh verify <label> [--claim TEXT] [--project DIR]
 #                      (exit 4 = the label is already closed: not a passed check)
 #   needs-you.sh render [--json] [--write] [--project DIR]
@@ -44,6 +45,12 @@
 # (last digits + letter, prefix optional: 42a, ui42a) when exactly one open item matches;
 # several matches are listed and the exit is 1. Old labels keep working; no migration.
 #
+# Outcome (issue #1172): `done --resolution TEXT --followup URL` (--followup repeats) stores the
+# operator's answer and the issue/PR links the answer produced on the item, so a label (A13) leads
+# to its outcome. The corpusminder backend PATCHes them into the item's swarm_fields (resolution,
+# followups) and posts them as a comment. A follow-up issue/PR body carries `Needs-you: <label>
+# (<swarm>)` so the link works from the other side too. `find <label>` prints it all from the local store.
+#
 # Store: .swarm/needs-you.jsonl (one JSON object per item; done items stay,
 # marked, so a label is never reused). Every change rewrites the human copy
 # .swarm/needs-you.md (the file coord-hook.sh diffs). `render --json` prints the
@@ -74,7 +81,7 @@ SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LINT="$SELF_DIR/lint-coordinator-reply.sh"
 
 die() { echo "needs-you.sh: $*" >&2; exit 2; }
-usage() { sed -n '3,68p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,76p' "$0" | sed 's/^# \{0,1\}//'; }
 
 cmd="${1:-}"
 [ -n "$cmd" ] || { usage >&2; exit 2; }
@@ -82,7 +89,7 @@ case "$cmd" in -h|--help) usage; exit 0 ;; esac
 shift
 
 title=""; background=""; do_=""; kind="todo"; risk=""; rec=""; deflt=""; url=""; claim=""; check=""; check_source=""; project="${CLAUDE_PROJECT_DIR:-$PWD}"
-json=0; write=0; label=""
+json=0; write=0; label=""; resolution=""; followups=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --title)   title="${2-}"; shift 2 ;;
@@ -95,6 +102,8 @@ while [ $# -gt 0 ]; do
         --url)     url="${2-}"; shift 2 ;;
         --claim)   claim="${2-}"; shift 2 ;;
         --check)   check="${2-}"; shift 2 ;;
+        --resolution) resolution="${2-}"; shift 2 ;;
+        --followup) followups="${followups:+$followups$'\n'}${2-}"; shift 2 ;;
         --check-source) check_source="${2-}"; shift 2 ;;
         --project) project="${2-}"; shift 2 ;;
         --json)    json=1; shift ;;
@@ -423,18 +432,44 @@ case "$cmd" in
     done)
         [ -n "$label" ] || die "done needs a label (e.g. A1)"
         resolve_open "$label"
+        fu_json="$(printf '%s' "$followups" | jq -Rsc 'split("\n") | map(select(. != ""))')"
         tmp="$(mktemp -p "$swarm" .tmp.needs-you-store.XXXXXX)"
-        jq -c --arg l "$label" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            'if .label == $l then .done = true | .closed = $at else . end' "$store" > "$tmp" && mv -f "$tmp" "$store" \
+        jq -c --arg l "$label" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg res "$resolution" --argjson fu "$fu_json" \
+            'if .label == $l then .done = true | .closed = $at
+                | (if $res != "" then .resolution = $res else . end)
+                | (if ($fu | length) > 0 then .followups = ((.followups // []) + $fu | unique) else . end)
+             else . end' "$store" > "$tmp" && mv -f "$tmp" "$store" \
             || { rm -f "$tmp"; die "could not update $store"; }
         write_md
         if [ "$backend" = corpusminder ]; then
             cmid="$(jq -r --arg l "$label" 'select(.label == $l) | .cm_id // empty' "$store")"
             if [ -n "$cmid" ]; then
+                outcome="$(jq -c --arg l "$label" 'select(.label == $l) | {resolution: (.resolution // ""), followups: (.followups // [])}' "$store")"
+                if [ "$(jq -r '(.resolution != "") or (.followups | length > 0)' <<<"$outcome")" = true ]; then
+                    cm_api PATCH "/api/items/$cmid" "$(jq -c '{fields: (. | with_entries(select(.value != "" and .value != [])))}' <<<"$outcome")" >/dev/null 2>&1 \
+                        || echo "needs-you.sh: could not record the outcome on corpusminder item $cmid for $label; add it there by hand" >&2
+                    cm_api POST "/api/items/$cmid/comments" "$(jq -c --arg l "$label" '{body: ("Closed " + $l + "."
+                        + (if .resolution != "" then "\nResolution: " + .resolution else "" end)
+                        + (if (.followups | length) > 0 then "\nFollow-ups:\n" + (.followups | map("- " + .) | join("\n")) else "" end))}' <<<"$outcome")" >/dev/null 2>&1 \
+                        || echo "needs-you.sh: could not comment the outcome on corpusminder item $cmid for $label" >&2
+                fi
                 cm_api POST "/api/items/$cmid/complete" >/dev/null 2>&1 \
                     || echo "needs-you.sh: could not complete corpusminder item $cmid for $label; close it there by hand" >&2
             fi
         fi
+        ;;
+    find)
+        [ -n "$label" ] || die "find needs a label (e.g. A13)"
+        [ -s "$store" ] || die "no item $label"
+        lc="$(printf '%s' "$label" | tr '[:upper:]' '[:lower:]')"
+        found="$(jq -rs --arg l "$lc" '[.[] | select((.label | ascii_downcase) == $l)] | last // empty
+            | "\(.label) [\(if .done == true then "done " + (.closed // "") else "open" end)] \(.title)"
+            + (if (.url // "") != "" then "\n  Item: \(.url)" else "" end)
+            + (if (.cm_id // null) != null then "\n  corpusminder item: \(.cm_id)" else "" end)
+            + "\n  Resolution: \(if (.resolution // "") != "" then .resolution else "(none recorded)" end)"
+            + (if ((.followups // []) | length) > 0 then "\n  Follow-ups:" + ((.followups) | map("\n  - " + .) | join("")) else "\n  Follow-ups: (none recorded)" end)' "$store")"
+        [ -n "$found" ] || die "no item $label"
+        printf '%s\n' "$found"
         ;;
     check)
         # A hand-written list: a needs-you.md with no store, or one whose body

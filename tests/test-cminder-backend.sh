@@ -99,6 +99,18 @@ grep -q -- '- \*\*r9a\*\*' "$C/.swarm/needs-you.md" && got=yes || got=no
 check "the local copy is written too" "yes" "$got"
 "$NY" done r9a --project "$C"
 check "done completes the corpusminder item" "1" "$(cut -f1 "$CALLS" | grep -c 'POST .*cm.test/api/items/42/complete' || true)"
+# issue #1172: done records the answer and follow-up links; find prints them
+E="$T/e"; mkdir -p "$E/.swarm"
+"$NY" add --check-source operator --background "$BG" --project "$E" --title "Accept guidance" --do 'Say `accept`' >/dev/null
+: > "$CALLS"
+"$NY" done A1 --resolution "accept all 10" --followup https://github.com/o/ui/issues/213 --followup https://github.com/o/ui/pull/214 --project "$E"
+check "done stores the resolution" "accept all 10" "$(jq -r .resolution "$E/.swarm/needs-you.jsonl")"
+check "done stores both follow-ups" "2" "$(jq -r '.followups | length' "$E/.swarm/needs-you.jsonl")"
+check "PATCH carries resolution and followups in fields" "accept all 10|2" "$(grep -P 'PATCH .*cm.test/api/items/42\t' "$CALLS" | cut -f2 | jq -r '.fields | [.resolution, (.followups | length)] | join("|")')"
+check "a comment is posted with the follow-up URL" "1" "$(grep 'POST .*cm.test/api/items/42/comments' "$CALLS" | cut -f2 | jq -r .body | grep -c 'issues/213' || true)"
+"$NY" find a1 --project "$E" > "$T/find.out"
+check "find shows the resolution" "1" "$(grep -c 'Resolution: accept all 10' "$T/find.out")"
+check "find shows a follow-up" "1" "$(grep -c 'issues/213' "$T/find.out")"
 FAIL=1 "$NY" add --check-source operator --background "$BG" --project "$C" --title "Outage item" --do 'run `x`' >/dev/null 2>"$T/err" && ec=0 || ec=$?
 check "an outage does not fail add" "0" "$ec"
 check "...it warns" "1" "$(grep -c 'corpusminder filing failed' "$T/err")"
