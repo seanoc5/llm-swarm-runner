@@ -3,14 +3,14 @@
 # coord-deploy.sh — a coordinator redeploys ITS OWN app, with the guards (issue #1169).
 #
 #   coord-deploy.sh run m [--dry-run] [--project DIR]
-#   coord-deploy.sh run k --approval <cminder_answer inbox file> [--dry-run] [--project DIR]
+#   coord-deploy.sh run k --commit SHA --approval <cminder_answer inbox file> [--dry-run] [--project DIR]
 #   coord-deploy.sh suggest --commit SHA --result TEXT [--url U] [--project DIR]
 #
 # m = minti9 (dev): the coordinator may deploy without asking.
 # k = kdeyoga: only after the operator approved the "Restart suggested" item. The
 #     approval is the operator's answer (an Admin/Owner posting without an API key),
 #     which cminder-answers.sh delivers as a *-cminder_answer-* inbox file naming that
-#     item. A file that is not one of those, names no open restart item for this app, answers anything but approve/yes/go,
+#     item. The item names one commit and --commit must be it. A file that is not one of those, names no open restart item for this app or another commit, answers anything but approve/yes/go,
 #     has no plain yes in it, or was already used once, is refused.
 #
 # The app is never an argument: it is SWARM_DEPLOY_APP from <project>/.swarm/.env
@@ -61,7 +61,8 @@ case "$cmd" in
 run)
     case "$target" in m|k) ;; *) die "target is m (minti9) or k (kdeyoga), not '${target}'" ;; esac
     if [ "$target" = k ]; then
-        [ -n "$approval" ] || die "kdeyoga needs the operator's approval: file a Restart suggested item (suggest), then pass --approval <the cminder_answer inbox file>"
+        [ -n "$approval" ] && [ -n "$commit" ] || die "kdeyoga needs the operator's approval of one commit: file a Restart suggested item (suggest), then pass --commit SHA --approval <the cminder_answer inbox file>"
+        [[ "$commit" =~ ^[0-9a-f]{7,40}$ ]] || die "--commit must be a hex SHA"
         case "$(basename "$approval")" in *-cminder_answer-*.md) ;; *) die "--approval must be a *-cminder_answer-* inbox file (an operator instruction); a cminder_info file is not approval" ;; esac
         [ -f "$approval" ] || die "approval file $approval not found"
         label="$(sed -n 's/^Operator answer from corpusminder to needs-you item \([^ ]*\) .*/\1/p' "$approval")"; label="${label%%$'\n'*}"
@@ -69,6 +70,7 @@ run)
         [ -s "$store" ] || die "no needs-you store at $store"
         title="$(jq -r --arg l "$label" 'select(.label == $l and (.done | not)) | .title' "$store" | tail -n 1)"
         case "$title" in "Restart suggested: $app "*|"Restart suggested: $app") ;; *) die "item $label ('$title') is not an open Restart suggested item for $app" ;; esac
+        case "$title" in *"(commit ${commit:0:9})") ;; *) die "item $label ('$title') approves a different commit than ${commit:0:9}: not deploying" ;; esac
         # The operator's words must be a plain yes: "no", a question or anything else is not approval.
         reply="$(sed -n '/This is an instruction from the operator:$/,$p' "$approval" | sed '1d' | grep -v '^[[:space:]]*$' | sed -n 1p)"
         grep -qiE '^[[:space:]]*(approve[d]?|yes|y|go|ok|okay|deploy)[[:space:]]*[.!]?[[:space:]]*$' <<<"$reply" || die "the operator's answer ('$reply') is not a plain approval (approve / yes / go): not deploying"

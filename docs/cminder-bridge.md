@@ -200,8 +200,8 @@ host's `deploy-app.sh` (waits for healthy, rolls back by itself, one lock per ap
   called as `CMD <m|k> <app>`, printing the deployed commit). The operator answers it
   in the forum, from any network that reaches the forum. Only an Admin or Owner posting
   without an API key becomes an instruction (see "Answers back" above), arriving as a
-  `*-cminder_answer-*` inbox file. `coord-deploy.sh run k --approval <that file>` checks the
-  filename, that the file names an open "Restart suggested: <own app>" item, and that the
+  `*-cminder_answer-*` inbox file. `coord-deploy.sh run k --commit SHA --approval <that file>` checks the
+  filename, that the file names an open "Restart suggested: <own app>" item for that exact commit, that the operator's reply is a plain yes, and that the
   approval was not used before (`.swarm/deploy-approvals-used`), then deploys. A
   `cminder_info` file never counts. The coordinator then closes the item with the outcome.
 - **Off-LAN desk (not automated here).** To make kdeyoga's corpusminder
@@ -211,4 +211,5 @@ host's `deploy-app.sh` (waits for healthy, rolls back by itself, one lock per ap
   corpusminder-personal keeps holding that swarm's items too; one source of truth is the
   intent.
 - Prerequisite for the kdeyoga half: a dev-first gate in the host's deploy script
-  (seanoc5/sysadmin#63). Until then the approval is the only gate.
+  (seanoc5/sysadmin#63, still open). Do not rely on the kdeyoga path until #63 lands; until
+  then the operator's approval of that exact commit is the only gate.

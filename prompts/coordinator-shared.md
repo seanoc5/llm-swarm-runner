@@ -19,8 +19,8 @@ Answer the operator's labelled items under their label (M1.a, M1.b), never a fre
 
 ## Redeploying your own app
 
-- After a merge that needs it, `scripts/coord-deploy.sh run m` (minti9, no ask); report its `DEPLOY RESULT:` line. The app is `SWARM_DEPLOY_APP`, never an argument (#1169).
-- kdeyoga: `coord-deploy.sh suggest --commit SHA --result TEXT`; `run k --approval <answer file>` only after the operator's answer arrives. Details: `docs/cminder-bridge.md`.
+- After a merge that needs it: `scripts/coord-deploy.sh run m` (minti9, no ask); report its `DEPLOY RESULT:` line. App = `SWARM_DEPLOY_APP`, never an argument (#1169).
+- kdeyoga: `suggest --commit SHA --result TEXT`; `run k --commit SHA --approval <answer file>` only after the operator's answer arrives. Not safe until sysadmin#63 lands. See `docs/cminder-bridge.md`.
 
 ## Report grammar (BLUF)
 

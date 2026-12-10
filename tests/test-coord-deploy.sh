@@ -39,21 +39,23 @@ printf '%s\n' '{"label":"R1","kind":"decision","title":"Restart suggested: fand-
                '{"label":"R2","kind":"decision","title":"Restart suggested: corpusminder on kdeyoga (commit abc1234ff)","done":false}' > "$P/.swarm/needs-you.jsonl"
 ans() { printf 'Operator answer from corpusminder to needs-you item %s ("t", corpusminder item 1), by user 7 (forum role FORUM_ADMIN). This is an instruction from the operator:\n\napprove\n' "$2" > "$IN/$1"; }
 ans 20261209T000000Z-cminder_info-1-0001.md R1
-check "an info file is not approval" "1" "$(run run k --approval "$IN/20261209T000000Z-cminder_info-1-0001.md" | grep -c 'not approval')"
+check "an info file is not approval" "1" "$(run run k --commit abc1234ff --approval "$IN/20261209T000000Z-cminder_info-1-0001.md" | grep -c 'not approval')"
 ans 20261209T000001Z-cminder_answer-1-0002.md R2
-check "approval for another app's item is refused" "1" "$(run run k --approval "$IN/20261209T000001Z-cminder_answer-1-0002.md" | grep -c 'not an open Restart suggested item for fand-app')"
+check "approval for another app's item is refused" "1" "$(run run k --commit abc1234ff --approval "$IN/20261209T000001Z-cminder_answer-1-0002.md" | grep -c 'not an open Restart suggested item for fand-app')"
 check "nothing ran so far" "0" "$(calls)"
 ans 20261209T000009Z-cminder_answer-1-0009.md R1; sed -i 's/^approve$/no, not yet/' "$IN/20261209T000009Z-cminder_answer-1-0009.md"
-check "an operator 'no' is not approval" "1 0" "$(run run k --approval "$IN/20261209T000009Z-cminder_answer-1-0009.md" | grep -c 'not a plain approval') $(calls)"
+check "an operator 'no' is not approval" "1 0" "$(run run k --commit abc1234ff --approval "$IN/20261209T000009Z-cminder_answer-1-0009.md" | grep -c 'not a plain approval') $(calls)"
+ans 20261209T000007Z-cminder_answer-1-0007.md R1
+check "approval for a different commit is refused" "1 0" "$(run run k --commit deadbeef1 --approval "$IN/20261209T000007Z-cminder_answer-1-0007.md" | grep -c "different commit") $(calls)"
 ans 20261209T000008Z-cminder_answer-1-0008.md R3
 printf '%s\n' '{"label":"R3","kind":"decision","title":"Restart suggested: fand-app on kdeyoga (commit abc1234ff)","done":true}' >> "$P/.swarm/needs-you.jsonl"
-check "an answer to a closed item is not approval" "1" "$(run run k --approval "$IN/20261209T000008Z-cminder_answer-1-0008.md" | grep -c 'not an open Restart suggested')"
+check "an answer to a closed item is not approval" "1" "$(run run k --commit abc1234ff --approval "$IN/20261209T000008Z-cminder_answer-1-0008.md" | grep -c 'not an open Restart suggested')"
 ans 20261209T000002Z-cminder_answer-1-0003.md R1
-check "dry-run on k with approval runs the stub with --dry-run" "k fand-app --dry-run" "$(run run k --dry-run --approval "$IN/20261209T000002Z-cminder_answer-1-0003.md" >/dev/null; sed -n 1p "$CALLS")"
+check "dry-run on k with approval runs the stub with --dry-run" "k fand-app --dry-run" "$(run run k --commit abc1234ff --dry-run --approval "$IN/20261209T000002Z-cminder_answer-1-0003.md" >/dev/null; sed -n 1p "$CALLS")"
 check "...and does not spend the approval" "0" "$(cat "$P/.swarm/deploy-approvals-used" 2>/dev/null | wc -l | tr -d " ")"
 : > "$CALLS"
-check "k with a valid approval deploys" "k fand-app 1" "$(run run k --approval "$IN/20261209T000002Z-cminder_answer-1-0003.md" >/dev/null; sed -n 1p "$CALLS") $(calls)"
-check "the same approval cannot be used twice" "1" "$(run run k --approval "$IN/20261209T000002Z-cminder_answer-1-0003.md" | grep -c 'already used')"
+check "k with a valid approval deploys" "k fand-app 1" "$(run run k --commit abc1234ff --approval "$IN/20261209T000002Z-cminder_answer-1-0003.md" >/dev/null; sed -n 1p "$CALLS") $(calls)"
+check "the same approval cannot be used twice" "1" "$(run run k --commit abc1234ff --approval "$IN/20261209T000002Z-cminder_answer-1-0003.md" | grep -c 'already used')"
 check "workers (container) never deploy" "1" "$(COORD_DEPLOY_IN_CONTAINER=1 run run m | grep -c 'workers never deploy')"
 check "suggest without a status command is refused" "1" "$(run suggest --commit abc1234ff --result ok | grep -c 'SWARM_DEPLOY_STATUS_CMD is not set')"
 cat > "$T/status.sh" <<STUB
