@@ -134,7 +134,7 @@ refresh_loop() {
         act="$(latest_action)"
         [ -n "$act" ] && [ "$act" != "$last" ] || continue
         last="$act"
-        signal_line --text "coordinator busy since $START_HM, $act"
+        signal_line --quiet --text "coordinator busy since $START_HM, $act"
     done
 }
 
@@ -234,7 +234,7 @@ else
          "$PROMPT")
 fi
 
-signal_line --text "coordinator busy since $START_HM"
+signal_line --quiet --text "coordinator busy since $START_HM"
 refresh_loop 9>&- >/dev/null 2>&1 </dev/null &
 REFRESH_PID=$!
 

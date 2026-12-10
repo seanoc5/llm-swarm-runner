@@ -20,6 +20,8 @@ cat > "$T/bin/tmux" <<STUB
 echo "\$*" >> "$T/tmux.log"
 case "\$1" in
     has-session) exit 0 ;;
+    set-option) if [ "\$4" = -u ]; then rm -f "$T/opt"; else printf '%s' "\${@:5}" > "$T/opt"; fi ;;
+    show-option) cat "$T/opt" 2>/dev/null ;;
     list-clients) echo /dev/pts/7; echo /dev/pts/8 ;;
 esac
 exit 0
@@ -67,9 +69,10 @@ COORD_WORK_RUN_CMD=true "$RUN" "$P" "go" >/dev/null 2>&1
 check "work run that changes nothing: no needs-you signal" "0" "$(log | grep -c '@swarm_signal needs you' || true)"
 
 # Issue #1181: busy line at start, refresh with the latest action, done/failed at the end.
+rm -f "$T/opt"
 printf '# Needs you\n' > "$P/.swarm/needs-you.md"; cp "$P/.swarm/needs-you.md" "$P/.swarm/needs-you.signaled"
 reset
-COORD_BUSY_REFRESH_SECS=1 COORD_WORK_RUN_CMD='sleep 0.3; echo "{\"command\":\"swarm-merge.sh 3700 --expect-head abc\"}"; sleep 2.5' "$RUN" "$P" "go" >/dev/null 2>&1
+rm -f "$T/opt"; COORD_BUSY_REFRESH_SECS=1 COORD_WORK_RUN_CMD='sleep 0.3; echo "{\"command\":\"swarm-merge.sh 3700 --expect-head abc\"}"; sleep 2.5' "$RUN" "$P" "go" >/dev/null 2>&1
 check "run start: busy line with local start time" "yes" \
     "$(log | grep -qE 'set-option -t llm-proj @swarm_signal coordinator busy since [0-9]{2}:[0-9]{2}$' && echo yes || echo no)"
 check "refresh: latest action from the run log" "yes" \
@@ -88,6 +91,14 @@ check "new Needs-you items replace the done line" "yes" \
 reset
 COORD_SIGNAL=0 COORD_WORK_RUN_CMD=true "$RUN" "$P" "go" >/dev/null 2>&1
 check "COORD_SIGNAL=0: no busy/done lines" "" "$(log)"
+
+# Review fix: an unread needs-you alert survives the next run's busy/done lines, and they never pop up or notify.
+reset; printf '# Needs you\n- **8a** 🟡 unread\n' > "$P/.swarm/needs-you.md"
+COORD_WORK_RUN_CMD=true "$RUN" "$P" "go" >/dev/null 2>&1   # run A: signals needs-you
+reset
+COORD_SIGNAL_NOTIFY_CMD='echo x >> '"$T"'/notified2' COORD_WORK_RUN_CMD=true "$RUN" "$P" "go" >/dev/null 2>&1   # run B: nothing new
+check "run B leaves the unread needs-you line alone" "0" "$(log | grep -c 'set-option .*@swarm_signal coordinator' || true)"
+check "busy/done lines: no popup, no notify cmd" "00" "$(log | grep -c '^display-message' || true)$(cat "$T/notified2" 2>/dev/null | wc -l)"
 
 # The operator's next message clears it.
 cat > "$T/hookin.json" <<<'{}'
