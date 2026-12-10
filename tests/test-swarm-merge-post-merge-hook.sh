@@ -79,21 +79,24 @@ cat > "$D/.swarm/post-merge.sh" <<HOOK
 #!/usr/bin/env bash
 echo "start \$1" >> "$SER"; sleep 1; echo "end \$1" >> "$SER"
 HOOK
-run_post_merge_hook "$D" 21 >/dev/null 2>&1
+run_post_merge_hook "$D" 21 >/dev/null 2>&1; sleep 0.3  # let 21 take the lock first (detached starts race)
 run_post_merge_hook "$D" 22 >/dev/null 2>&1
 wait_end 5   # runs so far: 7, 8, 9 + these two
 [ "$(tr '\n' ' ' < "$SER")" = "start 21 end 21 start 22 end 22 " ] || fail "hooks overlapped or reordered: $(tr '\n' ' ' < "$SER")"
 grep -q 'merge.post_hook  *pr=22 rc=0' "$EVENTS_LOG" || fail "second queued hook did not run to rc=0"
 ok "back-to-back hooks are serialized: the second waits, then runs"
 
-# A held lock past the wait budget: rc=75, logged, inbox note, hook not run.
+# No lock-wait timeout: three back-to-back merges with a hook slower than the
+# per-run limit's half all run, in order (the third waits ~3s behind two 1.5s
+# runs, longer than the 2s limit an old limit-sized wait would allow).
 : > "$SER"
-( flock 9; sleep 4 ) 9>"$D/.swarm/post-merge.lock" &
-holder=$!; sleep 0.3
-SWARM_POST_MERGE_TIMEOUT_SECS=1 SWARM_POST_MERGE_LOCK_MARGIN_SECS=0 run_post_merge_hook "$D" 23 >/dev/null 2>&1
-wait_end 6
-wait "$holder"
-grep -q 'merge.post_hook  *pr=23 rc=75' "$EVENTS_LOG" || fail "lock-wait timeout rc=75 not logged"
-[ ! -s "$SER" ] || fail "hook ran despite lock-wait timeout"
-grep -q 'lock wait timed out' "$D"/.swarm/coord-inbox/*post_hook_failed* || fail "lock timeout not in inbox note"
-ok "lock-wait timeout: rc=75 logged, inbox note written, hook skipped"
+cat > "$D/.swarm/post-merge.sh" <<HOOK
+#!/usr/bin/env bash
+echo "start \$1" >> "$SER"; sleep 1.5; echo "end \$1" >> "$SER"
+HOOK
+for n in 31 32 33; do SWARM_POST_MERGE_TIMEOUT_SECS=2 run_post_merge_hook "$D" $n >/dev/null 2>&1; sleep 0.3; done
+wait_end 8   # 5 earlier runs + these three
+[ "$(tr '\n' ' ' < "$SER")" = "start 31 end 31 start 32 end 32 start 33 end 33 " ] || fail "queued hooks dropped or reordered: $(tr '\n' ' ' < "$SER")"
+grep -q 'merge.post_hook  *pr=33 rc=0' "$EVENTS_LOG" || fail "third queued hook did not run to rc=0"
+! grep -q 'rc=75' "$EVENTS_LOG" || fail "a queued hook was dropped with rc=75"
+ok "three back-to-back hooks all run in order; no lock-wait timeout"

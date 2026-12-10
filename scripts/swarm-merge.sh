@@ -1598,10 +1598,11 @@ run_sweep
 # wrapper appends output to <project>/.swarm/post-merge.log, logs
 # merge.post_hook_started now and merge.post_hook pr=N rc=X when it ends, and on
 # a non-zero rc drops a note in the coordinator inbox. Runs are serialized per
-# checkout with flock on .swarm/post-merge.lock: a later merge waits (timeout +
-# SWARM_POST_MERGE_LOCK_MARGIN_SECS, default 10) rather than overlapping or being
-# skipped; a lock-wait timeout logs rc=75 and writes the failure note. Never changes the
-# merge's exit status.
+# checkout with flock on .swarm/post-merge.lock: a later merge waits, with no wait
+# limit, rather than overlapping or being skipped. The queue always drains because
+# every lock holder is capped by timeout -k 5 $limit; waiters are detached and cost
+# nothing. rc=75 now only means the lock file could not be opened. Never changes
+# the merge's exit status.
 run_post_merge_hook() {
   local dir="$1" pr="$2" hook plog
   hook="$dir/.swarm/post-merge.sh"
@@ -1615,16 +1616,16 @@ run_post_merge_hook() {
   echo "[post-merge] started .swarm/post-merge.sh $pr in the background (limit ${SWARM_POST_MERGE_TIMEOUT_SECS:-120}s); log: $plog"
   echo "[post-merge] the result lands in $EVENTS_LOG as merge.post_hook; a failure also writes a coordinator inbox note"
   setsid nohup bash -c '
-    dir=$1 pr=$2 hook=$3 limit=$4 events=$5 inbox=$6 plog=$7 lock=$8 margin=$9
+    dir=$1 pr=$2 hook=$3 limit=$4 events=$5 inbox=$6 plog=$7 lock=$8
     rc=0 why=""
     printf "=== %s post-merge pr=%s queued\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$pr"
     # Serialize per checkout: a second merge waits for the first hook (a refresh
     # must see the newer merge) instead of running alongside it or being skipped.
-    if exec 9>"$lock" && flock -w "$((limit + margin))" 9; then
+    if exec 9>"$lock" && flock 9; then
       printf "=== %s post-merge pr=%s start\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$pr"
       (cd "$dir" && timeout -k 5 "$limit" "$hook" "$pr") || rc=$?
     else
-      rc=75 why=", lock wait timed out"
+      rc=75 why=", lock unavailable"
     fi
     printf "=== %s post-merge pr=%s rc=%s\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$pr" "$rc"
     printf "%s  %-15s %s\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" merge.post_hook "pr=$pr rc=$rc log=$plog" >> "$events" 2>/dev/null
@@ -1634,7 +1635,7 @@ run_post_merge_hook() {
         > "$inbox/$(date -u +%Y%m%dT%H%M%SZ)-post_hook_failed-$$.md" 2>/dev/null
     fi
   ' _ "$dir" "$pr" "$hook" "${SWARM_POST_MERGE_TIMEOUT_SECS:-120}" "$EVENTS_LOG" \
-    "${COORD_INBOX_DIR:-$dir/.swarm/coord-inbox}" "$plog" "$dir/.swarm/post-merge.lock" "${SWARM_POST_MERGE_LOCK_MARGIN_SECS:-10}" >> "$plog" 2>&1 < /dev/null &
+    "${COORD_INBOX_DIR:-$dir/.swarm/coord-inbox}" "$plog" "$dir/.swarm/post-merge.lock" >> "$plog" 2>&1 < /dev/null &
   disown 2>/dev/null || true
   return 0
 }
