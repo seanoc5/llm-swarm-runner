@@ -15,7 +15,8 @@
 #
 #   Flaky failure: re-run the failed job on the same head
 #   (`gh run rerun <run-id> --failed`). Checks are grouped by workflow + job
-#   name and the latest attempt decides, so a re-run that passes clears the
+#   name and the latest attempt decides (a newer run that SKIPPED the job also
+#   supersedes earlier CANCELLED attempts, #1177), so a re-run that passes clears the
 #   failure; while the re-run is still going the failure still blocks. A new
 #   push clears it too (the gate only ever reads the current head).
 #
@@ -90,11 +91,17 @@ def ts: if (. // "") == "" then null else (try fromdateiso8601 catch null) end;
               elif $c == "CANCELLED" then
                   (if ((.startedAt // "") == "" or (.startedAt == .completedAt)) then "skip" else "fail" end)
               else "skip" end),
-      start: ((.startedAt // .completedAt) | ts), url: (.detailsUrl // "") }
-  end
-  | select(.state != "skip") ]
+      start: ((.startedAt // .completedAt) | ts), url: (.detailsUrl // ""),
+      canc: ((.conclusion // "" | ascii_upcase) == "CANCELLED") }
+  end ]
 | group_by(.key)
 | map( sort_by(.start // 0) as $g
+       | ([$g[] | select(.state != "skip")]) as $ran
+       | ($g[-1]) as $newest
+       # A newer attempt that skipped the job (e.g. docs-only second run) supersedes
+       # earlier CANCELLED attempts (replaced by concurrency, #1177); a real failure stays.
+       | (if $newest.state == "skip" then [$ran[] | select(.state == "fail" and (.canc // false | not))] else $ran end) as $g
+       | select($g | length > 0)
        | ($g[-1]) as $last
        | { name: $last.name, url: $last.url,
            verdict: (if $last.state == "fail" then "fail"
