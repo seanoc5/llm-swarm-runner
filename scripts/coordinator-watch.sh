@@ -11780,11 +11780,12 @@ coord_wake_retry_pass() {
 # the task finished, so an ok outcome beside it is a second inbox item that
 # says nothing new.
 outcome_fold_outbox_msg() {
-    local path="$1" task_id="$2" outbox
+    local path="$1" task_id="$2" outbox hits
     [ -n "$task_id" ] || return 0
     outbox="$(dirname "$(dirname "$path")")/outbox"
     [ -d "$outbox" ] || return 0
-    grep -lxF -- "task_id: $task_id" "$outbox"/*.md 2>/dev/null | head -n 1 || true
+    hits="$(grep -lxF -- "task_id: $task_id" "$outbox"/*.md 2>/dev/null || true)"
+    printf '%s' "${hits%%$'\n'*}"
 }
 
 # outcome_fold_into_inbox <outbox-msg> <outcome-path>
@@ -11793,8 +11794,9 @@ outcome_fold_outbox_msg() {
 # on_message wrote for <outbox-msg>. Returns 1 when no such item exists (not
 # written yet, or already archived); the caller then logs the fold only.
 outcome_fold_into_inbox() {
-    local msg="$1" path="$2" item
-    item="$(grep -lF -- "Triggering message: $msg" "$COORD_INBOX_DIR"/*.md 2>/dev/null | head -n 1 || true)"
+    local msg="$1" path="$2" item hits
+    hits="$(grep -lF -- "Triggering message: $msg" "$COORD_INBOX_DIR"/*.md 2>/dev/null || true)"
+    item="${hits%%$'\n'*}"
     [ -n "$item" ] || return 1
     printf 'outcome=ok path=%s\n' "$path" >> "$item" 2>/dev/null
 }
