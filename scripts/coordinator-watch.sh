@@ -11773,32 +11773,25 @@ coord_wake_retry_pass() {
 # Trigger logic — called when a NEW outcome JSON path is observed
 # outcome_fold_outbox_msg <ok-outcome-path> <task_id>
 #
-# (issue #1174) Prints the path of an UNPROCESSED outbox message from the same
-# worktree and task_id (frontmatter line `task_id: <id>`, exact match), or
-# nothing. Only outbox/*.md counts: archived messages live in outbox/processed/
-# and are not matched. A worker's ci-handoff fyi already tells the coordinator
-# the task finished, so an ok outcome beside it is a second inbox item that
-# says nothing new.
+# (issue #1174) Prints the path of an UNPROCESSED ci-handoff outbox message from
+# the same worktree and task_id (exact `task_id: <id>` frontmatter line plus a
+# `ci-handoff:` body line), but only while its coord-inbox item still sits
+# unarchived — otherwise nothing, and the outcome keeps its own item. A
+# decision-needed or other mid-task message never matches: it does not say the
+# task finished. Archived messages live in outbox/processed/ and are not matched.
 outcome_fold_outbox_msg() {
-    local path="$1" task_id="$2" outbox hits
+    local path="$1" task_id="$2" outbox hits f
     [ -n "$task_id" ] || return 0
     outbox="$(dirname "$(dirname "$path")")/outbox"
     [ -d "$outbox" ] || return 0
     hits="$(grep -lxF -- "task_id: $task_id" "$outbox"/*.md 2>/dev/null || true)"
-    printf '%s' "${hits%%$'\n'*}"
-}
-
-# outcome_fold_into_inbox <outbox-msg> <outcome-path>
-#
-# Appends one `outcome=ok path=<done json>` line to the coord-inbox item that
-# on_message wrote for <outbox-msg>. Returns 1 when no such item exists (not
-# written yet, or already archived); the caller then logs the fold only.
-outcome_fold_into_inbox() {
-    local msg="$1" path="$2" item hits
-    hits="$(grep -lF -- "Triggering message: $msg" "$COORD_INBOX_DIR"/*.md 2>/dev/null || true)"
-    item="${hits%%$'\n'*}"
-    [ -n "$item" ] || return 1
-    printf 'outcome=ok path=%s\n' "$path" >> "$item" 2>/dev/null
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        grep -q '^ci-handoff:' "$f" 2>/dev/null || continue
+        grep -qF -- "Triggering message: $f" "$COORD_INBOX_DIR"/*.md 2>/dev/null || continue
+        printf '%s' "$f"
+        return 0
+    done <<< "$hits"
 }
 
 on_outcome() {
@@ -11877,8 +11870,9 @@ on_outcome() {
     # This is also what fixes the "content existed nowhere but the failed
     # paste" gap a coord.wake.submit_failed used to leave (see this file's
     # own header comment): the payload is durable before any paste attempt.
-    # issue #1174: an ok outcome whose task already has an unprocessed outbox
-    # message (the ci-handoff fyi) gets no inbox item of its own — one item per
+    # issue #1174: an ok outcome whose task already has an unprocessed ci-handoff
+    # message with a live inbox item gets no inbox item of its own (the item is
+    # not edited: a touched file would be re-announced by the inbox poll) — one item per
     # finished task. The slot-freeing autoclose pass still runs; no doorbell,
     # because the outbox message's own wake covers it. Reverse order (outbox
     # arrives AFTER the ok outcome) is not merged: the outcome item is already
@@ -11886,7 +11880,6 @@ on_outcome() {
     local fold_msg=""
     [ "$outcome" = "ok" ] && [ "$ONCE" != "1" ] && fold_msg="$(outcome_fold_outbox_msg "$path" "$task_id")"
     if [ -n "$fold_msg" ] && [ "$DRY_RUN" != "1" ]; then
-        outcome_fold_into_inbox "$fold_msg" "$path" || true
         log_event watch.outcome_folded "task=$task_id issue=$issue msg=$fold_msg"
         echo "[$(date +%T)] outcome: $path — folded into outbox message $fold_msg, no separate inbox item"
         if [ "$WATCHER_AUTOCLOSE" = "1" ]; then

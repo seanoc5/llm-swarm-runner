@@ -59,13 +59,21 @@ outbox_msg() {   # <issue> <task_id>
         > "$TEST_DIR/wt-issue-$1/.swarm/tasks/outbox/20261210T000000Z-ci.md"
 }
 
+# the inbox item on_message would have written for the outbox message
+mkitem() {   # <issue>
+    mkdir -p "$INBOX_DIR"
+    printf 'prompt\n\nTriggering message: %s\n' "$TEST_DIR/wt-issue-$1/.swarm/tasks/outbox/20261210T000000Z-ci.md" \
+        > "$INBOX_DIR/20261210T000000Z-outbox-$1.md"
+}
+outcome_items() { find "$INBOX_DIR" -name '*-outcome-*.md' 2>/dev/null | wc -l | tr -d '[:space:]'; }
+
 # 1. ok outcome + outbox message for the same task -> no outcome inbox item.
-mkwt 911; outbox_msg 911 t911
+mkwt 911; outbox_msg 911 t911; mkitem 911
 echo '{"task_id":"t911","outcome":"ok"}' > "$TEST_DIR/wt-issue-911/.swarm/tasks/done/t911.ok.json"
 wait_for grep -qs "watch.outcome_folded task=t911" "$EVENTS_LOG" \
     || red "ok outcome with an outbox message was not folded. events: $(cat "$EVENTS_LOG")"
-[ "$(inbox_count)" = "0" ] || red "folded ok outcome still wrote an inbox item ($(inbox_count))"
-green "ok + outbox for the same task: folded, 0 inbox items"
+[ "$(outcome_items)" = "0" ] || red "folded ok outcome still wrote an outcome item"
+green "ok + ci-handoff for the same task: folded, 0 outcome items"
 
 # 2. err outcome + outbox message -> still its own item.
 mkwt 912; outbox_msg 912 t912
@@ -89,4 +97,21 @@ wait_for bash -c "[ \"\$(find '$INBOX_DIR' -name '*-outcome-*.md' | wc -l)\" -ge
     || red "ok outcome beside another task's outbox message was wrongly folded"
 green "outbox message for another task_id: not folded"
 
+# 5. decision-needed message (not a ci-handoff) for the same task does not fold.
+mkwt 915
+printf -- '---\nkind: decision-needed\ntask_id: t915\n---\nPick A or B\n' > "$TEST_DIR/wt-issue-915/.swarm/tasks/outbox/20261210T000000Z-d.md"
+mkitem 915
+echo '{"task_id":"t915","outcome":"ok"}' > "$TEST_DIR/wt-issue-915/.swarm/tasks/done/t915.ok.json"
+wait_for bash -c "[ \"\$(find '$INBOX_DIR' -name '*-outcome-*.md' | wc -l)\" -ge 4 ]" \
+    || red "ok outcome beside a decision-needed message was wrongly folded"
+green "decision-needed for the same task: not folded"
+
+# 6. ci-handoff whose inbox item is already archived does not fold.
+mkwt 916; outbox_msg 916 t916
+echo '{"task_id":"t916","outcome":"ok"}' > "$TEST_DIR/wt-issue-916/.swarm/tasks/done/t916.ok.json"
+wait_for bash -c "[ \"\$(find '$INBOX_DIR' -name '*-outcome-*.md' | wc -l)\" -ge 5 ]" \
+    || red "ok outcome whose outbox item is gone was wrongly folded"
+green "ci-handoff with no live inbox item: not folded"
+
 echo ""; green "All assertions passed (test-outcome-fold.sh)"
+
