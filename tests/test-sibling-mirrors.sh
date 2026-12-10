@@ -195,5 +195,8 @@ fi
 # Static: sandbox.sh mounts the mirror dir only, read-only, at /siblings/<repo>.
 grep -q '"-v" "\$_sib_path:/siblings/\$_sib_repo:ro"' "$ROOT/sandbox.sh" && ok "sandbox.sh mounts mirror :ro at /siblings/<repo>" || bad "sandbox.sh mount line missing"
 grep -q 'SIBLING_REPOS SWARM_MIRROR_DIR' "$ROOT/scripts/provision-worker.sh" && ok "provision-worker.sh passes SIBLING_* to the worker window" || bad "PASS_VARS missing SIBLING_*"
+for v in SIBLING_GEN_KEEP_SECS SIBLING_REFRESH_SECS SIBLING_SEARCH_DIRS; do
+  sed -n '/^    PASS_VARS=(/,/^    )/p' "$ROOT/scripts/provision-worker.sh" | tr ' ' '\n' | grep -qx "$v" && ok "PASS_VARS forwards $v to the window env" || bad "PASS_VARS missing $v"
+done
 
 exit $fail
