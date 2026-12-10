@@ -92,7 +92,8 @@ def ts: if (. // "") == "" then null else (try fromdateiso8601 catch null) end;
                   (if ((.startedAt // "") == "" or (.startedAt == .completedAt)) then "skip" else "fail" end)
               else "skip" end),
       start: ((.startedAt // .completedAt) | ts), url: (.detailsUrl // ""),
-      canc: ((.conclusion // "" | ascii_upcase) == "CANCELLED") }
+      canc: ((.conclusion // "" | ascii_upcase) == "CANCELLED"),
+      skipped: ((.conclusion // "" | ascii_upcase) == "SKIPPED") }
   end ]
 | group_by(.key)
 | map( sort_by(.start // 0) as $g
@@ -100,7 +101,7 @@ def ts: if (. // "") == "" then null else (try fromdateiso8601 catch null) end;
        | ($g[-1]) as $newest
        # A newer attempt that skipped the job (e.g. docs-only second run) supersedes
        # earlier CANCELLED attempts (replaced by concurrency, #1177); a real failure stays.
-       | (if $newest.state == "skip" then [$ran[] | select(.state == "fail" and (.canc // false | not))] else $ran end) as $g
+       | (if ($newest.skipped // false) then [$ran[] | select((.canc // false) | not)] else $ran end) as $g
        | select($g | length > 0)
        | ($g[-1]) as $last
        | { name: $last.name, url: $last.url,
