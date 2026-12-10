@@ -60,11 +60,34 @@ check "COORD_SIGNAL_NOTIFY_CMD gets the line" "hello" "$(cat "$T/notified" 2>/de
 printf '# Needs you\n- **9a** 🟡 only item\n' > "$P/.swarm/needs-you.md"; rm -f "$P/.swarm/needs-you.signaled"
 reset
 COORD_WORK_RUN_CMD='printf "%s\n" "- **9b** 🟡 added by the run" >> .swarm/needs-you.md' "$RUN" "$P" "go" >/dev/null 2>&1
-check "work run that adds an item: exactly one signal" "1" "$(log | grep -c 'set-option -t llm-proj @swarm_signal')"
+check "work run that adds an item: exactly one needs-you signal" "1" "$(log | grep -c 'set-option -t llm-proj @swarm_signal needs you')"
 check "...naming 2 new (the list had no snapshot yet)" "yes" "$(log | grep -qF 'needs you: 2 new, newest: 9b' && echo yes || echo no)"
 reset
 COORD_WORK_RUN_CMD=true "$RUN" "$P" "go" >/dev/null 2>&1
-check "work run that changes nothing: no signal" "" "$(log)"
+check "work run that changes nothing: no needs-you signal" "0" "$(log | grep -c '@swarm_signal needs you' || true)"
+
+# Issue #1181: busy line at start, refresh with the latest action, done/failed at the end.
+printf '# Needs you\n' > "$P/.swarm/needs-you.md"; cp "$P/.swarm/needs-you.md" "$P/.swarm/needs-you.signaled"
+reset
+COORD_BUSY_REFRESH_SECS=1 COORD_WORK_RUN_CMD='sleep 0.3; echo "{\"command\":\"swarm-merge.sh 3700 --expect-head abc\"}"; sleep 2.5' "$RUN" "$P" "go" >/dev/null 2>&1
+check "run start: busy line with local start time" "yes" \
+    "$(log | grep -qE 'set-option -t llm-proj @swarm_signal coordinator busy since [0-9]{2}:[0-9]{2}$' && echo yes || echo no)"
+check "refresh: latest action from the run log" "yes" \
+    "$(log | grep -qE '@swarm_signal coordinator busy since [0-9:]{5}, merging ##3700$' && echo yes || echo no)"
+check "ok end: done line with status and minutes" "yes" \
+    "$(log | grep -qE '@swarm_signal coordinator done [0-9:]{5} \(ok, 0 min\)$' && echo yes || echo no)"
+check "no pane writes during a run" "0" "$(log | grep -cE 'send-keys|paste-buffer|load-buffer' || true)"
+reset
+COORD_WORK_RUN_CMD='exit 3' "$RUN" "$P" "go" >/dev/null 2>&1 || true
+check "failed end: failed line" "yes" \
+    "$(log | grep -qE '@swarm_signal coordinator failed [0-9:]{5} \(error, 0 min\)$' && echo yes || echo no)"
+reset
+COORD_WORK_RUN_CMD='printf "%s\n" "- **7a** 🟡 new thing" >> .swarm/needs-you.md' "$RUN" "$P" "go" >/dev/null 2>&1
+check "new Needs-you items replace the done line" "yes" \
+    "$(log | grep -qF '@swarm_signal needs you: 1 new, newest: 7a' && ! log | grep -q 'coordinator done' && echo yes || echo no)"
+reset
+COORD_SIGNAL=0 COORD_WORK_RUN_CMD=true "$RUN" "$P" "go" >/dev/null 2>&1
+check "COORD_SIGNAL=0: no busy/done lines" "" "$(log)"
 
 # The operator's next message clears it.
 cat > "$T/hookin.json" <<<'{}'
