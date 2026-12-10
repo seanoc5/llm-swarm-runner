@@ -1078,6 +1078,20 @@ else
     esac
 fi
 
+# Container clock = host clock (#1178). On UTC, a worker that finished at 12:25
+# local showed "done 5:25 PM" and read as stalled. Order: SANDBOX_TZ, the
+# caller's TZ, the host zone (/etc/timezone, then the /etc/localtime symlink).
+# SANDBOX_TZ=UTC keeps the old behaviour. The image ships tzdata.
+SANDBOX_TZ="${SANDBOX_TZ:-${TZ:-}}"
+if [ -z "$SANDBOX_TZ" ] && [ -r /etc/timezone ]; then
+    SANDBOX_TZ="$(head -n1 /etc/timezone 2>/dev/null)"
+fi
+if [ -z "$SANDBOX_TZ" ] && [ -L /etc/localtime ]; then
+    SANDBOX_TZ="$(readlink /etc/localtime | sed -n 's#^.*/zoneinfo/##p')"
+fi
+TZ_OPTS=()
+[ -n "$SANDBOX_TZ" ] && TZ_OPTS=(-e "TZ=$SANDBOX_TZ")
+
 echo "--- LLM Sandbox Session ---"
 echo "Project:  $PROJECT_DIR"
 echo "Agent:    $AGENT"
@@ -1114,6 +1128,7 @@ exec docker run "${INTERACTIVE_FLAGS[@]}" --rm --init \
     -e "DISABLE_AUTOUPDATER=1" \
     -e "LANG=C.utf8" \
     -e "LC_ALL=C.utf8" \
+    "${TZ_OPTS[@]}" \
     "${FOREGROUND_ONLY_ENV_OPTS[@]}" \
     "$IMAGE" \
     "${CMD_ARRAY[@]}"
