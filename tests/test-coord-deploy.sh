@@ -18,7 +18,7 @@ P="$T/p"; IN="$P/.swarm/coord-inbox"; CALLS="$T/calls.log"; : > "$CALLS"
 cat > "$T/deploy.sh" <<STUB
 #!/usr/bin/env bash
 echo "\$*" >> "$CALLS"
-[ -z "\${DEPLOY_FAIL:-}" ] || { echo "unhealthy, rolling back"; echo "\${DEPLOY_ROLL_LINE-rolled back to previous build}"; exit 1; }
+[ -z "\${DEPLOY_FAIL:-}" ] || { printf '%s\n' "\${DEPLOY_OUT}"; exit 1; }
 echo healthy
 STUB
 chmod +x "$T/deploy.sh"
@@ -41,10 +41,18 @@ check "m refuses a short SHA" "1" "$(run run m --commit abc12 | grep -c 'full 40
 : > "$CALLS"
 check "minti9 result line says verified" "1" "$(run run m | grep -c 'DEPLOY RESULT: verified')"
 : > "$CALLS"
-check "a failed minti9 deploy reports rolled-back" "1" "$(DEPLOY_FAIL=1 run run m | grep -c 'DEPLOY RESULT: rolled-back')"
-check "'NOT rolled back' is failed, not rolled-back" "0 1" "$(DEPLOY_FAIL=1 DEPLOY_ROLL_LINE='NOT rolled back' run run m | grep -c 'DEPLOY RESULT: rolled-back') $(DEPLOY_FAIL=1 DEPLOY_ROLL_LINE='NOT rolled back' run run m | grep -c 'DEPLOY RESULT: failed')"
-check "'rollback failed' is failed" "1" "$(DEPLOY_FAIL=1 DEPLOY_ROLL_LINE='rollback failed' run run m | grep -c 'DEPLOY RESULT: failed')"
-check "no rollback line at all is failed" "1" "$(DEPLOY_FAIL=1 DEPLOY_ROLL_LINE='' run run m | grep -c 'DEPLOY RESULT: failed')"
+L262='12:00:01 !! myapp failed to start on minti9 — rolling back'
+L287='12:00:02 ==> rolling myapp on minti9 back to /opt/bak/myapp-1'
+L259='12:00:03 !! myapp on minti9 is still migrating — left running, NOT rolled back'
+L242='STILL MIGRATING at the 600s cap — NOT rolling back.'
+res() { DEPLOY_FAIL=1 DEPLOY_OUT="$1" run run m | grep -o 'DEPLOY RESULT: [a-z-]*'; }
+check "line 262 + 287 (real rollback) reports rolled-back" "DEPLOY RESULT: rolled-back" "$(res "$L262"$'\n'"$L287")"
+check "line 287 alone reports rolled-back" "DEPLOY RESULT: rolled-back" "$(res "$L287")"
+check "line 262 alone ('rolling back' announcement) is failed" "DEPLOY RESULT: failed" "$(res "$L262")"
+check "line 259 (still migrating, NOT rolled back) is failed" "DEPLOY RESULT: failed" "$(res "$L259")"
+check "line 242 (cap, NOT rolling back) is failed" "DEPLOY RESULT: failed" "$(res "$L242")"
+check "287 plus a NOT roll line is failed" "DEPLOY RESULT: failed" "$(res "$L287"$'\n'"$L242")"
+check "no rollback output at all is failed" "DEPLOY RESULT: failed" "$(res "boom")"
 : > "$CALLS"
 export SWARM_DEPLOY_STATUS_CMD="$T/status.sh"
 check "kdeyoga without --approval: refused" "0 1" "$(run run k >/dev/null; calls) $(run run k | grep -c 'needs the operator')"
