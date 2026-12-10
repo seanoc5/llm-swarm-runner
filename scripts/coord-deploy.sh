@@ -64,7 +64,7 @@ run)
         [ -n "$approval" ] || die "kdeyoga needs the operator's approval: file a Restart suggested item (suggest), then pass --approval <the cminder_answer inbox file>"
         case "$(basename "$approval")" in *-cminder_answer-*.md) ;; *) die "--approval must be a *-cminder_answer-* inbox file (an operator instruction); a cminder_info file is not approval" ;; esac
         [ -f "$approval" ] || die "approval file $approval not found"
-        label="$(sed -n 's/^Operator answer from corpusminder to needs-you item \([^ ]*\) .*/\1/p' "$approval" | head -n 1)"
+        label="$(sed -n 's/^Operator answer from corpusminder to needs-you item \([^ ]*\) .*/\1/p' "$approval")"; label="${label%%$'\n'*}"
         [ -n "$label" ] || die "$approval does not name a needs-you item"
         [ -s "$store" ] || die "no needs-you store at $store"
         title="$(jq -r --arg l "$label" 'select(.label == $l) | .title' "$store" | tail -n 1)"
