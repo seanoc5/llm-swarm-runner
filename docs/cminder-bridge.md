@@ -3,6 +3,8 @@
 Opt-in. A swarm with the default `NEEDS_YOU_BACKEND=file` behaves exactly as
 before and never contacts corpusminder.
 
+> **Off-LAN desk (2026-12-09):** to run a swarm against kdeyoga corpusminder, see [kdeyoga-swarm-desk.md](kdeyoga-swarm-desk.md).
+
 > **Architectural alignment (2026-12-03):** See [ADR 0009](adr/0009-lean-runner-corpusminder-ui-split.md) for the runner ↔ CorpusMinder split (`#1087` wake gate, `#1066` Manager Desk, keeping the runner's execution/safety bones while moving UI and coordinator judgment to CorpusMinder per `corpusminder-spring#3620`).
 
 ## Switch a swarm over
