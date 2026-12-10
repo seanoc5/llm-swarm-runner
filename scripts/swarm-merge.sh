@@ -1623,7 +1623,7 @@ run_post_merge_hook() {
     # must see the newer merge) instead of running alongside it or being skipped.
     if exec 9>"$lock" && flock 9; then
       printf "=== %s post-merge pr=%s start\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$pr"
-      (cd "$dir" && timeout -k 5 "$limit" "$hook" "$pr") || rc=$?
+      (cd "$dir" && timeout -k 5 "$limit" "$hook" "$pr" 9>&-) || rc=$?
     else
       rc=75 why=", lock unavailable"
     fi

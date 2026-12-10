@@ -100,3 +100,22 @@ wait_end 8   # 5 earlier runs + these three
 grep -q 'merge.post_hook  *pr=33 rc=0' "$EVENTS_LOG" || fail "third queued hook did not run to rc=0"
 ! grep -q 'rc=75' "$EVENTS_LOG" || fail "a queued hook was dropped with rc=75"
 ok "three back-to-back hooks all run in order; no lock-wait timeout"
+
+# The hook must not inherit the lock fd: a hook that leaves a background process
+# behind (sleep 300 &) must not hold the flock and block the next refresh.
+BGPID="$TMP/bgpid"
+cat > "$D/.swarm/post-merge.sh" <<HOOK
+#!/usr/bin/env bash
+sleep 300 >/dev/null 2>&1 &
+echo \$! > "$BGPID"
+HOOK
+run_post_merge_hook "$D" 41 >/dev/null 2>&1
+wait_end 9
+trap 'kill "$(cat "$BGPID" 2>/dev/null)" 2>/dev/null; rm -rf "$TMP"' EXIT
+kill -0 "$(cat "$BGPID")" 2>/dev/null || fail "test setup: background sleep not running"
+printf '#!/usr/bin/env bash\necho "ran $1" >> "%s/after"\n' "$TMP" > "$D/.swarm/post-merge.sh"
+run_post_merge_hook "$D" 42 >/dev/null 2>&1
+wait_end 10
+grep -q 'ran 42' "$TMP/after" || fail "next hook blocked behind a leaked lock fd"
+grep -q 'merge.post_hook  *pr=42 rc=0' "$EVENTS_LOG" || fail "next hook did not finish rc=0"
+ok "a hook's leftover background process does not hold the lock"
