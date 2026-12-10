@@ -78,14 +78,21 @@ scrub_secrets() {
             rm -f -- "$f"
         fi
     done < <(find "$m" -path "$m/.git" -prune -o -type f -print0 2>/dev/null)
+    secrets_present "$m" && return 1
+    return 0
+}
+
+# secrets_present <mirror> — check only: warn and return 0 if any secret-named
+# file exists outside .git, else return 1. Also the guard on every listing.
+secrets_present() {
+    local m="$1" f
     while IFS= read -r -d '' f; do
-        base="$(basename "$f")"
-        if is_secret_name "$base"; then
-            warn "ASSERTION FAILED: $f still present in mirror"
-            return 1
+        if is_secret_name "$(basename "$f")"; then
+            warn "ASSERTION FAILED: $f present in mirror"
+            return 0
         fi
     done < <(find "$m" -path "$m/.git" -prune -o -type f -print0 2>/dev/null)
-    return 0
+    return 1
 }
 
 # find_checkout <owner/repo> — main checkout (a .git DIRECTORY, not a worktree
@@ -117,6 +124,8 @@ default_ref() {
 }
 
 # refresh_one <owner> <repo> <explicit-root-or-empty>
+# Returns 0 ok; 1 refresh failed (the last good mirror may still be served, since
+# every listing re-scans it); 3 secret check failed (mirror must not be listed).
 refresh_one() {
     local owner="$1" repo="$2" explicit="$3"
     local m="$MIRROR_DIR/$owner/swarm-mirror-$repo"
@@ -165,7 +174,7 @@ refresh_one() {
     if [ "$(git -C "$m" rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$m" && pwd -P)" ]; then
         git -C "$m" clean -fdxq 2>/dev/null || true
     fi
-    scrub_secrets "$m" || { exec {lockfd}>&-; return 1; }
+    scrub_secrets "$m" || { exec {lockfd}>&-; return 3; }   # 3 = secret check failed: never serve
     echo "$now" > "$stamp"
     exec {lockfd}>&-
     return 0
@@ -182,9 +191,21 @@ for entry in "${ENTRIES[@]}"; do
         continue
     fi
     owner="${slug%%/*}"; repo="${slug##*/}"
-    [ "$MODE" = "ensure" ] && { refresh_one "$owner" "$repo" "$explicit" || true; }
     m="$MIRROR_DIR/$owner/swarm-mirror-$repo"
+    if [ "$MODE" = "ensure" ]; then
+        rc=0; refresh_one "$owner" "$repo" "$explicit" || rc=$?
+        if [ "$rc" -eq 3 ]; then
+            warn "$owner/$repo: secret check failed; mirror NOT listed or mounted"
+            continue
+        fi
+    fi
     [ -f "$m/.git" ] || continue
+    # Fail closed on every listing (also list mode, and a failed refresh that left
+    # an earlier tainted mirror in place): never print a mirror holding secrets.
+    if secrets_present "$m"; then
+        warn "$owner/$repo: secret-named file in mirror; NOT listed or mounted"
+        continue
+    fi
     sha="$(git -C "$m" rev-parse --short=12 HEAD 2>/dev/null)" || continue
     printf '%s\t%s\t%s\n' "$repo" "$sha" "$m"
 done

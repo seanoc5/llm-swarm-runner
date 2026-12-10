@@ -87,6 +87,34 @@ echo 1 > "$T/mirrors/.state/acme__alpha.stamp"
 m="$T/mirrors/acme/swarm-mirror-alpha"
 [ ! -e "$m/.env" ] && [ ! -e "$m/auth.json" ] && [ ! -e "$m/.envrc" ] && grep -q "removing tracked secret-named" "$T/err" && ok "tracked .env/.envrc/auth*.json scrubbed with warning" || bad "secrets remain in mirror"
 
+# Secret check fails CLOSED (PR #1170 review): a mirror that still holds a secret
+# file after scrubbing is never listed, so neither provision-worker's brief line
+# nor sandbox.sh's -v mount can see it. An unremovable .env (inside a read-only
+# dir) forces the assertion to fail; root ignores dir modes, so skip there.
+if [ "$(id -u)" != 0 ]; then
+  mb="$T/mirrors/acme/swarm-mirror-beta"
+  mkdir -p "$mb/locked"; echo "SECRET=2" > "$mb/locked/.env"; chmod 555 "$mb/locked"
+  echo 1 > "$T/mirrors/.state/acme__beta.stamp"
+  SIBLING_REPOS="acme/alpha,acme/beta" out="$("$SCRIPT" ensure 2>"$T/err")"
+  ! grep -q "^beta	" <<<"$out" && grep -q "^alpha	" <<<"$out" && grep -q "secret check failed" "$T/err" && ok "ensure: mirror failing the secret check is not listed (alpha still is)" || bad "secret-failed mirror listed: $out / $(cat "$T/err")"
+  line="$(awk -F'\t' '{printf "%s/siblings/%s@%s", (n++ ? ", " : ""), $1, $2}' <<<"$out")"
+  ! grep -q "siblings/beta" <<<"$line" && ! grep -q "swarm-mirror-beta" <<<"$out" && ok "provision brief line and sandbox mount list omit the tainted mirror" || bad "tainted mirror reachable by consumers: $line"
+  out="$(SIBLING_REPOS="acme/beta" "$SCRIPT" list 2>/dev/null)"
+  [ -z "$out" ] && ok "list mode also withholds the tainted mirror" || bad "list printed tainted mirror: $out"
+  # A plain fetch failure must not resurrect it (old mirror is served only if clean).
+  git -C "$T/work/beta" config "url.$T/nonexistent.insteadOf" "https://github.com/acme/beta.git"
+  git -C "$T/work/beta" config --unset "url.$T/origin/beta.git.insteadOf" || true
+  echo 1 > "$T/mirrors/.state/acme__beta.stamp"
+  out="$(SIBLING_REPOS="acme/beta" "$SCRIPT" ensure 2>/dev/null)"
+  [ -z "$out" ] && ok "fetch failure + tainted mirror: still not listed" || bad "fetch failure served tainted mirror: $out"
+  # Fetch failure with a CLEAN last-good mirror still serves it.
+  chmod 755 "$mb/locked"; rm -rf "$mb/locked"
+  out="$(SIBLING_REPOS="acme/beta" "$SCRIPT" ensure 2>/dev/null)"
+  grep -q "^beta	" <<<"$out" && ok "fetch failure with clean last-good mirror keeps serving it" || bad "clean last-good mirror dropped: $out"
+else
+  echo "SKIP: secret-check fail-closed test (running as root; dir modes not enforced)"
+fi
+
 # Bad entries and missing checkouts warn, never abort.
 SIBLING_REPOS="../evil/x,acme/ghost,acme/beta" out="$("$SCRIPT" ensure 2>"$T/err")"
 grep -q "invalid SIBLING_REPOS" "$T/err" && grep -q "no host checkout" "$T/err" && grep -q "^beta	" <<<"$out" && ok "invalid/missing entries warn; good entry still listed" || bad "bad-entry handling: $(cat "$T/err")"
