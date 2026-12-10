@@ -446,7 +446,7 @@ case "$cmd" in
             if [ -n "$cmid" ]; then
                 outcome="$(jq -c --arg l "$label" 'select(.label == $l) | {resolution: (.resolution // ""), followups: (.followups // [])}' "$store")"
                 if [ "$(jq -r '(.resolution != "") or (.followups | length > 0)' <<<"$outcome")" = true ]; then
-                    cm_api PATCH "/api/items/$cmid" "$(jq -c '{fields: (. | with_entries(select(.value != "" and .value != [])))}' <<<"$outcome")" >/dev/null 2>&1 \
+                    cm_api PATCH "/api/items/$cmid" "$(jq -c '{fields: ({resolution: .resolution, followups: (.followups | join("\n"))} | with_entries(select(.value != "")))}' <<<"$outcome")" >/dev/null 2>&1 \
                         || echo "needs-you.sh: could not record the outcome on corpusminder item $cmid for $label; add it there by hand" >&2
                     cm_api POST "/api/items/$cmid/comments" "$(jq -c --arg l "$label" '{body: ("Closed " + $l + "."
                         + (if .resolution != "" then "\nResolution: " + .resolution else "" end)
