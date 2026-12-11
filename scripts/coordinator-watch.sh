@@ -5192,7 +5192,7 @@ conflict_brief_pass_one() {
 # the doorbell file for ci_failing_ring_pass (never rings here). Drafts are
 # left to ready_sweep_pass, coordinator-held PRs to the coordinator. The dedup
 # entry drops when CI passes or the head changes (it is keyed on the head sha),
-# not on a pending flap (issue #1187), so a re-broken PR notes again. Caller has run pr_open_details_load.
+# not on a pending flap (issue #1187): a PR that passes then breaks again notes again; fail->pending->fail on one head does not. Caller has run pr_open_details_load.
 declare -gA SIDELINED_CI_NOTED=()   # issue #1081: pr -> head sha already noted red
 sidelined_ci_failing_note() {
     local issue="$1" pr="$2" is_draft="$3" wt_dir="$4" m h b
