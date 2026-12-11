@@ -5023,7 +5023,7 @@ pr_open_details_load() {
                        | group_by((.workflowName // "") + "\u0000" + (.name // .context // ""))
                        | map(. as $g | ($g | map(select((.conclusion // "") | test("^(SKIPPED|NEUTRAL)$") | not))) as $ns
                                        | if ($ns | length) > 0 then $ns else $g end
-                                       | max_by(.completedAt // .startedAt // .createdAt // ""))
+                                       | max_by([((.status // "COMPLETED") != "COMPLETED"), (.completedAt // .startedAt // .createdAt // "")]))
                       ) as $r
                     | if ($r | length) == 0 or all($r[]; (.conclusion // "") | test("^(SKIPPED|NEUTRAL)$")) then "none"
                       elif any($r[]; ((.conclusion // "") | test("^(FAILURE|TIMED_OUT|CANCELLED|ACTION_REQUIRED|STARTUP_FAILURE)$"))
@@ -5191,15 +5191,17 @@ conflict_brief_pass_one() {
 # head sat 13-15h. Write ONE ci_failing inbox note per PR + head sha and queue
 # the doorbell file for ci_failing_ring_pass (never rings here). Drafts are
 # left to ready_sweep_pass, coordinator-held PRs to the coordinator. The dedup
-# entry drops when the head turns non-red or changes, so a re-broken PR notes
-# again. Caller has run pr_open_details_load.
+# entry drops when CI passes or the head changes (it is keyed on the head sha),
+# not on a pending flap (issue #1187), so a re-broken PR notes again. Caller has run pr_open_details_load.
 declare -gA SIDELINED_CI_NOTED=()   # issue #1081: pr -> head sha already noted red
 sidelined_ci_failing_note() {
     local issue="$1" pr="$2" is_draft="$3" wt_dir="$4" m h b
     [ -e "$wt_dir/.swarm/sidelined" ] || { unset "SIDELINED_CI_NOTED[$pr]" 2>/dev/null; return 0; }
     [ "$is_draft" = "true" ] && return 0
+    # issue #1187: keep the entry across a pending/none flap; only a pass
+    # (or the head changing, below) clears it, so a flapping state cannot re-alert.
     if [ "${PR_CI_CACHE[$pr]:-none}" != "fail" ]; then
-        unset "SIDELINED_CI_NOTED[$pr]" 2>/dev/null
+        [ "${PR_CI_CACHE[$pr]:-none}" != "pass" ] || unset "SIDELINED_CI_NOTED[$pr]" 2>/dev/null
         return 0
     fi
     [ "${PR_HOLD_CACHE[$pr]:-}" = "hold" ] && return 0

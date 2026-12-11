@@ -139,3 +139,19 @@ run_case "cancelled real run + newer skipped run -> fail (safe, never pass)" '[{
     {"__typename":"CheckRun","workflowName":"CI","name":"Fast","status":"COMPLETED","conclusion":"SKIPPED","startedAt":"2026-11-21T17:20:00Z","completedAt":"2026-11-21T17:20:01Z"}
   ]
 }]' "fail"
+# Issue #1187: GitHub reports completedAt as the zero time on a run that has not
+# finished. A cancelled run superseded by a queued/running one for the same check
+# must read pending, not fail (the queued row's zero completedAt used to sort oldest).
+run_case "cancelled run + newer queued run (zero completedAt) -> pending" '[{
+  "number": 4295, "body": "",
+  "statusCheckRollup": [
+    {"__typename":"CheckRun","workflowName":"CI","name":"pr","status":"COMPLETED","conclusion":"CANCELLED","startedAt":"2026-12-11T10:00:00Z","completedAt":"2026-12-11T10:00:05Z"},
+    {"__typename":"CheckRun","workflowName":"CI","name":"pr","status":"QUEUED","conclusion":"","startedAt":"2026-12-11T10:00:04Z","completedAt":"0001-01-01T00:00:00Z"}
+  ]
+}]' "pending"
+run_case "real failure with no newer run still -> fail" '[{
+  "number": 4295, "body": "",
+  "statusCheckRollup": [
+    {"__typename":"CheckRun","workflowName":"CI","name":"pr","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-12-11T10:00:00Z","completedAt":"2026-12-11T10:05:00Z"}
+  ]
+}]' "fail"
