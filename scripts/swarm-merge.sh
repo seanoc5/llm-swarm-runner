@@ -1508,6 +1508,8 @@ if [ "$HOUSEKEEP_ONLY" = 0 ]; then
       if [ "$ACTION_LOCK_HELD" = 1 ]; then exec {ACTION_LOCK_FD}>&-; ACTION_LOCK_HELD=0; fi
       # Whoever actually merged logs merge.done; the loser of a race does not.
       [ "${MERGED_BY_OTHER:-0}" = 1 ] || log_event merge.done "pr=$PR_NUM issue=${ISSUE:-none} mode=$MERGE_MODE"
+      # issue #1132: tell the corpusminder desk the PR is done (sent by the next events sweep).
+      "$SCRIPT_DIR/cminder-pr-event.sh" record merged "$PR_NUM" --issue "${ISSUE:-}" --project "$MAIN_WT" || true
       # issue #670: a stacked PR (base = this PR's head branch) is silently
       # CLOSED by GitHub when that branch is deleted, not retargeted. Move any
       # open child PRs onto this PR's own base first. If a retarget fails,
@@ -1523,8 +1525,10 @@ if [ "$HOUSEKEEP_ONLY" = 0 ]; then
       ;;
     MERGED)
       echo "[4/6] PR #$PR_NUM already MERGED — proceeding to cleanup"
+      "$SCRIPT_DIR/cminder-pr-event.sh" record merged "$PR_NUM" --issue "${ISSUE:-}" --project "$MAIN_WT" || true
       ;;
     CLOSED)
+      "$SCRIPT_DIR/cminder-pr-event.sh" record closed "$PR_NUM" --issue "${ISSUE:-}" --project "$MAIN_WT" || true
       # Not "nothing to do": the PR is dead but the worker's tmux window and
       # worktree are still on disk, and that is precisely what steps 5-6 clean.
       if [ -n "$ISSUE" ]; then

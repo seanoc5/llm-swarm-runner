@@ -75,7 +75,7 @@ run_sandbox() {
 
 # argv_has <argv-text> <exact line> — the argv dump is one arg per line, so an
 # exact line match avoids the false positives a substring grep would give.
-argv_has() { printf '%s\n' "$1" | grep -qxF "$2"; }
+argv_has() { grep -qxF -- "$2" <<<"$1"; }
 
 echo ""
 echo "=== git identity shape (#403) ==="
@@ -99,7 +99,7 @@ if [ -z "$ARGV" ]; then
     # Guard against a vacuous pass: an empty argv contains no GIT_COMMITTER
     # either, and would otherwise look like proof of the thing we are testing.
     bad "2. committer left as the host identity" "no argv captured"
-elif printf '%s\n' "$ARGV" | grep -q 'GIT_COMMITTER'; then
+elif grep -q 'GIT_COMMITTER' <<<"$ARGV"; then
     bad "2. committer left as the host identity" "found: $(printf '%s\n' "$ARGV" | grep GIT_COMMITTER | tr '\n' ' ')"
 else
     ok "2. committer left as the host identity (no GIT_COMMITTER_* injected)"
@@ -117,7 +117,7 @@ fi
 ARGV="$(run_sandbox SWARM_GIT_IDENTITY=0)"
 if [ -z "$ARGV" ]; then
     bad "4. SWARM_GIT_IDENTITY=0 disables the override" "no argv captured"
-elif printf '%s\n' "$ARGV" | grep -q 'GIT_AUTHOR'; then
+elif grep -q 'GIT_AUTHOR' <<<"$ARGV"; then
     bad "4. SWARM_GIT_IDENTITY=0 disables the override" "still injected: $(printf '%s\n' "$ARGV" | grep GIT_AUTHOR | tr '\n' ' ')"
 else
     ok "4. SWARM_GIT_IDENTITY=0 disables the override (falls back to ~/.gitconfig)"

@@ -93,6 +93,18 @@ first_num() { if [[ "$2" =~ $1 ]]; then printf '%s' "${BASH_REMATCH[1]}"; fi; }
 # file_key <key> -> a filesystem-safe name.
 safe() { printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_'; }
 
+# repo_slug <remote url> -> "owner/name" for a github.com remote (https or ssh, optional .git), else nothing.
+repo_slug() {
+    local u="${1%/}"
+    if [[ "$u" =~ ^(https?://([^/@]+@)?|ssh://git@|git@)github\.com[:/]([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)$ ]]; then
+        local n="${BASH_REMATCH[4]}"; n="${n%.git}"
+        [ -n "$n" ] && printf '%s/%s' "${BASH_REMATCH[3]}" "$n"
+    fi
+    return 0
+}
+# Derived once per run; empty (key omitted) for a missing or non-GitHub origin. Issue #1140.
+swarm_repo="$(repo_slug "$(git -C "$project" remote get-url origin 2>/dev/null || true)")"
+
 # enqueue <eventKey> <kind> <occurredAt> <issue> <pr> <text> [extra payload JSON object]
 enqueue() {
     local key="$1" kind="$2" at="$3" issue="$4" pr="$5" text="$6" extra="${7:-}" f
@@ -100,9 +112,9 @@ enqueue() {
     f="$(safe "$key")"
     [ -e "$sent/$f" ] || [ -e "$spool/$f.json" ] && return 0
     jq -n --arg k "$key" --arg s "$swarm_name" --arg kind "$kind" --arg at "$at" \
-        --arg issue "$issue" --arg pr "$pr" --arg text "$text" --argjson extra "$extra" '
+        --arg issue "$issue" --arg pr "$pr" --arg text "$text" --arg repo "$swarm_repo" --argjson extra "$extra" '
         {eventKey:$k, swarm:$s, kind:$kind, occurredAt:$at,
-         payload:({text:$text} + $extra
+         payload:({text:$text} + (if $repo != "" then {repo:$repo} else {} end) + $extra
                   + (if $issue != "" then {issue:($issue|tonumber)} else {} end)
                   + (if $pr != "" then {pr:($pr|tonumber)} else {} end))}' \
         > "$spool/.tmp.$f" 2>/dev/null && mv -f "$spool/.tmp.$f" "$spool/$f.json" || rm -f "$spool/.tmp.$f"
@@ -164,8 +176,50 @@ while IFS= read -r f; do
     issue="$(first_num '^([0-9]+)$' "$(jq -r '.issue // empty' "$f" 2>/dev/null)")"
     [ -n "$issue" ] || issue="$(first_num 'wt-issue-([0-9]+)' "$f")"
     pr="$(first_num '^([0-9]+)$' "$(jq -r '.pr // empty' "$f" 2>/dev/null)")"
-    enqueue "outcome:$base" "$kind" "$(iso_mtime "$f")" "$issue" "$pr" "$text"
+    # issue #1142: say what the task was. Title = the brief's first heading (done/<id>.md
+    # beside the outcome); pr/state/note come from the worker's status file when present.
+    dd="$(dirname "$f")"; tid="${base%.*.json}"
+    title=""
+    if [ -f "$dd/$tid.md" ]; then
+        title="$(grep -m1 -E '^#+ +[^ ]' "$dd/$tid.md" 2>/dev/null | sed -E 's/^#+ +//; s/[[:space:]]+$//' | scrub)"
+        title="${title:0:120}"
+    fi
+    sf="$dd/../status/$tid.json"
+    extra="$(jq -nc --arg t "$title" --rawfile sraw <([ -f "$sf" ] && cat "$sf" || echo '{}') --arg re "$SECRET_RE" '
+        ($sraw | (try fromjson catch {})) as $s
+        | (if ($s|type) != "object" then {} else $s end) as $s
+        | def clean: if type == "string" and (test($re) or test("token|secret|passw|api.?key|authorization|credential"; "i")) then empty else .[0:500] end;
+        (if $t != "" then {taskTitle:$t} else {} end)
+        + (if ($s.state|type) == "string" then {state:($s.state|clean)} else {} end)
+        + (if ($s.note|type) == "string" then {note:($s.note|clean)} else {} end)
+        + (if ($s.pr|type) == "number" then {pr:$s.pr} else {} end)' 2>/dev/null || true)"
+    [ -n "$extra" ] || extra="{}"
+    [ -n "$pr" ] || pr="$(jq -r '.pr // empty' <<<"$extra")"
+    extra="$(jq -c 'del(.pr)' <<<"$extra")"
+    enqueue "outcome:$base" "$kind" "$(iso_mtime "$f")" "$issue" "$pr" "$text" "$extra"
 done < <(outcome_files | sort)
+
+# PR merged/closed markers (issue #1132): cminder-pr-event.sh record drops one per PR
+# (swarm-merge.sh on merge, kill-finished-workers.sh on seeing a MERGED/CLOSED PR).
+# eventKey merge:<repo>#<pr> / close:<repo>#<pr>; payload {pr, issue, text, pr_url}.
+# The desk hides a PR group whose newest event is pr_merged / pr_closed.
+while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    st="$(jq -r '.state // empty' "$f" 2>/dev/null)"
+    pr="$(first_num '^([0-9]+)$' "$(jq -r '.pr // empty' "$f" 2>/dev/null)")"
+    [ -n "$pr" ] || continue
+    issue="$(first_num '^([0-9]+)$' "$(jq -r '.issue // empty' "$f" 2>/dev/null)")"
+    url="$(jq -r '.pr_url // empty' "$f" 2>/dev/null)"
+    at="$(jq -r '.at // empty' "$f" 2>/dev/null)"; [ -n "$at" ] || at="$(iso_mtime "$f")"
+    case "$st" in
+        merged) kp=merge; kind=pr_merged; verb=merged ;;
+        closed) kp=close; kind=pr_closed; verb="closed without merging" ;;
+        *) continue ;;
+    esac
+    enqueue "$kp:$swarm_name#$pr" "$kind" "$at" "$issue" "$pr" \
+        "PR #$pr $verb." "$(jq -nc --arg u "$url" 'if $u != "" then {pr_url:$u} else {} end')"
+done < <(find "$swarm_dir/pr-events" -maxdepth 1 -name '*.json' -type f 2>/dev/null | sort)
+find "$swarm_dir/pr-events" -maxdepth 1 -name '*.json' -type f -mtime +14 -delete 2>/dev/null || true
 
 # ── 2. flush the spool, oldest first; stop at the first failure ──────────────
 url="${CMINDER_URL%/}/api/v1/forums/$CMINDER_FORUM_ID/swarm-events"

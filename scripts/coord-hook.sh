@@ -46,6 +46,9 @@
 #      watcher is dead (issue #779); Stop never reaches it. Active even with
 #      COORD_HOOK_STATE=0; state-file writes still need COORD_HOOK_STATE=1.
 #
+#      Also one line "Jobs finished since your last message: <label> exit N (log ...)"
+#      per new .swarm/jobs/*.json written by watch-job.sh (issue #1189).
+#
 #   5. Reply lint (issue #798, ADR 0007). On Stop, the coordinator's last reply
 #      goes through lint-coordinator-reply.sh: an action item that points at
 #      text off the screen ("command above", "details in .swarm/needs-you.md"),
@@ -274,6 +277,8 @@ case "$event" in
             clear_window_flag coordinator "📥" "operator_prompt"
             tmux set-option -t "$SESSION_NAME" -u @swarm_signal 2>/dev/null || true   # #1083
             note="$(coord_needs_you_note "$swarm")"
+            jobs_note="$(coord_jobs_note "$swarm")"   # issue #1189: watch-job.sh results
+            [ -z "$jobs_note" ] || note="${note:+$note }$jobs_note"
             notices="$(coord_notices)"
             [ -z "$notices" ] || note="$notices${note:+ $note}"
             dead="$(watcher_dead_warning 0)"   # issue #779: a dead watcher must not stay silent in split mode

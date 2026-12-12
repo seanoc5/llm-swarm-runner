@@ -538,6 +538,26 @@ jq -e '.outcome == "ok"' .swarm/tasks/done/t10.ok.json >/dev/null \
 green "a retried check-fail call finds done/<id>.md and proceeds without --force, same as before this fix"
 
 # ============================================================================
+heading "Test 11 (issue #1142): started/duration filled from claim time; err without reason gets one"
+# ============================================================================
+printf '# Fix thing\n' > .swarm/tasks/processing/t11.md
+sleep 2.1
+"$TASK_DONE" t11 ok >/dev/null
+jq -e '.started != null and (.duration_seconds >= 2) and (.duration_seconds < 60) and .reason == null' \
+    .swarm/tasks/done/t11.ok.json >/dev/null \
+    || { cat .swarm/tasks/done/t11.ok.json; red "t11: started/duration_seconds not filled from the claim time"; }
+printf '# Broken\n' > .swarm/tasks/processing/t11b.md
+printf '{"state":"blocked","note":"needs a decision"}\n' > .swarm/tasks/status/t11b.json
+"$TASK_DONE" t11b err >/dev/null
+jq -e '.reason == "needs a decision" and .started != null' .swarm/tasks/done/t11b.err.json >/dev/null \
+    || { cat .swarm/tasks/done/t11b.err.json; red "t11b: err without a reason should take the status note"; }
+printf '# Broken\n' > .swarm/tasks/processing/t11c.md
+"$TASK_DONE" t11c err >/dev/null
+jq -e '.reason == "worker reported err without a reason"' .swarm/tasks/done/t11c.err.json >/dev/null \
+    || { cat .swarm/tasks/done/t11c.err.json; red "t11c: err with no reason and no status file needs a default reason"; }
+green "started/duration from claim time; err reason from status note or default"
+
+# ============================================================================
 heading "All task-done.sh tests passed"
 # ============================================================================
 green "happy path, duplicate suppression, err+reason, missing-brief refusal + --force, usage errors, interactive-worker flow, check-correction, honest-err-no-check preservation, honest-err-passing-check preservation, SWARM_WORKTREE_DIR precedence, wrong-task_id self-correction, check-retry re-call after brief already moved"

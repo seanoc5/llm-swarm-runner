@@ -48,8 +48,10 @@ run_sandbox() {
         bash "$SANDBOX" "$PROJECT" bash true >/dev/null 2>&1
     cat "$ARGV_FILE" 2>/dev/null
 }
-argv_has() { printf '%s\n' "$1" | grep -qxF "$2"; }
-argv_grep() { printf '%s\n' "$1" | grep -q -- "$2"; }
+# Here-strings, not `printf | grep -q`: grep -q exits on first match and a
+# still-writing printf dies of SIGPIPE, failing the pipeline under pipefail (#1150).
+argv_has() { grep -qxF -- "$2" <<<"$1"; }
+argv_grep() { grep -q -- "$2" <<<"$1"; }
 
 echo ""
 echo "=== sandbox ssh shape (#638) ==="

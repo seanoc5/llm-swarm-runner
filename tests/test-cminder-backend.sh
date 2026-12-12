@@ -38,6 +38,7 @@ for a in "$@"; do
     prev="$a"
 done
 printf '%s\t%s\n' "$*" "$body" >> "$CALLS"
+[ "${SLUG_TAKEN:-0}" = 1 ] && [[ "$body" == *'"slug"'* ]] && { echo "curl: (22) The requested URL returned error: 409" >&2; exit 22; }
 [ "${FAIL:-0}" = 1 ] && { echo "curl: (22) The requested URL returned error: 503" >&2; exit 22; }
 case "$*" in
     *"/complete"*)    echo '{"id":42,"status":"DONE"}' ;;
@@ -87,6 +88,7 @@ C="$T/c"; mkdir -p "$C/.swarm"
 check "add prints the label" "r9a" "$("$NY" add --check-source operator --background "$BG" --project "$C" --title "Approve PR 9" --kind decision --risk "touches auth" --rec "yes, high confidence" --default "automerges at 18:00" --do 'Say `merge PR 9`' --url https://github.com/o/r/pull/9)"
 check "add made one POST /api/items" "1" "$(cut -f1 "$CALLS" | grep -c 'POST .*cm.test/api/items$' || true)"
 body="$(cut -f2 "$CALLS" | tail -1)"
+check "item slug is the lower-cased Needs-you label" "r9a" "$(jq -r .slug <<<"$body")"
 check "item kind is DECISION" "DECISION" "$(jq -r .kind <<<"$body")"
 check "item targetUrl is the PR" "https://github.com/o/r/pull/9" "$(jq -r .targetUrl <<<"$body")"
 check "fields carry the do, risk and issue number" "Say \`merge PR 9\`|touches auth|9" "$(jq -r '.fields | [.do, .blast_radius, .issue] | join("|")' <<<"$body")"
@@ -99,11 +101,18 @@ grep -q -- '- \*\*r9a\*\*' "$C/.swarm/needs-you.md" && got=yes || got=no
 check "the local copy is written too" "yes" "$got"
 "$NY" done r9a --project "$C"
 check "done completes the corpusminder item" "1" "$(cut -f1 "$CALLS" | grep -c 'POST .*cm.test/api/items/42/complete' || true)"
+# a taken slug (409) falls back to filing without one
+: > "$CALLS"
+clash="$(SLUG_TAKEN=1 "$NY" add --check-source operator --background "$BG" --project "$C" --title "Slug clash" --do 'run `y`')"
+check "a 409 on the slug retries once without it" "2" "$(calls)"
+check "...the retry carries no slug" "null" "$(cut -f2 "$CALLS" | tail -1 | jq -r '.slug // "null"')"
+check "...and the corpusminder id is still kept" "42" "$(jq -r 'select(.title == "Slug clash") | .cm_id' "$C/.swarm/needs-you.jsonl")"
+"$NY" done "$clash" --project "$C" >/dev/null
 FAIL=1 "$NY" add --check-source operator --background "$BG" --project "$C" --title "Outage item" --do 'run `x`' >/dev/null 2>"$T/err" && ec=0 || ec=$?
 check "an outage does not fail add" "0" "$ec"
 check "...it warns" "1" "$(grep -c 'corpusminder filing failed' "$T/err")"
-check "...and the item is still in the local list" "A1" "$(labels "$C")"
-FAIL=1 "$NY" done A1 --project "$C" 2>"$T/err"
+check "...and the item is still in the local list" "A2" "$(labels "$C")"
+FAIL=1 "$NY" done A2 --project "$C" 2>"$T/err"
 check "an outage does not fail done; the item closes locally" "" "$(labels "$C")"
 
 # ── issue #1131: structured answer options ──────────────────────────────────

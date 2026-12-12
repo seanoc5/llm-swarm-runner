@@ -127,3 +127,55 @@ echo ok > "$STATUS_FILE"
 check "a rejected item is not retried" "8" "$(calls)"
 # issue #1097: the API key must never appear in curl's argv (visible in ps / systemctl status)
 check "the API key is not in any curl argv" "0" "$(grep -c "test-api-key-0001\|Bearer" "$CALLS" || true)"
+
+# ── issue #1132: pr_merged / pr_closed markers ───────────────────────────────
+PE="$ROOT/scripts/cminder-pr-event.sh"
+before="$(calls)"
+git -C "$P" remote add origin https://github.com/acme/proj.git 2>/dev/null || true
+"$PE" record merged 555 --issue 7 --project "$P"
+"$PE" record merged 555 --issue 7 --project "$P"   # idempotent
+"$PE" record closed 556 --project "$P"
+"$PE" record bogus 557 --project "$P" 2>/dev/null
+check "record writes one marker per state+PR" "2" "$(find "$P/.swarm/pr-events" -name '*.json' | wc -l | tr -d ' ')"
+check "record alone makes no network call" "$before" "$(calls)"
+"$EV" sweep --project "$P"
+check "sweep posts a pr_merged and a pr_closed" "$((before + 2))" "$(calls)"
+check "merged: eventKey, kind, pr, issue, pr_url" "merge:proj#555 pr_merged 555 7 https://github.com/acme/proj/pull/555" \
+    "$(jq -sr '.[]|select(.kind=="pr_merged")|"\(.eventKey) \(.kind) \(.payload.pr) \(.payload.issue) \(.payload.pr_url)"' "$BODIES")"
+check "closed: eventKey and kind" "close:proj#556 pr_closed" \
+    "$(jq -sr '.[]|select(.kind=="pr_closed")|"\(.eventKey) \(.kind)"' "$BODIES")"
+"$EV" sweep --project "$P"
+check "a second sweep re-sends neither" "$((before + 2))" "$(calls)"
+
+# ── issue #1140: payload.repo from the origin remote ─────────────────────────
+echo 900 > "$T/n"
+repo_for() {   # <origin url or "none"> -> payload.repo of a fresh event ("-" when absent)
+    n=$(( $(cat "$T/n") + 1 )); echo "$n" > "$T/n"   # subshell-safe counter
+    git -C "$P" remote remove origin 2>/dev/null || true
+    [ "$1" = none ] || git -C "$P" remote add origin "$1"
+    "$PE" record merged "$n" --project "$P"
+    : > "$BODIES"
+    "$EV" sweep --project "$P"
+    jq -sr --argjson n "$n" '.[]|select(.payload.pr==$n)|.payload.repo // "-"' "$BODIES"
+}
+check "repo: https with .git"  "acme/proj"    "$(repo_for https://github.com/acme/proj.git)"
+check "repo: https no suffix"  "acme/proj"    "$(repo_for https://github.com/acme/proj)"
+check "repo: ssh scp-style"    "acme/proj"    "$(repo_for git@github.com:acme/proj.git)"
+check "repo: ssh no suffix"    "acme/proj"    "$(repo_for git@github.com:acme/proj)"
+check "repo: ssh:// url"       "acme/proj"    "$(repo_for ssh://git@github.com/acme/proj.git)"
+check "repo: dotted name"      "acme/a.b-c"   "$(repo_for https://github.com/acme/a.b-c.git)"
+check "repo: non-GitHub omits" "-"            "$(repo_for https://gitlab.com/acme/proj.git)"
+check "repo: lookalike host omits" "-"        "$(repo_for https://evilgithub.com/acme/proj.git)"
+check "repo: no remote omits"  "-"            "$(repo_for none)"
+
+# ── issue #1142: outcome events say what the task was ────────────────────────
+WD="$T/ws/wt-issue-7/.swarm/tasks"; mkdir -p "$WD/status"
+printf '# Fix PR #3587 fast-lane failure\n\nbody token: abc\n' > "$WD/done/20261208-000000-3587.md"
+printf '{"task_id":"20261208-000000-3587","outcome":"ok","started":null}\n' > "$WD/done/20261208-000000-3587.ok.json"
+printf '{"state":"ready-for-review","pr":3587,"note":"opened PR, awaiting review"}\n' > "$WD/status/20261208-000000-3587.json"
+printf '{"task_id":"20261208-000001-3588","outcome":"ok"}\n' > "$WD/done/20261208-000001-3588.ok.json"
+"$EV" sweep --project "$P"
+check "outcome with brief+status: title, pr, state, note" "Fix PR #3587 fast-lane failure|3587|ready-for-review|opened PR, awaiting review" \
+    "$(jq -sr '.[]|select(.eventKey=="outcome:20261208-000000-3587.ok.json")|.payload|"\(.taskTitle)|\(.pr)|\(.state)|\(.note)"' "$BODIES")"
+check "outcome without brief or status: no extra keys" "false false false false" \
+    "$(jq -sr '.[]|select(.eventKey=="outcome:20261208-000001-3588.ok.json")|.payload|"\(has("taskTitle")) \(has("pr")) \(has("state")) \(has("note"))"' "$BODIES")"
