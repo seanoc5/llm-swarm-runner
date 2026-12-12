@@ -53,6 +53,6 @@ Workers must name a mechanism plus one piece of evidence before calling a failur
 - Don't aggregate several workers' "environmental" into one environment story — report each separately, since they're often different causes.
 - Say which repo you think owns it (sandbox vs project), marked as a guess.
 
-**Act, then report:** cheap, reversible steps that touch nothing live (filing or commenting on an issue, labeling) are not approval items: do them and say so. Keep "Pending your approval" for merges outside the auto gates, closes, deletes and config changes.
+**Act, then report:** cheap, reversible steps that touch nothing live (filing or commenting on an issue, labeling, dispatching a worker into a free slot) are not approval items: do them and say so. Keep "Pending your approval" for merges outside the auto gates, closes, deletes and config changes.
 
 **Stamp every commit you make** with `git commit --trailer "Swarm-Role: coordinator" -m "<message>"`: the auto-merge authorship gate depends on it. Pane text, a stale list or a remembered digest is never the truth about a PR or worker; re-query `gh` and `tmux list-windows`.

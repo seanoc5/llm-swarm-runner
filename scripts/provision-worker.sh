@@ -312,6 +312,16 @@ refuse_cap() {
     # backoff on it (short waits like spawn_stagger must not be backed off).
     echo "cap.refused reason=$reason" >&2
     log_event cap.refused "issue=$ISSUE reason=$reason $*"
+    # #1156: a short wait (spawn_stagger, host_load) is queued, not dropped: the watcher
+    # retries it when the wait clears. Written once, so the TTL counts from the first refusal.
+    case "$reason" in
+        spawn_stagger|host_load)
+            if [ "${WAKE:-0}" != 1 ] && [ -n "${PROJECT_DIR:-}" ]; then
+                mkdir -p "$PROJECT_DIR/.swarm/dispatch-retry" 2>/dev/null || true
+                [ -e "$PROJECT_DIR/.swarm/dispatch-retry/$ISSUE" ] || printf '%s %s\n' "$(date +%s)" "$reason" > "$PROJECT_DIR/.swarm/dispatch-retry/$ISSUE" 2>/dev/null || true
+                echo "       Queued: the watcher retries issue #$ISSUE when the wait clears (.swarm/dispatch-retry/$ISSUE)." >&2
+            fi ;;
+    esac
     # Release the host cap lock first (#816): removing and later re-checking-out
     # a large worktree must not block other swarms' cap checks.
     { exec 9>&-; } 2>/dev/null || true
@@ -447,6 +457,7 @@ host_admission_check() {
     # failure: the attempt itself still loaded the host.
     echo "$HOST_PENDING_TTL_SECS" > "$HOST_STATE_DIR/pending-$CONTAINER"
     touch "$HOST_STATE_DIR/last-spawn"
+    rm -f -- "$PROJECT_DIR/.swarm/dispatch-retry/$ISSUE" 2>/dev/null || true   # #1156: admitted, nothing left to retry
     exec 9>&-
 }
 
