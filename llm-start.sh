@@ -1168,6 +1168,8 @@ if [ "$SPLIT_WAKE_SKIP" = "0" ] && { ! $session_existed || ! $window_exists || $
     RENDERED_PROMPT_FILE=$(mktemp -t coordinator-prompt-XXXXXX.md)
     if [ "$COORD_MODE" = "split" ]; then
         "$LLM_SWARM_DIR/scripts/render-coordinator-prompt.sh" chat > "$RENDERED_PROMPT_FILE"
+    elif [ "$SYSTEM_PROMPT_FILE" = "$LLM_SWARM_DIR/prompts/coordinator.md" ]; then
+        "$LLM_SWARM_DIR/scripts/render-coordinator-prompt.sh" resident > "$RENDERED_PROMPT_FILE"
     else
         sed "s|{{LLM_SWARM_DIR}}|$LLM_SWARM_DIR|g" "$SYSTEM_PROMPT_FILE" > "$RENDERED_PROMPT_FILE"
     fi

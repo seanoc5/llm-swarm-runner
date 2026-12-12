@@ -192,8 +192,8 @@ mv "$T/marker" "$WT/.swarm/sidelined"
 check "corrected wording (type it in the coordinator) is clean" "" "$("$LINT" --only stale-window --project "$T/proj" < "$FX/clean-merge-in-coordinator.txt" | cut -d: -f1 | paste -sd, -)"
 check "no --project: rule is skipped, not guessed" "" "$("$LINT" < "$FX/incident-stale-window.txt" | grep stale-window | cut -d: -f1 | paste -sd, -)"
 check "iss-N named directly also resolves" "stale-window" "$(printf -- '- **A1** Type `merge PR 9 red` in its iss-2108 pane.\n' | "$LINT" --only stale-window --project "$T/proj" | cut -d: -f1 | paste -sd, -)"
-heading "lint: the 🔴 report template in prompts/coordinator.md picks one place per case"
-render_red() { grep -m1 -F "$1" "$ROOT/prompts/coordinator.md" | sed 's/iss-N/iss-2108/g; s/PR #N/PR #2113/g; s/PR N/PR 2113/g'; }
+heading "lint: the 🔴 report template in coordinator prompt picks one place per case"
+render_red() { LLM_SWARM_DIR="$ROOT" "$ROOT/scripts/render-coordinator-prompt.sh" resident | grep -m1 -F "$1" | sed 's/iss-N/iss-2108/g; s/PR #N/PR #2113/g; s/PR N/PR 2113/g'; }
 RED_LINE="$(render_red '🔴 high` →')"
 [ -n "$RED_LINE" ] || red "coordinator.md lacks the 🔴 report line"
 check "🔴 line (one place for every worker state, issue #1010), worker on hold: clean" "" "$(printf '%s\n' "$RED_LINE" | "$LINT" --only stale-window --project "$T/proj" | cut -d: -f1 | paste -sd, -)"

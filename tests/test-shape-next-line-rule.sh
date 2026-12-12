@@ -18,10 +18,12 @@ for f in worker.md worker-bare.md; do
     green "$f carries the Next rule, trigger check and handoff line"
 done
 
-C="$ROOT/prompts/coordinator.md"
-grep -q '^   > \*\*Next:\*\* <worker iss-N | coordinator | operator>' "$C" || red "coordinator.md: HOLD banner lacks a Next line"
-grep -q 'run `gh pr view N --json state,mergedAt`: if N already merged' "$C" || red "coordinator.md: missing the trigger check"
-grep -q "quote the PR's \*\*Next:\*\* line" "$C" || red "coordinator.md: digest doesn't quote the Next line"
-green "coordinator.md: HOLD Next line, trigger check, digest quoting"
+C="$(mktemp -t next-line-coord-XXXXXX.md)"
+trap 'rm -f "$C"' EXIT
+LLM_SWARM_DIR="$ROOT" "$ROOT/scripts/render-coordinator-prompt.sh" resident > "$C"
+grep -q '^   > \*\*Next:\*\* <worker iss-N | coordinator | operator>' "$C" || red "coordinator prompt: HOLD banner lacks a Next line"
+grep -q 'run `gh pr view N --json state,mergedAt`: if N already merged' "$C" || red "coordinator prompt: missing the trigger check"
+grep -qi "quote the PR's \*\*Next:\*\* line" "$C" || red "coordinator prompt: digest doesn't quote the Next line"
+green "coordinator resident render: HOLD Next line, trigger check, digest quoting"
 
 green "ALL TESTS PASSED"

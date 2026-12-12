@@ -126,16 +126,25 @@ wait_pane_dead "$SOCK2" "$SESS2" CODEX_DONE
 grep -q '^codex ' "$TEST_CALL_LOG" || { echo "FAIL: flipping .swarm/.env to codex did not take effect" >&2; cat "$TEST_CALL_LOG" >&2; exit 1; }
 echo "PASS: .swarm/.env backend is not frozen in tmux env and flips cleanly"
 
-# ── Test 3: hybrid swarm (claude coordinator + agy worker) discovers GEMINI_API_KEY
-# Put the dummy key in $P3/.env (first entry in _env_candidates, ahead of any
-# host /opt/work/sysadmin/.env) so the assertion is hermetic on every host.
+# ── Test 3: hybrid swarm (claude coordinator + agy worker) OAuth vs API fallback
+# Without a host OAuth token, agy falls back to GEMINI_API_KEY in $P3/.env.
+# With a host OAuth token, agy stays on OAuth and does NOT leak GEMINI_API_KEY.
+mkdir -p "$TEST_DIR/no-oauth-home" "$TEST_DIR/oauth-home/.gemini/antigravity-cli"
+printf 'oauth-token\n' > "$TEST_DIR/oauth-home/.gemini/antigravity-cli/antigravity-oauth-token"
 printf 'GEMINI_API_KEY=from-project-env-file\n' > "$P3/.env"
 command tmux -L "$SOCK3" new-session -d -s setup -n setup -c "$P3"
 command tmux -L "$SOCK3" set-option -g default-command /bin/sh
 
-(cd "$P3" && env -u GEMINI_API_KEY COORDINATOR_CMD=claude COORDINATOR_HEADLESS=1 WORKER_CMD=agy \
+(cd "$P3" && env -u GEMINI_API_KEY HOME="$TEST_DIR/no-oauth-home" COORDINATOR_CMD=claude COORDINATOR_HEADLESS=1 WORKER_CMD=agy \
     "$ROOT/llm-start.sh" "Hybrid turn") >/dev/null
 got_key="$(command tmux -L "$SOCK3" show-environment -t "$SESS3" GEMINI_API_KEY 2>/dev/null || true)"
 [ "$got_key" = "GEMINI_API_KEY=from-project-env-file" ] \
-    || { echo "FAIL: hybrid claude+agy swarm did not discover GEMINI_API_KEY from project .env" >&2; exit 1; }
-echo "PASS: hybrid claude coordinator + agy worker auto-discovers GEMINI_API_KEY"
+    || { echo "FAIL: hybrid claude+agy swarm without OAuth did not discover GEMINI_API_KEY from project .env" >&2; exit 1; }
+command tmux -L "$SOCK3" kill-session -t "$SESS3" 2>/dev/null || true
+(cd "$P3" && env -u GEMINI_API_KEY HOME="$TEST_DIR/oauth-home" COORDINATOR_CMD=claude COORDINATOR_HEADLESS=1 WORKER_CMD=agy \
+    "$ROOT/llm-start.sh" "Hybrid oauth turn") >/dev/null
+if command tmux -L "$SOCK3" show-environment -t "$SESS3" GEMINI_API_KEY >/dev/null 2>&1; then
+    echo "FAIL: hybrid claude+agy swarm leaked GEMINI_API_KEY despite host OAuth token" >&2
+    exit 1
+fi
+echo "PASS: hybrid claude+agy prefers host OAuth and falls back to GEMINI_API_KEY only when absent"

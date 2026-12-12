@@ -590,9 +590,10 @@ RULE='dispatch AVAILABLE work without asking (`night-ok` first); `night_ok=0` is
 printf '#!/bin/sh\necho "$1" >> "%s"\n' "$RANG" > "$LLM_START"; chmod +x "$LLM_START"
 WATCH_IDLE_CAPACITY_WAKE_SECS=2700; WATCH_IDLE_CAPACITY_CHECK_SECS=0
 echo '[{"number":10,"labels":[{"name":"night-ok"}]},{"number":11,"labels":[{"name":"night-ok"}]},{"number":12,"labels":[]}]' > "$AVAILABLE_JSON"
-for f in prompts/coordinator.md prompts/coordinator-work.md; do
-    grep -qF -- "$RULE" "$ROOT/$f" && got=yes || got=no
-    check "$f states the shared dispatch rule" "yes" "$got"
+for m in resident work; do
+    _rendered="$(LLM_SWARM_DIR="$ROOT" "$ROOT/scripts/render-coordinator-prompt.sh" "$m")"
+    grep -qF -- "$RULE" <<<"$_rendered" && got=yes || got=no
+    check "$m coordinator render states the shared dispatch rule" "yes" "$got"
 done
 reset
 idle_capacity_wake_pass || true
