@@ -12,18 +12,22 @@ fi
 # Also pre-populate onboardingComplete + trustedWorkspaces so interactive agy
 # workers skip the first-run theme/trust modal in tmux panes.
 if [ -r /run/agy-oauth-token ] && [ "${AGY_USE_API_KEY:-0}" != "1" ]; then
-    mkdir -p "$HOME/.gemini/antigravity-cli"
+    mkdir -p "$HOME/.gemini/antigravity-cli/cache"
     cp /run/agy-oauth-token "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
     chmod 600 "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
     [ -r /run/agy-jetski-state ] && cp /run/agy-jetski-state "$HOME/.gemini/antigravity-cli/jetski_state.pbtxt"
     jq -cn --arg wd "${SANDBOX_PROJECT_DIR:-/workspace}" \
         '{onboardingComplete:true, trustedWorkspaces:(["/workspace", $wd] | unique)}' \
         > "$HOME/.gemini/antigravity-cli/settings.json"
+    printf '{"consumerOnboardingComplete":true,"enterpriseOnboardingComplete":false,"onboardingComplete":true}\n' \
+        > "$HOME/.gemini/antigravity-cli/cache/onboarding.json"
 elif [ "${WORKER_CMD:-}" = "agy" ] && [ -n "${GEMINI_API_KEY:-}" ]; then
-    mkdir -p "$HOME/.gemini/antigravity-cli"
+    mkdir -p "$HOME/.gemini/antigravity-cli/cache"
     jq -cn --arg wd "${SANDBOX_PROJECT_DIR:-/workspace}" \
         '{modelProvider:"gemini", onboardingComplete:true, trustedWorkspaces:(["/workspace", $wd] | unique)}' \
         > "$HOME/.gemini/antigravity-cli/settings.json"
+    printf '{"consumerOnboardingComplete":true,"enterpriseOnboardingComplete":false,"onboardingComplete":true}\n' \
+        > "$HOME/.gemini/antigravity-cli/cache/onboarding.json"
 fi
 # Seed Gradle wrapper distributions from the read-only host cache (#796) so
 # ./gradlew works without reaching services.gradle.org. cp -n never clobbers

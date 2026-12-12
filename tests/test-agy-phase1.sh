@@ -131,3 +131,30 @@ set -e
 [ "$rc_block" -eq 2 ]
 [ "$rc_err" -eq 1 ]
 echo "PASS: self-review-pr.sh returns exit 2 on BLOCK and fails closed on agy ERROR"
+
+# ── 6. self-review-pr.sh reuses clean HEAD_SHA checkout (no ro-.git worktree add)
+grep -qF "already a clean checkout of PR #99 at head $HEAD_SHA" <(jq -r '.message.content' "$AGY_STDIN_LOG")
+grep -qF -- 'write_to_file' "$AGY_ARGS_LOG"
+grep -qF -- 'command(git diff)' "$AGY_ARGS_LOG"
+echo "PASS: self-review-pr.sh reuses clean HEAD checkout and sets agy read-only tool allow/deny"
+
+# ── 7. entrypoint.sh seeds OAuth + onboarding.json without GEMINI_API_KEY ────
+EP_HOME="$T/ep-home"
+mkdir -p "$EP_HOME" "$T/ep-run"
+printf 'oauth-secret-token\n' > "$T/ep-run/agy-oauth-token"
+printf 'installation_uuid: "test"\n' > "$T/ep-run/agy-jetski-state"
+sed "s|/run/agy-oauth-token|$T/ep-run/agy-oauth-token|g; s|/run/agy-jetski-state|$T/ep-run/agy-jetski-state|g" \
+    "$ROOT/entrypoint.sh" > "$T/ep-test.sh"
+chmod +x "$T/ep-test.sh"
+env -u GEMINI_API_KEY HOME="$EP_HOME" WORKER_CMD=agy SANDBOX_PROJECT_DIR="$T/proj" \
+    "$T/ep-test.sh" true
+[ -f "$EP_HOME/.gemini/antigravity-cli/antigravity-oauth-token" ]
+[ "$(stat -c %a "$EP_HOME/.gemini/antigravity-cli/antigravity-oauth-token")" = "600" ]
+jq -e '.onboardingComplete == true and (.modelProvider == null)' "$EP_HOME/.gemini/antigravity-cli/settings.json" >/dev/null
+jq -e '.onboardingComplete == true and .consumerOnboardingComplete == true' "$EP_HOME/.gemini/antigravity-cli/cache/onboarding.json" >/dev/null
+echo "PASS: entrypoint.sh seeds OAuth token, settings.json, and cache/onboarding.json by default"
+
+# ── 8. llm-start.sh prefers OAuth for agy (no GEMINI_API_KEY warning/leak) ───
+grep -qF '_AGY_OAUTH_TOKEN="$HOME/.gemini/antigravity-cli/antigravity-oauth-token"' "$ROOT/llm-start.sh"
+grep -qF 'if [ "$_NEEDS_GEMINI_API_KEY" = "1" ] && [ -n "${GEMINI_API_KEY:-}" ]; then' "$ROOT/llm-start.sh"
+echo "PASS: llm-start.sh gates GEMINI_API_KEY discovery/propagation on OAuth absence or legacy gemini"

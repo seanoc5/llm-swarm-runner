@@ -408,19 +408,20 @@ case "$COORD_CMD" in
 esac
 COORD_MODEL="${COORDINATOR_MODEL:-$COORD_MODEL_DEFAULT}"
 
-# Auto-discover GEMINI_API_KEY when running gemini coordinator. Gemini CLI only
-# auto-loads .env from CWD/walks up to $HOME and ~/.gemini/.env — it never
-# finds keys stored outside those paths. So we walk a configurable list and
-# source the first match. tmux new-session -e then propagates it into the
-# coordinator pane.
-#
-# Default search list works on the original minti9 layout. Append to it via
-# LLM_ENV_FILES (colon-separated, like $PATH) for additional locations
-# without losing the defaults.
+# Auto-discover GEMINI_API_KEY when running legacy gemini CLI (or agy with
+# AGY_USE_API_KEY=1 / no host OAuth token). Antigravity (agy) uses host OAuth
+# (~/.gemini/antigravity-cli/antigravity-oauth-token) by default and must not
+# fall back to pay-as-you-go GEMINI_API_KEY when OAuth is present.
 GEMINI_ENV_SOURCED=""
-if { [ "$COORD_CMD" = "gemini" ] || [ "$COORD_CMD" = "agy" ] \
-     || [ "${WORKER_CMD:-}" = "gemini" ] || [ "${WORKER_CMD:-}" = "agy" ]; } \
-   && [ -z "${GEMINI_API_KEY:-}" ]; then
+_AGY_OAUTH_TOKEN="$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+_NEEDS_GEMINI_API_KEY=0
+if [ "$COORD_CMD" = "gemini" ] || [ "${WORKER_CMD:-}" = "gemini" ]; then
+    _NEEDS_GEMINI_API_KEY=1
+elif { [ "$COORD_CMD" = "agy" ] || [ "${WORKER_CMD:-}" = "agy" ]; } \
+     && { [ "${AGY_USE_API_KEY:-0}" = "1" ] || [ ! -r "$_AGY_OAUTH_TOKEN" ]; }; then
+    _NEEDS_GEMINI_API_KEY=1
+fi
+if [ "$_NEEDS_GEMINI_API_KEY" = "1" ] && [ -z "${GEMINI_API_KEY:-}" ]; then
     _env_candidates=(
         "$PWD/.env"
         "$HOME/.gemini/.env"
@@ -444,10 +445,15 @@ if { [ "$COORD_CMD" = "gemini" ] || [ "$COORD_CMD" = "agy" ] \
         fi
     done
     if [ -z "${GEMINI_API_KEY:-}" ]; then
-        echo "WARN: GEMINI_API_KEY not in env and not found in any of:" >&2
-        printf '      %s\n' "${_env_candidates[@]}" >&2
-        echo "      (extend the search list via LLM_ENV_FILES=path1:path2:...)" >&2
-        echo "      gemini/agy will fail with 'specify the GEMINI_API_KEY' on launch." >&2
+        if { [ "$COORD_CMD" = "agy" ] || [ "${WORKER_CMD:-}" = "agy" ]; } && [ "${AGY_USE_API_KEY:-0}" != "1" ]; then
+            echo "WARN: Antigravity OAuth token not found at $_AGY_OAUTH_TOKEN (and GEMINI_API_KEY unset)." >&2
+            echo "      Run 'agy login' to authenticate with OAuth (default), or set AGY_USE_API_KEY=1 + GEMINI_API_KEY." >&2
+        else
+            echo "WARN: GEMINI_API_KEY not in env and not found in any of:" >&2
+            printf '      %s\n' "${_env_candidates[@]}" >&2
+            echo "      (extend the search list via LLM_ENV_FILES=path1:path2:...)" >&2
+            echo "      gemini will fail with 'specify the GEMINI_API_KEY' on launch." >&2
+        fi
     fi
 fi
 
@@ -910,11 +916,11 @@ if ! $session_existed; then
     fi
 
     # Create a detached session, name the first window "coordinator".
-    # Propagate GEMINI_API_KEY into the session env when present, so the
-    # gemini coordinator (which auto-loads .env from CWD/walks up only)
-    # finds it without us having to copy a .env into every project dir.
+    # Propagate GEMINI_API_KEY into the session env only when the swarm
+    # actually uses API-key auth (legacy gemini CLI, or agy with AGY_USE_API_KEY=1
+    # or no host OAuth token). Keeps stray host keys out of OAuth agy sessions.
     TMUX_ENV_OPTS=()
-    if [ -n "${GEMINI_API_KEY:-}" ]; then
+    if [ "$_NEEDS_GEMINI_API_KEY" = "1" ] && [ -n "${GEMINI_API_KEY:-}" ]; then
         TMUX_ENV_OPTS+=(-e "GEMINI_API_KEY=$GEMINI_API_KEY")
     fi
     # Propagate WORKER_HEADLESS into the session so any worker windows the
