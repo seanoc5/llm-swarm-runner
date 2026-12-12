@@ -50,10 +50,23 @@ KJ="$(grep -l '"killed one"' "$P"/.swarm/jobs/*.json 2>/dev/null | head -1)"
 [ -n "$KJ" ] && green "job file written after TERM" || red "no job file after TERM"
 check "recorded as a signal exit (143)" "143" "$(jq -r .exit "$KJ")"
 
+echo "=== --until wait stops on TERM ==="
+setsid "$WJ" "$P" --label "until killed" --until false --every 1 >/dev/null 2>&1 &
+upid=$!; sleep 2; kill -TERM "$upid" 2>/dev/null || true
+t0=$SECONDS; urc=0
+while kill -0 "$upid" 2>/dev/null && [ $((SECONDS - t0)) -lt 5 ]; do sleep 0.2; done
+if kill -0 "$upid" 2>/dev/null; then kill -KILL "$upid" 2>/dev/null; red "--until wait still running 5s after TERM"; fi
+wait "$upid" 2>/dev/null || urc=$?
+check "--until exits 143 on TERM" "143" "$urc"
+UJ="$(grep -l '"until killed"' "$P"/.swarm/jobs/*.json 2>/dev/null | head -1)"
+[ -n "$UJ" ] && green "job file written after TERM in --until" || red "no job file after TERM in --until"
+check "--until job file records 143" "143" "$(jq -r .exit "$UJ")"
+grep -q '^interrupted by SIGTERM' "$(jq -r .log "$UJ")" && green "log names SIGTERM" || red "log lacks interruption line"
+
 echo "=== inbox urgency ==="
 . "$ROOT/scripts/_coord-inbox-batch.sh"
 urg=""; for f in "$P"/.swarm/coord-inbox/*-job-*.md; do urg="$urg$(grep -h '^exit=' "$f")=$(coord_item_urgency "$f") "; done
-check "exit=0 batched, failure urgent" "exit=0=batched exit=143=urgent exit=7=urgent" "$(printf '%s\n' $urg | sort | paste -sd' ')"
+check "exit=0 batched, failure urgent" "exit=0=batched exit=143=urgent exit=143=urgent exit=7=urgent" "$(printf '%s\n' $urg | sort | paste -sd' ')"
 
 echo "=== hook: shown once on the next operator message ==="
 hook() { printf '{}' | CLAUDE_PROJECT_DIR="$P" COORD_HOOK_STATE=0 COORD_REPLY_LINT=0 "$HOOK" UserPromptSubmit; }

@@ -83,19 +83,33 @@ ID="$(date -u +%Y%m%dT%H%M%SZ)-${SLUG:-job}-$$"
 LOG="$JOBS/$ID.log"
 { echo "START $START_ISO cwd=$PWD"; echo "CMD $CMD_DESC"; } > "$LOG"
 
-# Ctrl-C, a closing pane or a TERM must still be reported: the job's child dies with
-# the signal (exit 130/129/143) and this script carries on to record it.
-trap ':' INT HUP TERM
+# Ctrl-C, a closing pane or a TERM must still be reported. Plain-command mode: the job's
+# child dies with the signal (exit 130/129/143) and this script carries on to record it.
+# --until mode: the trap only records WHICH signal arrived; the poll loop checks it after
+# every check and every sleep and stops with that signal's exit code (130 INT, 129 HUP,
+# 143 TERM), so a signal ends the wait instead of being swallowed.
+GOT_SIG=""
+trap 'GOT_SIG=INT' INT
+trap 'GOT_SIG=HUP' HUP
+trap 'GOT_SIG=TERM' TERM
+sig_exit() { case "$GOT_SIG" in INT) echo 130 ;; HUP) echo 129 ;; TERM) echo 143 ;; esac; }
 if [ -n "$UNTIL" ]; then
     deadline=$(( $(date +%s) + TIMEOUT_S ))
     while :; do
-        if bash -lc "$UNTIL" >> "$LOG" 2>&1; then
+        if [ -z "$GOT_SIG" ] && bash -lc "$UNTIL" >> "$LOG" 2>&1 && [ -z "$GOT_SIG" ]; then
             echo "condition met: $UNTIL" | tee -a "$LOG"; ec=0; break
+        fi
+        if [ -n "$GOT_SIG" ]; then
+            echo "interrupted by SIG$GOT_SIG: $UNTIL" | tee -a "$LOG"; ec="$(sig_exit)"; break
         fi
         if [ "$(date +%s)" -ge "$deadline" ]; then
             echo "timed out after $TIMEOUT: $UNTIL" | tee -a "$LOG"; ec=124; break
         fi
-        sleep "$EVERY_S"
+        # sleep in the background and wait on it: bash runs a trap immediately during
+        # `wait`, but only after a foreground `sleep` ends.
+        sleep "$EVERY_S" & spid=$!
+        wait "$spid" 2>/dev/null || true
+        kill "$spid" 2>/dev/null || true
     done
 else
     bash -lc "$CMD" 2>&1 | tee -a "$LOG"
