@@ -40,9 +40,13 @@ done
 printf '%s\t%s\n' "$*" "$body" >> "$CALLS"
 [ "${SLUG_TAKEN:-0}" = 1 ] && [[ "$body" == *'"slug"'* ]] && { echo "curl: (22) The requested URL returned error: 409" >&2; exit 22; }
 [ "${FAIL:-0}" = 1 ] && { echo "curl: (22) The requested URL returned error: 503" >&2; exit 22; }
+# Item 42 is stateful and its PATCH REPLACES fields (the worst case, issue #1172).
 case "$*" in
     *"/complete"*)    echo '{"id":42,"status":"DONE"}' ;;
-    *"/api/items"*)   echo '{"id":42}' ;;
+    *"/comments"*)    echo '{"id":1}' ;;
+    *"-X PATCH"*)     jq -c '{id: 42, fields: .fields}' <<<"$body" | tee "$CALLS.item" ;;
+    *"-X GET"*)       [ "${GETFAIL:-0}" = 1 ] && exit 22; cat "$CALLS.item" ;;
+    *"/api/items"*)   jq -c '{id: 42, fields: .fields}' <<<"$body" > "$CALLS.item"; echo '{"id":42}' ;;
 esac
 EOF
 chmod +x "$T/bin/curl"
@@ -108,6 +112,50 @@ check "a 409 on the slug retries once without it" "2" "$(calls)"
 check "...the retry carries no slug" "null" "$(cut -f2 "$CALLS" | tail -1 | jq -r '.slug // "null"')"
 check "...and the corpusminder id is still kept" "42" "$(jq -r 'select(.title == "Slug clash") | .cm_id' "$C/.swarm/needs-you.jsonl")"
 "$NY" done "$clash" --project "$C" >/dev/null
+# issue #1172: done records the answer and follow-up links; find prints them
+E="$T/e"; mkdir -p "$E/.swarm"
+"$NY" add --check-source operator --background "$BG" --project "$E" --title "Accept guidance" --do 'Say `accept`' >/dev/null
+: > "$CALLS"
+"$NY" done A1 --resolution "accept all 10" --followup https://github.com/o/ui/issues/213 --followup https://github.com/o/ui/pull/214 --project "$E"
+check "done stores the resolution" "accept all 10" "$(jq -r .resolution "$E/.swarm/needs-you.jsonl")"
+check "done stores both follow-ups" "2" "$(jq -r '.followups | length' "$E/.swarm/needs-you.jsonl")"
+check "PATCH carries resolution and followups in fields" "accept all 10|2" "$(grep -P 'PATCH .*cm.test/api/items/42\t' "$CALLS" | cut -f2 | jq -r '.fields | [.resolution, (.followups | split("\n") | length)] | join("|")')"
+check "the replacing PATCH kept swarm/problem/do (issue #1172)" "Accept guidance|Say \`accept\`|accept all 10" "$(jq -r '.fields | [.problem, .do, .resolution] | join("|")' "$CALLS.item")"
+check "a comment is posted with the follow-up URL" "1" "$(grep 'POST .*cm.test/api/items/42/comments' "$CALLS" | cut -f2 | jq -r .body | grep -c 'issues/213' || true)"
+"$NY" find a1 --project "$E" > "$T/find.out"
+check "find shows the resolution" "1" "$(grep -c 'Resolution: accept all 10' "$T/find.out")"
+check "find shows a follow-up" "1" "$(grep -c 'issues/213' "$T/find.out")"
+# PR #1173: a done on an already-closed item attaches --resolution/--followup instead of dropping them
+H="$T/h"; mkdir -p "$H/.swarm"
+"$NY" add --check-source operator --background "$BG" --project "$H" --title "Late answer" --do 'Say `late`' >/dev/null
+"$NY" done A1 --project "$H"
+closed_at="$(jq -r .closed "$H/.swarm/needs-you.jsonl")"
+: > "$CALLS"
+set +e; "$NY" done A1 --resolution "ship it" --followup https://github.com/o/ui/issues/300 --project "$H" 2>"$T/err"; ec=$?; set -e
+check "late done exits 0" "0" "$ec"
+check "late done stores the resolution on the closed item" "ship it" "$(jq -r .resolution "$H/.swarm/needs-you.jsonl")"
+check "late done stores the follow-up" "https://github.com/o/ui/issues/300" "$(jq -r '.followups | join(",")' "$H/.swarm/needs-you.jsonl")"
+check "late done keeps the original close time" "$closed_at" "$(jq -r .closed "$H/.swarm/needs-you.jsonl")"
+check "late done PATCHes the outcome with fields kept" "ship it|Late answer" "$(grep -P 'PATCH .*cm.test/api/items/42\t' "$CALLS" | cut -f2 | jq -r '.fields | [.resolution, .problem] | join("|")')"
+check "late done posts the comment" "1" "$(grep -c 'POST .*cm.test/api/items/42/comments' "$CALLS")"
+check "late done does not complete the item twice" "0" "$(grep -c '/complete' "$CALLS" || true)"
+"$NY" done a1 --resolution "other answer" --followup https://github.com/o/ui/issues/300 --followup https://github.com/o/ui/pull/301 --project "$H" 2>"$T/err"
+check "second late done keeps the old resolution" "ship it" "$(jq -r .resolution "$H/.swarm/needs-you.jsonl")"
+check "...warns about it" "1" "$(grep -c 'already has a resolution' "$T/err")"
+check "...and dedupes follow-ups" "2" "$(jq -r '.followups | length' "$H/.swarm/needs-you.jsonl")"
+: > "$CALLS"
+"$NY" done A1 --project "$H" 2>"$T/err"
+check "late done with no flags changes nothing and calls nothing" "0" "$(wc -l < "$CALLS")"
+check "...and says already done" "1" "$(grep -c 'already done' "$T/err")"
+# GET fails: no PATCH at all (it could erase fields); the comment still goes out
+G="$T/g"; mkdir -p "$G/.swarm"
+"$NY" add --check-source operator --background "$BG" --project "$G" --title "Keep fields" --do 'Say `keep`' >/dev/null
+: > "$CALLS"
+GETFAIL=1 "$NY" done A1 --resolution "kept" --project "$G" 2>"$T/err"
+check "GET failure: no PATCH is sent" "0" "$(grep -c 'PATCH' "$CALLS" || true)"
+check "GET failure: the fields on the server are untouched" "Keep fields|Say \`keep\`" "$(jq -r '.fields | [.problem, .do] | join("|")' "$CALLS.item")"
+check "GET failure: the comment is still posted" "1" "$(grep -c 'POST .*cm.test/api/items/42/comments' "$CALLS")"
+check "GET failure: warns" "1" "$(grep -c 'fields were left alone' "$T/err")"
 FAIL=1 "$NY" add --check-source operator --background "$BG" --project "$C" --title "Outage item" --do 'run `x`' >/dev/null 2>"$T/err" && ec=0 || ec=$?
 check "an outage does not fail add" "0" "$ec"
 check "...it warns" "1" "$(grep -c 'corpusminder filing failed' "$T/err")"
