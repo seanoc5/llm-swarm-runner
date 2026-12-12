@@ -25,6 +25,7 @@
 #   operator allowlist; information only. cminder_answer, the operator's own
 #   answer, is an unknown kind and so URGENT.)
 #   outcome *.ok.json, outbox kind: fyi / brief-draft (no red-CI text)
+#   job (issue #1189: watch-job.sh finished) whose body says exit=0; a failed job is URGENT
 # Anything else, and anything whose body can't be read, is URGENT: an
 # unclassifiable item must never be delayed.
 
@@ -70,6 +71,9 @@ coord_item_urgency() {
     case "$kind" in
         idle_capacity|activity|dispatch_pause_lifted|host_load_cleared|stale_wait|cminder_info)
             echo batched; return 0 ;;
+        job)
+            if grep -Eq '^exit=0$' "$f" 2>/dev/null; then echo batched; else echo urgent; fi
+            return 0 ;;
         outcome)
             # Batched only when the body positively names an ok outcome file.
             if grep -Eq 'path=[^[:space:]]*\.ok\.json([[:space:]]|$)' "$f" 2>/dev/null; then
