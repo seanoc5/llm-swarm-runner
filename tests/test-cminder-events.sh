@@ -179,3 +179,26 @@ check "outcome with brief+status: title, pr, state, note" "Fix PR #3587 fast-lan
     "$(jq -sr '.[]|select(.eventKey=="outcome:20261208-000000-3587.ok.json")|.payload|"\(.taskTitle)|\(.pr)|\(.state)|\(.note)"' "$BODIES")"
 check "outcome without brief or status: no extra keys" "false false false false" \
     "$(jq -sr '.[]|select(.eventKey=="outcome:20261208-000001-3588.ok.json")|.payload|"\(has("taskTitle")) \(has("pr")) \(has("state")) \(has("note"))"' "$BODIES")"
+
+# ── issue #1141: structured fields from a .meta.json sidecar ─────────────────
+IB="$P/.swarm/coord-inbox"; git -C "$P" remote remove origin 2>/dev/null || true; git -C "$P" remote add origin https://github.com/acme/proj.git
+printf 'PR #3586 is ready (worker iss-4001). Related to issue #392 and PR #100.\napi_key = hunter2hunter2\n' > "$IB/20261208T020000Z-pr_ci_green-1-2.md"
+printf '{"issue":4001,"pr":3586,"prs":[3586,100],"headSha":"abcdef1234567","risk":"medium","mergeCommand":"swarm-merge.sh 3586 --auto-medium","title":"Fix it","evil":"x"}\n' > "$IB/20261208T020000Z-pr_ci_green-1-2.meta.json"
+printf 'Activity: issue #392 and PR #5 changed.\n' > "$IB/20261208T020001Z-activity-1-3.md"
+printf '{"prs":[5],"issues":[392]}\n' > "$IB/20261208T020001Z-activity-1-3.meta.json"
+printf 'Outbox wake. Triggering message: /x\n' > "$IB/20261208T020002Z-outbox-1-4.md"
+printf '{"issue":4002,"outboxKind":"decision-needed","taskId":"t-4002","outboxBody":"Pick A or B.\\ntoken = ghp_abcdefghijklmnopqrstuvwxyz0123456789\\nthanks"}\n' > "$IB/20261208T020002Z-outbox-1-4.meta.json"
+printf 'No sidecar: issue #77 and PR #88 and PR #99.\n' > "$IB/20261208T020003Z-fyi-1-5.md"
+"$EV" sweep --project "$P"
+ev() { jq -sc --arg k "$1" '.[]|select(.eventKey==$k)|.payload' "$BODIES"; }
+check "sidecar: citing another issue keeps the sidecar's issue" "4001 3586" \
+    "$(ev 20261208T020000Z-pr_ci_green-1-2.md | jq -r '"\(.issue) \(.pr)"')"
+check "sidecar: prs, headSha, risk, command, title, prUrl, project" "[3586,100] abcdef1234567 medium swarm-merge.sh 3586 --auto-medium Fix it https://github.com/acme/proj/pull/3586 proj" \
+    "$(ev 20261208T020000Z-pr_ci_green-1-2.md | jq -r '"\(.prs|tostring) \(.headSha) \(.risk) \(.mergeCommand) \(.title) \(.prUrl) \(.project)"')"
+check "sidecar: unknown keys are not forwarded" "false" "$(ev 20261208T020000Z-pr_ci_green-1-2.md | jq 'has("evil")')"
+check "sidecar without issue/pr: no text-regex fallback (activity)" "false false [5] [392]" \
+    "$(ev 20261208T020001Z-activity-1-3.md | jq -r '"\(has("issue")) \(has("pr")) \(.prs|tostring) \(.issues|tostring)"')"
+check "outbox: kind, taskId, scrubbed body" "decision-needed t-4002 4002 false true" \
+    "$(ev 20261208T020002Z-outbox-1-4.md | jq -r '"\(.kind) \(.taskId) \(.issue) \(.body|test("ghp_")) \(.body|test("Pick A or B"))"')"
+check "no sidecar: text parsing fallback still works" "77 88" \
+    "$(ev 20261208T020003Z-fyi-1-5.md | jq -r '"\(.issue) \(.pr)"')"
