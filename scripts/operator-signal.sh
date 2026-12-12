@@ -18,6 +18,11 @@
 #                                                    against .swarm/needs-you.signaled and
 #                                                    signal "needs you: N new, newest: <label> <title>"
 #                                                    (silent when nothing new; records the snapshot)
+#   operator-signal.sh <project-dir> --else "LINE"   like the first form, but when nothing is new signal
+#                                                    LINE instead of staying silent (the end of a work run:
+#                                                    "needs you: N new" wins over "coordinator done", #1181)
+#   operator-signal.sh <project-dir> --quiet --text "LINE"   status-bar option only: no popup, no notify cmd, and
+#                                                    an unread "needs you" line is kept, not overwritten (#1181)
 #   operator-signal.sh <project-dir> --text "LINE"   signal LINE as given (a util-pane job:
 #                                                    ./reload.sh; operator-signal.sh . --text "reload done, exit $?")
 #
@@ -34,9 +39,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="${1:?usage: operator-signal.sh <project-dir> [--text LINE]}"
 shift
 TEXT=""
+ELSE_TEXT=""
+QUIET=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --text) TEXT="${2:-}"; shift 2 || shift ;;
+        --quiet) QUIET=1; shift ;;
+        --else) ELSE_TEXT="${2:-}"; shift 2 || shift ;;
         *) echo "operator-signal.sh: unknown argument: $1" >&2; exit 0 ;;
     esac
 done
@@ -60,14 +69,23 @@ log_event() {
 
 if [ -z "$TEXT" ]; then
     cur="$SWARM/needs-you.md" snap="$SWARM/needs-you.signaled"
-    [ -f "$cur" ] || exit 0
-    if [ -f "$snap" ] && cmp -s "$cur" "$snap"; then exit 0; fi
+    if [ ! -f "$cur" ] || { [ -f "$snap" ] && cmp -s "$cur" "$snap"; }; then
+        [ -n "$ELSE_TEXT" ] || exit 0
+        TEXT="$ELSE_TEXT" QUIET=1
+    fi
+fi
+if [ -z "$TEXT" ]; then
     : > "$SWARM/.operator-signal.empty" 2>/dev/null || true
     prev="$snap"; [ -f "$prev" ] || prev="$SWARM/.operator-signal.empty"
     new_bodies="$(coord_needs_you_bodies "$cur" | grep -vxFf <(coord_needs_you_bodies "$prev") || true)"
     cp -f "$cur" "$snap" 2>/dev/null || true
     rm -f "$SWARM/.operator-signal.empty"
-    [ -n "$new_bodies" ] || exit 0          # items only resolved or relabelled: nothing for the operator to act on
+    if [ -z "$new_bodies" ]; then           # items only resolved or relabelled: nothing for the operator to act on
+        [ -n "$ELSE_TEXT" ] || exit 0
+        TEXT="$ELSE_TEXT" QUIET=1
+    fi
+fi
+if [ -z "$TEXT" ]; then
     n="$(printf '%s\n' "$new_bodies" | grep -c .)"
     # Newest = the last new item in the file; keep its label for the message.
     newest="$(coord_needs_you_items "$cur" | grep -F -- "$(printf '%s\n' "$new_bodies" | tail -n 1)" | tail -n 1 |
@@ -83,15 +101,20 @@ SAFE="${TEXT//#/##}"                         # tmux would read "#[" / "#(" in th
 if command -v tmux >/dev/null 2>&1; then
     SESSION="$(coord_tmux_session_name "$PROJECT_DIR")"
     if tmux has-session -t "$SESSION" 2>/dev/null; then
+        if [ "$QUIET" = 1 ]; then
+            # Busy/done lines never replace a needs-you alert the operator has not seen yet.
+            case "$(tmux show-option -t "$SESSION" -qv @swarm_signal 2>/dev/null)" in "needs you"*) exit 0 ;; esac
+        fi
         tmux set-option -t "$SESSION" @swarm_signal "$SAFE" 2>/dev/null || true
+        [ "$QUIET" = 1 ] || \
         # -c names the client explicitly: a bare display-message from a process with
         # no client of its own has no defined target. It paints the status line only.
-        while IFS= read -r client; do
+        [ "$QUIET" = 1 ] || while IFS= read -r client; do
             [ -n "$client" ] && tmux display-message -c "$client" -d 8000 "$SAFE" 2>/dev/null || true
         done < <(tmux list-clients -t "$SESSION" -F '#{client_name}' 2>/dev/null)
     fi
 fi
-if [ -n "${COORD_SIGNAL_NOTIFY_CMD:-}" ]; then
+if [ "$QUIET" != 1 ] && [ -n "${COORD_SIGNAL_NOTIFY_CMD:-}" ]; then
     bash -c "$COORD_SIGNAL_NOTIFY_CMD" operator-signal "$TEXT" >/dev/null 2>&1 || true
 fi
 log_event operator.signal "text=$(printf '%s' "$TEXT" | cut -c1-100)"
