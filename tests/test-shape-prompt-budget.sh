@@ -171,12 +171,14 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # a wake with nothing for the operator gets no reply (coord-handled.sh), and replies
 # cite standing-list items by label instead of re-pasting them. Net of the trimmed
 # Quiet-reply sentence (work: +300, no trim).
+# 2026-12-11 (#1189): chat 5600 -> 5900. One short section: util-pane jobs over a few
+# minutes go through watch-job.sh, never "I'll tell you". The mechanism lives in the script.
 WORKER_MAX="${WORKER_MD_MAX_BYTES:-26400}"
 COORD_MAX="${COORDINATOR_MD_MAX_BYTES:-37100}"
 BARE_MAX="${WORKER_BARE_MD_MAX_BYTES:-13100}"   # issue #510 trial prompt; ~7.5KB is script-parsed contract
 WORK_MAX="${COORD_WORK_MD_MAX_BYTES:-27100}"
 SHARED_MAX="${COORD_SHARED_MD_MAX_BYTES:-7100}"   # issue #767 split prompts; 6100 -> 6400 for #1017 Asks section; 6400 -> 6800 for #1055 (already-done asks, closing slot); 6800 -> 6900 for #1074 (one line: answer under the operator's labels)
-CHAT_MAX="${COORD_CHAT_MD_MAX_BYTES:-5600}"
+CHAT_MAX="${COORD_CHAT_MD_MAX_BYTES:-5900}"
 
 check() {
     local file="$1" max="$2" size
