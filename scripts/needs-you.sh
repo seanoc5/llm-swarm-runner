@@ -40,7 +40,7 @@
 # others (oconeco-ui ui, corpusminder-spring cm, fand-app fa, fand-etl fe, SAMlytics sam,
 # else the repo's first 3 letters). The letter is the next unused one for that item across
 # the whole store, done items included, so a letter is never reused. No URL, or a
-# non-GitHub URL: the old counter label (A1, A2...). `done`/`verify` also take short input
+# non-GitHub URL: a counter label (N1, N2...; issue #1080: not A<n>, which collides with reply list letters; old A<n> labels keep working and the counter continues past them). `done`/`verify` also take short input
 # (last digits + letter, prefix optional: 42a, ui42a) when exactly one open item matches;
 # several matches are listed and the exit is 1. Old labels keep working; no migration.
 #
@@ -385,7 +385,7 @@ case "$cmd" in
             if [ -s "$store" ]; then
             max="$(jq -s '[.[].label | select(test("^[A-Za-z][0-9]+$")) | sub("^[A-Za-z]"; "") | tonumber] | max // 0' "$store")"
             fi
-            new="A$((max + 1))"
+            new="N$((max + 1))"   # not A<n>: reply list letters are A1, B1... (issue #1080)
         fi
         jq -cn --arg label "$new" --arg title "$title" --arg bg "$background" --arg act "$do_" --arg kind "$kind" \
             --arg risk "$risk" --arg rec "$rec" --arg default "$deflt" --arg url "$url" --arg claim "$claim" \
@@ -406,7 +406,7 @@ case "$cmd" in
         echo "$new"
         ;;
     verify)
-        [ -n "$label" ] || die "verify needs a label (e.g. A1)"
+        [ -n "$label" ] || die "verify needs a label (e.g. 1042a or N1)"
         resolve_closed_ec=4 resolve_open "$label"
         vcheck="$(jq -r --arg l "$label" 'select(.label == $l and .done != true) | .checkCmd // empty' "$store")"
         check_ec=0; check_out=""
@@ -427,7 +427,7 @@ case "$cmd" in
         fi
         ;;
     done)
-        [ -n "$label" ] || die "done needs a label (e.g. A1)"
+        [ -n "$label" ] || die "done needs a label (e.g. 1042a or N1)"
         resolve_open "$label"
         tmp="$(mktemp -p "$swarm" .tmp.needs-you-store.XXXXXX)"
         jq -c --arg l "$label" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \

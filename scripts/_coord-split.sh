@@ -48,7 +48,7 @@ coord_split_flag_urgent() {
     set_window_flag coordinator "📥" "urgent_${kind:-unknown}"
 }
 
-# coord_needs_you_items <file>: the "- **A1** ..." item lines of a Needs-you
+# coord_needs_you_items <file>: the "- **1042a** ..." (or N1) item lines of a Needs-you
 # list, one per line (the shape coordinator-work.md's digest block uses).
 coord_needs_you_items() {
     grep -E '^[[:space:]]*-[[:space:]]+\*\*([A-Za-z][0-9]+|[a-z]*[0-9]+[a-z]+)\*\*' "$1" 2>/dev/null || true
