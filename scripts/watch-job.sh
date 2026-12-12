@@ -83,7 +83,9 @@ ID="$(date -u +%Y%m%dT%H%M%SZ)-${SLUG:-job}-$$"
 LOG="$JOBS/$ID.log"
 { echo "START $START_ISO cwd=$PWD"; echo "CMD $CMD_DESC"; } > "$LOG"
 
-set +e
+# Ctrl-C, a closing pane or a TERM must still be reported: the job's child dies with
+# the signal (exit 130/129/143) and this script carries on to record it.
+trap ':' INT HUP TERM
 if [ -n "$UNTIL" ]; then
     deadline=$(( $(date +%s) + TIMEOUT_S ))
     while :; do
@@ -99,7 +101,6 @@ else
     bash -lc "$CMD" 2>&1 | tee -a "$LOG"
     ec=${PIPESTATUS[0]}
 fi
-set -e
 [ -z "$(tail -c 1 "$LOG")" ] || echo >> "$LOG"     # no trailing newline would swallow the markers
 END_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 { echo "FINISHED $END_ISO"; echo "EXIT=$ec"; } >> "$LOG"

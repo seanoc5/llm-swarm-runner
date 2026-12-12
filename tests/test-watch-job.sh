@@ -43,10 +43,17 @@ rc=0; "$WJ" "$P" --label "bad one" -- bash -c 'echo "a b"; exit 7' >/dev/null ||
 check "failing job's exit code passes through" "7" "$rc"
 check "job file records 7" "7" "$(jq -r .exit "$(ls -t "$P"/.swarm/jobs/*.json | head -1)")"
 
+echo "=== interrupted job is still reported ==="
+setsid "$WJ" "$P" --label "killed one" -- sleep 30 >/dev/null 2>&1 &
+wpid=$!; sleep 1; kill -TERM -- "-$wpid" 2>/dev/null || true; wait "$wpid" 2>/dev/null || true
+KJ="$(grep -l '"killed one"' "$P"/.swarm/jobs/*.json 2>/dev/null | head -1)"
+[ -n "$KJ" ] && green "job file written after TERM" || red "no job file after TERM"
+check "recorded as a signal exit (143)" "143" "$(jq -r .exit "$KJ")"
+
 echo "=== inbox urgency ==="
 . "$ROOT/scripts/_coord-inbox-batch.sh"
 urg=""; for f in "$P"/.swarm/coord-inbox/*-job-*.md; do urg="$urg$(grep -h '^exit=' "$f")=$(coord_item_urgency "$f") "; done
-check "exit=0 batched, failure urgent" "exit=0=batched exit=7=urgent" "$(printf '%s\n' $urg | sort | paste -sd' ')"
+check "exit=0 batched, failure urgent" "exit=0=batched exit=143=urgent exit=7=urgent" "$(printf '%s\n' $urg | sort | paste -sd' ')"
 
 echo "=== hook: shown once on the next operator message ==="
 hook() { printf '{}' | CLAUDE_PROJECT_DIR="$P" COORD_HOOK_STATE=0 COORD_REPLY_LINT=0 "$HOOK" UserPromptSubmit; }
