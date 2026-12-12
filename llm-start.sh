@@ -30,7 +30,15 @@ set -euo pipefail
 # /opt/work/sysadmin/...). LLM_SWARM_DIR overrides if you want to point at
 # a different install while running this script from elsewhere.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-LLM_SWARM_DIR="${LLM_SWARM_DIR:-$SCRIPT_DIR}"
+# Prefer this checkout over an ambient LLM_SWARM_DIR (e.g. ~/.bashrc pointing
+# at master) so invoking a trial worktree's llm-start.sh runs that worktree's
+# scripts/prompts. Set LLM_SWARM_DIR_FORCE=1 to override.
+if [ "${LLM_SWARM_DIR_FORCE:-0}" != "1" ] && [ -n "${LLM_SWARM_DIR:-}" ] && [ "$LLM_SWARM_DIR" != "$SCRIPT_DIR" ]; then
+    echo "NOTE: using this checkout ($SCRIPT_DIR) instead of env LLM_SWARM_DIR=$LLM_SWARM_DIR" >&2
+    LLM_SWARM_DIR="$SCRIPT_DIR"
+else
+    LLM_SWARM_DIR="${LLM_SWARM_DIR:-$SCRIPT_DIR}"
+fi
 
 SESSION_NAME="llm-$(basename "$PWD")"
 SYSTEM_PROMPT_FILE="$LLM_SWARM_DIR/prompts/coordinator.md"
@@ -205,6 +213,19 @@ INITIAL_PROMPT="${1:-Execute the Initial Startup Checklist.}"
 # COORD_MODE is read from <project>/.swarm/.env only (#767): the caller's value is
 # remembered here just to warn about it below, then ignored.
 _caller_coord_mode="${COORD_MODE:-}"
+# Remember which coordinator backend knobs the caller explicitly exported in
+# their shell env (vs loaded from .swarm/.env / .env.example). Only caller-
+# supplied values get baked into the tmux session env (TMUX_ENV_OPTS) so:
+#   - CLI launches (`COORDINATOR_CMD=agy ./llm-start.sh`) survive watcher wakes
+#     and bare follow-up `./llm-start.sh "prompt"` runs without falling back to
+#     claude.
+#   - `.swarm/.env` stays the live source of truth when configured there (no
+#     stale tmux session env shadowing edits or symlink flips).
+_CALLER_COORD_KEYS=""
+for _v in COORDINATOR_CMD COORDINATOR_MODEL COORDINATOR_HEADLESS COORDINATOR_VERBOSE; do
+    [ -n "${!_v:-}" ] && _CALLER_COORD_KEYS+=" $_v "
+done
+unset _v
 # shellcheck source=scripts/_load-env.sh
 . "$LLM_SWARM_DIR/scripts/_load-env.sh" "$PWD"
 
@@ -339,6 +360,27 @@ warn_stranded_worktree_briefs() {
 
 warn_stranded_worktree_briefs "$PWD" "$SESSION_NAME"
 
+# When re-entering an already-running swarm session from outside tmux (e.g. a
+# bare `./llm-start.sh "prompt"` after starting with `COORDINATOR_CMD=agy
+# ./llm-start.sh`), inherit coordinator backend settings stored in the live
+# session env unless the caller or <project>/.swarm/.env explicitly set them.
+# Precedence: caller env > <project>/.swarm/.env > live session env > default.
+if tmux has-session -t "$SESSION_NAME" 2>/dev/null; then
+    for _v in COORDINATOR_CMD COORDINATOR_MODEL COORDINATOR_HEADLESS COORDINATOR_VERBOSE; do
+        [[ "$_CALLER_COORD_KEYS" == *" $_v "* ]] && continue
+        if [ -f "$PWD/.swarm/.env" ] && grep -qE "^[[:space:]]*(export[[:space:]]+)?$_v=" "$PWD/.swarm/.env" 2>/dev/null; then
+            continue
+        fi
+        _line="$(tmux show-environment -t "$SESSION_NAME" "$_v" 2>/dev/null || true)"
+        case "$_line" in
+            "$_v="*)
+                export "$_v=${_line#"$_v="}"
+                ;;
+        esac
+    done
+    unset _v _line
+fi
+
 # Allow overriding the coordinator command and model
 COORD_CMD="${COORDINATOR_CMD:-claude}"
 case "$COORD_CMD" in
@@ -366,17 +408,20 @@ case "$COORD_CMD" in
 esac
 COORD_MODEL="${COORDINATOR_MODEL:-$COORD_MODEL_DEFAULT}"
 
-# Auto-discover GEMINI_API_KEY when running gemini coordinator. Gemini CLI only
-# auto-loads .env from CWD/walks up to $HOME and ~/.gemini/.env — it never
-# finds keys stored outside those paths. So we walk a configurable list and
-# source the first match. tmux new-session -e then propagates it into the
-# coordinator pane.
-#
-# Default search list works on the original minti9 layout. Append to it via
-# LLM_ENV_FILES (colon-separated, like $PATH) for additional locations
-# without losing the defaults.
+# Auto-discover GEMINI_API_KEY when running legacy gemini CLI (or agy with
+# AGY_USE_API_KEY=1 / no host OAuth token). Antigravity (agy) uses host OAuth
+# (~/.gemini/antigravity-cli/antigravity-oauth-token) by default and must not
+# fall back to pay-as-you-go GEMINI_API_KEY when OAuth is present.
 GEMINI_ENV_SOURCED=""
-if { [ "$COORD_CMD" = "gemini" ] || [ "$COORD_CMD" = "agy" ]; } && [ -z "${GEMINI_API_KEY:-}" ]; then
+_AGY_OAUTH_TOKEN="$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+_NEEDS_GEMINI_API_KEY=0
+if [ "$COORD_CMD" = "gemini" ] || [ "${WORKER_CMD:-}" = "gemini" ]; then
+    _NEEDS_GEMINI_API_KEY=1
+elif { [ "$COORD_CMD" = "agy" ] || [ "${WORKER_CMD:-}" = "agy" ]; } \
+     && { [ "${AGY_USE_API_KEY:-0}" = "1" ] || [ ! -r "$_AGY_OAUTH_TOKEN" ]; }; then
+    _NEEDS_GEMINI_API_KEY=1
+fi
+if [ "$_NEEDS_GEMINI_API_KEY" = "1" ] && [ -z "${GEMINI_API_KEY:-}" ]; then
     _env_candidates=(
         "$PWD/.env"
         "$HOME/.gemini/.env"
@@ -400,10 +445,15 @@ if { [ "$COORD_CMD" = "gemini" ] || [ "$COORD_CMD" = "agy" ]; } && [ -z "${GEMIN
         fi
     done
     if [ -z "${GEMINI_API_KEY:-}" ]; then
-        echo "WARN: GEMINI_API_KEY not in env and not found in any of:" >&2
-        printf '      %s\n' "${_env_candidates[@]}" >&2
-        echo "      (extend the search list via LLM_ENV_FILES=path1:path2:...)" >&2
-        echo "      gemini will fail with 'specify the GEMINI_API_KEY' on launch." >&2
+        if { [ "$COORD_CMD" = "agy" ] || [ "${WORKER_CMD:-}" = "agy" ]; } && [ "${AGY_USE_API_KEY:-0}" != "1" ]; then
+            echo "WARN: Antigravity OAuth token not found at $_AGY_OAUTH_TOKEN (and GEMINI_API_KEY unset)." >&2
+            echo "      Run 'agy login' to authenticate with OAuth (default), or set AGY_USE_API_KEY=1 + GEMINI_API_KEY." >&2
+        else
+            echo "WARN: GEMINI_API_KEY not in env and not found in any of:" >&2
+            printf '      %s\n' "${_env_candidates[@]}" >&2
+            echo "      (extend the search list via LLM_ENV_FILES=path1:path2:...)" >&2
+            echo "      gemini will fail with 'specify the GEMINI_API_KEY' on launch." >&2
+        fi
     fi
 fi
 
@@ -859,18 +909,18 @@ if tmux has-session -t "$SESSION_NAME" 2>/dev/null; then
 fi
 
 if ! $session_existed; then
-    if [ "$COORD_CMD" = "gemini" ]; then
-        echo "Creating new multi-agent session: $SESSION_NAME (Coordinator: gemini, Model: $COORD_MODEL)"
+    if [ -n "${COORD_MODEL:-}" ]; then
+        echo "Creating new multi-agent session: $SESSION_NAME (Coordinator: $COORD_CMD, Model: $COORD_MODEL)"
     else
         echo "Creating new multi-agent session: $SESSION_NAME (Coordinator: $COORD_CMD)"
     fi
 
     # Create a detached session, name the first window "coordinator".
-    # Propagate GEMINI_API_KEY into the session env when present, so the
-    # gemini coordinator (which auto-loads .env from CWD/walks up only)
-    # finds it without us having to copy a .env into every project dir.
+    # Propagate GEMINI_API_KEY into the session env only when the swarm
+    # actually uses API-key auth (legacy gemini CLI, or agy with AGY_USE_API_KEY=1
+    # or no host OAuth token). Keeps stray host keys out of OAuth agy sessions.
     TMUX_ENV_OPTS=()
-    if [ -n "${GEMINI_API_KEY:-}" ]; then
+    if [ "$_NEEDS_GEMINI_API_KEY" = "1" ] && [ -n "${GEMINI_API_KEY:-}" ]; then
         TMUX_ENV_OPTS+=(-e "GEMINI_API_KEY=$GEMINI_API_KEY")
     fi
     # Propagate WORKER_HEADLESS into the session so any worker windows the
@@ -879,12 +929,17 @@ if ! $session_existed; then
     if [ -n "${WORKER_HEADLESS:-}" ]; then
         TMUX_ENV_OPTS+=(-e "WORKER_HEADLESS=$WORKER_HEADLESS")
     fi
-    # Propagate COORDINATOR_HEADLESS so child invocations of llm-start.sh
-    # inside the session (e.g. provision-worker, watch-driven re-wakes) see
-    # the same value. Default (unset) = interactive REPL coordinator.
-    if [ -n "${COORDINATOR_HEADLESS:-}" ]; then
-        TMUX_ENV_OPTS+=(-e "COORDINATOR_HEADLESS=$COORDINATOR_HEADLESS")
-    fi
+    # Propagate caller-supplied coordinator backend overrides so child
+    # invocations of llm-start.sh inside the session (e.g. watcher-driven
+    # wakes) and bare external `./llm-start.sh "prompt"` calls keep the same
+    # backend/model/mode instead of falling back to claude. File-loaded values
+    # from .swarm/.env are intentionally NOT frozen here so edits stay live.
+    for _v in COORDINATOR_CMD COORDINATOR_MODEL COORDINATOR_HEADLESS COORDINATOR_VERBOSE; do
+        if [[ "$_CALLER_COORD_KEYS" == *" $_v "* ]] && [ -n "${!_v:-}" ]; then
+            TMUX_ENV_OPTS+=(-e "$_v=${!_v}")
+        fi
+    done
+    unset _v
     # Propagate sandbox config into the session so the coordinator LLM and
     # any provision-worker.sh invocations within the session see the same
     # caps and filters loaded from .env.example / .swarm/.env above.
@@ -971,7 +1026,7 @@ elif $coordinator_idle; then
     fi
 elif [ "$COORD_MODE" = "split" ]; then
     echo "Session $SESSION_NAME exists; split-mode conversation session is live (pane: '$PANE_CMD'). Attaching; nothing is typed into it."
-elif [ "$COORD_CMD" = "claude" ] && [ "${COORDINATOR_HEADLESS:-0}" != "1" ]; then
+elif { [ "$COORD_CMD" = "claude" ] || [ "$COORD_CMD" = "agy" ]; } && [ "${COORDINATOR_HEADLESS:-0}" != "1" ]; then
     # Interactive claude REPL is the new default. When the pane is busy
     # running something (PANE_CMD != shell), assume it's the live coordinator
     # REPL and paste the new prompt into it as a follow-up message instead

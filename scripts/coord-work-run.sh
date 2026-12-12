@@ -47,7 +47,9 @@
 #                               default (default: render-coordinator-prompt.sh
 #                               work = coordinator-work.md + coordinator-shared.md);
 #                               {{LLM_SWARM_DIR}} is substituted
-#   COORD_MODEL                 model id or alias (default opus)
+#   COORD_MODEL / COORDINATOR_MODEL
+#                               model id or alias (claude default: opus; agy: CLI default)
+#   COORDINATOR_CMD             claude (default) or agy
 #   COORDINATOR_USE_API_KEY=1   keep ANTHROPIC_API_KEY (default: stripped so
 #                               Max OAuth is used, as coordinator-claude.sh)
 
@@ -100,6 +102,7 @@ read -r RF_FROM RF_N _ 2>/dev/null < "$RUN_DIR/retry-from" || { RF_FROM=$PREV_LA
 printf '%s %s\n' "$RF_FROM" "$((RF_N + 1))" > "$RUN_DIR/retry-from"
 
 SYS_FILE=""
+INPUT_FILE=""
 CHILD_PID=""
 STATUS_OVERRIDE=""
 RC=0
@@ -129,6 +132,17 @@ finish() {
             in_t="$(printf '%s' "$line" | jq -r '.usage.input_tokens // "-"' 2>/dev/null || echo -)"
             out_t="$(printf '%s' "$line" | jq -r '.usage.output_tokens // "-"' 2>/dev/null || echo -)"
             cache_t="$(printf '%s' "$line" | jq -r '.usage.cache_read_input_tokens // "-"' 2>/dev/null || echo -)"
+        else
+            # agy --output-format stream-json emits {"event":"result","result":{status,usage:{...}}}.
+            line="$(grep -F '"event":"result"' "$LOG" 2>/dev/null | tail -n 1)"
+            if [ -n "$line" ]; then
+                if [ "$status" = ok ] && [ "$(printf '%s' "$line" | jq -r '.result.status // ""' 2>/dev/null)" != "SUCCESS" ]; then
+                    status=error
+                fi
+                in_t="$(printf '%s' "$line" | jq -r '.result.usage.input_tokens // "-"' 2>/dev/null || echo -)"
+                out_t="$(printf '%s' "$line" | jq -r '.result.usage.output_tokens // "-"' 2>/dev/null || echo -)"
+                cache_t="$(printf '%s' "$line" | jq -r '.result.usage.cache_read_tokens // "-"' 2>/dev/null || echo -)"
+            fi
         fi
     fi
     printf '%s start=%s secs=%s exit=%s status=%s cost_usd=%s in=%s out=%s cache_read=%s log=%s\n' \
@@ -145,6 +159,7 @@ finish() {
     # One quiet operator signal per run (issue #1083), after the run left its list: tmux only, never a pane.
     [ -x "$SCRIPT_DIR/operator-signal.sh" ] && "$SCRIPT_DIR/operator-signal.sh" "$PROJECT_DIR" 9>&- >/dev/null 2>&1 || true
     [ -n "$SYS_FILE" ] && rm -f "$SYS_FILE"
+    [ -n "$INPUT_FILE" ] && rm -f "$INPUT_FILE"
     [ -n "${FIFO_DIR:-}" ] && rm -rf "$FIFO_DIR"
     return 0
 }
@@ -183,18 +198,38 @@ else
         # work prompt + the shared rules (no send-keys, report grammar, verdicts)
         LLM_SWARM_DIR="$LLM_SWARM_DIR" "$SCRIPT_DIR/render-coordinator-prompt.sh" work > "$SYS_FILE" || exit 1
     fi
-    if [ "${COORDINATOR_USE_API_KEY:-0}" != "1" ]; then
-        unset ANTHROPIC_API_KEY
-    fi
-    # Foreground-only, as for the resident coordinator (#301/#383): a run that
-    # detaches a shell would outlive the lock's meaning.
-    [ "${COORDINATOR_ALLOW_BACKGROUND_TASKS:-0}" = "1" ] || export CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1
-    CMD=(claude -p --model "${COORD_MODEL:-opus}"
-         --append-system-prompt-file "$SYS_FILE"
-         --dangerously-skip-permissions
-         --output-format stream-json --verbose
-         --max-budget-usd "$BUDGET_USD"
-         "$PROMPT")
+    WORK_CMD="${COORDINATOR_CMD:-claude}"
+    WORK_MODEL="${COORD_MODEL:-${COORDINATOR_MODEL:-}}"
+    case "$WORK_CMD" in
+        claude)
+            if [ "${COORDINATOR_USE_API_KEY:-0}" != "1" ]; then
+                unset ANTHROPIC_API_KEY
+            fi
+            # Foreground-only, as for the resident coordinator (#301/#383): a run that
+            # detaches a shell would outlive the lock's meaning.
+            [ "${COORDINATOR_ALLOW_BACKGROUND_TASKS:-0}" = "1" ] || export CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1
+            CMD=(claude -p --model "${WORK_MODEL:-opus}"
+                 --append-system-prompt-file "$SYS_FILE"
+                 --dangerously-skip-permissions
+                 --output-format stream-json --verbose
+                 --max-budget-usd "$BUDGET_USD"
+                 "$PROMPT")
+            ;;
+        agy)
+            command -v jq >/dev/null 2>&1 || { echo "ERROR: coord-work-run.sh requires jq for agy stream-json input" >&2; rm -f "$SYS_FILE"; exit 1; }
+            INPUT_FILE="$(mktemp -t coord-work-input-XXXXXX.jsonl)" || { rm -f "$SYS_FILE"; exit 1; }
+            FULL_PROMPT="$(cat "$SYS_FILE")"$'\n\n---\n\n# User Request\n\n'"$PROMPT"
+            jq -cn --arg c "$FULL_PROMPT" '{event:"user", message:{content:$c}}' > "$INPUT_FILE" || { rm -f "$SYS_FILE" "$INPUT_FILE"; exit 1; }
+            CMD=(agy --dangerously-skip-permissions --disable-slash-commands
+                 --input-format stream-json --output-format stream-json)
+            [ -n "$WORK_MODEL" ] && CMD+=(--model "$WORK_MODEL")
+            ;;
+        *)
+            echo "ERROR: coord-work-run.sh does not support COORDINATOR_CMD='$WORK_CMD' (supported: claude, agy; or set COORD_WORK_RUN_CMD)" >&2
+            rm -f "$SYS_FILE"
+            exit 2
+            ;;
+    esac
 fi
 
 # The child must not inherit the lock fd (9): a stray grandchild would
@@ -207,7 +242,11 @@ FIFO_DIR="$(mktemp -d -t coord-work-fifo-XXXXXX)" || exit 1
 mkfifo "$FIFO_DIR/out" || exit 1
 tee -a "$LOG" < "$FIFO_DIR/out" 9>&- &
 TEE_PID=$!
-timeout --kill-after=30 "$TIMEOUT_SECS" "${CMD[@]}" 9>&- > "$FIFO_DIR/out" 2>&1 &
+if [ -n "$INPUT_FILE" ]; then
+    timeout --kill-after=30 "$TIMEOUT_SECS" "${CMD[@]}" < "$INPUT_FILE" 9>&- > "$FIFO_DIR/out" 2>&1 &
+else
+    timeout --kill-after=30 "$TIMEOUT_SECS" "${CMD[@]}" 9>&- > "$FIFO_DIR/out" 2>&1 &
+fi
 CHILD_PID=$!
 wait "$CHILD_PID"
 RC=$?
