@@ -183,3 +183,39 @@ forum list instead of the forum. Do not work around it by adding the operator as
 of each forum: the product rule is that admins see everything, and the fix belongs there.
 Only `needs-you.sh add` files items in a forum; a hand-written `.swarm/needs-you.md` never
 reaches it (`needs-you.sh check` exits 3 and the coordinator hook says so).
+
+## Redeploys: each coordinator restarts its own app (issue #1169)
+
+corpusminder never runs a restart; it only carries the operator's answer. The
+coordinator on minti9 does the work with `scripts/coord-deploy.sh`, which wraps the
+host's `deploy-app.sh` (waits for healthy, rolls back by itself, one lock per app).
+
+- **One app per swarm.** `SWARM_DEPLOY_APP` in `<project>/.swarm/.env` (fand-app swarm:
+  `fand-app`). The script takes no app argument and refuses to run with the knob
+  unset, so a swarm cannot restart another swarm's app. It also refuses inside a
+  Docker container, so workers never deploy.
+- **minti9 (dev): no ask.** `coord-deploy.sh run m` prints the deploy output and one
+  `DEPLOY RESULT: verified | rolled-back | failed` line. `rolled-back` only when the
+  deploy script prints a `==> rolling <app> on <host> back to ...` line, a later line
+  starting `OK (http` (the rolled-back app answers its health check), and no "NOT roll"
+  line anywhere. Everything else (a failed rollback, "NOT rolled back", unrecognised
+  output) reports `failed`.
+- **kdeyoga: operator approval.** `coord-deploy.sh suggest --commit SHA --result TEXT`
+  files a decision item "Restart suggested: <app> on kdeyoga" whose check passes only
+  while minti9 runs that commit and kdeyoga does not (it needs `SWARM_DEPLOY_STATUS_CMD`,
+  called as `CMD <m|k> <app>`, printing the deployed commit). The operator answers it
+  in the forum, from any network that reaches the forum. Only an Admin or Owner posting
+  without an API key becomes an instruction (see "Answers back" above), arriving as a
+  `*-cminder_answer-*` inbox file. `coord-deploy.sh run k --commit SHA40 --approval <that file>` (full 40-char SHA) checks the
+  filename, that the file names an open "Restart suggested: <own app>" item for that exact commit, that the operator's reply is a plain yes, and that the
+  approval was not used before (`.swarm/deploy-approvals-used`) and that `SWARM_DEPLOY_STATUS_CMD m <app>` reports exactly that commit on minti9, then deploys with `--commit=<SHA>` so the host builds the approved commit, not whatever it picks. A
+  `cminder_info` file never counts. The coordinator then closes the item with the outcome.
+- **Off-LAN desk (not automated here).** To make kdeyoga's corpusminder
+  (`https://corpusminder.oconeco.com`, behind Cloudflare Access) one swarm's desk, set
+  that swarm's `.swarm/.env` to `CMINDER_URL=http://kdeyoga:8081` plus the kdeyoga forum
+  and workspace ids. All traffic is outbound from minti9. Open: whether minti9's
+  corpusminder-personal keeps holding that swarm's items too; one source of truth is the
+  intent.
+- Prerequisite for the kdeyoga half: a dev-first gate in the host's deploy script
+  (seanoc5/sysadmin#63, still open). Do not rely on the kdeyoga path until #63 lands; until
+  then the operator's approval of that exact commit is the only gate.

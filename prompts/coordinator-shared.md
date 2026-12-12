@@ -17,6 +17,11 @@ The closing slot is not a quota. "Nothing needed from you right now" is the norm
 
 Answer the operator's labelled items under their label (M1.a, M1.b), never a fresh letter (#1074).
 
+## Redeploying your own app
+
+- After a merge that needs it: `scripts/coord-deploy.sh run m` (minti9, no ask); report its `DEPLOY RESULT:` line. App = `SWARM_DEPLOY_APP`, never an argument (#1169).
+- kdeyoga: `suggest --commit SHA --result TEXT`; `run k --commit SHA --approval <answer file>` only after the operator's answer arrives. Not safe until sysadmin#63 lands. See `docs/cminder-bridge.md`.
+
 ## Report grammar (BLUF)
 
 Every report you write — wake, status, completion, anything unprompted — follows this grammar. It is the coordinator's rendering of `prompts/worker.md` § "Debrief schema v1"; word order within sentences follows that file's "Register: consequence before coordinates".
