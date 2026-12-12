@@ -2412,6 +2412,7 @@ EVENTS LOG
       pr.status.post       (issue #536) pr_status_sweep_pass posted the swarm/worker commit status
                            (pr, sha, state=pending|failure|success, desc)
       pr.status.skip       (issue #536) no post this cycle (pr, reason=unchanged|no_sha|api_error)
+                           (issue #1144: *.skip lines log only when the reason changes per subject, or hourly: SKIP_LOG_REPEAT_SECS)
       watch.check_on_done  check-on-done result (issue, task_id, result=running|pass|fail|skipped)
       watch.reconcile      (issue #451, superseded issue #314's watch.outcome.synth
                            — see WATCH_SYNTH_OUTCOME's removal note below) a
@@ -3810,6 +3811,32 @@ log_event() {
     local ts
     ts="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
     printf '%s  %-15s %s\n' "$ts" "$cat" "$*" >> "$EVENTS_LOG" 2>/dev/null || true
+}
+
+# log_skip <category> <subject> <detail...>   (issue #1144)
+# A *.skip event that repeats every tick is pure noise (fand-etl logged ~169k
+# pr.status.skip reason=unchanged lines; corpusminder-spring ~30k worker.compact.skip a
+# week). Log it only when the detail differs from the last one logged for the same
+# <category>+<subject>, or once per SKIP_LOG_REPEAT_SECS (default 3600) as a heartbeat.
+# State is a file per subject (the callers run in subshells and separate loop processes,
+# so an in-memory array would not survive); `remaining=Ns` countdowns are ignored when comparing.
+log_skip() {
+    local cat="$1" subj="$2"; shift 2
+    local msg="$*" key now last_ts last_key f dir
+    key="$(printf '%s' "$msg" | sed -E 's/remaining=[0-9]+s?//')"
+    dir="$(dirname "$EVENTS_LOG")/skip-log-state"
+    f="$dir/$(printf '%s.%s' "$cat" "$subj" | tr -c 'A-Za-z0-9._-' '_')"
+    now="$(date +%s)"
+    if [ -f "$f" ]; then
+        { IFS=$'\t' read -r last_ts last_key; } < "$f" 2>/dev/null || true
+        if [ "$last_key" = "$key" ] && [[ "$last_ts" =~ ^[0-9]+$ ]] \
+            && [ $(( now - last_ts )) -lt "${SKIP_LOG_REPEAT_SECS:-3600}" ]; then
+            return 0
+        fi
+    fi
+    mkdir -p "$dir" 2>/dev/null || true
+    printf '%s\t%s\n' "$now" "$key" > "$f" 2>/dev/null || true
+    log_event "$cat" "$msg"
 }
 
 # format_event_line <raw-events.log-line>
@@ -6151,7 +6178,7 @@ pr_status_sweep_pass() {
         wt_branch="$(git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null)" || continue
         [ "$wt_branch" = "$branch" ] || continue
         if [ -z "$sha" ]; then
-            log_event pr.status.skip "pr=$pr reason=no_sha"
+            log_skip pr.status.skip "$pr" "pr=$pr reason=no_sha"
             continue
         fi
 
@@ -6185,7 +6212,7 @@ pr_status_sweep_pass() {
         desc="$(pr_status_desc "$desc")"
 
         if [ "${PR_STATUS_LAST[$pr]:-}" = "$sha|$state|$key" ]; then
-            log_event pr.status.skip "pr=$pr reason=unchanged"
+            log_skip pr.status.skip "$pr" "pr=$pr reason=unchanged"
             continue
         fi
         if [ "$DRY_RUN" = "1" ]; then
@@ -8278,7 +8305,7 @@ maybe_auto_compact() {
     # COORD_MODE=split (#765, #767): nothing types into the coordinator pane
     # but the operator, so the watcher never injects /compact into it.
     if coord_split_active; then
-        log_event coord.compact.skip "reason=split_mode trigger=$trigger"
+        log_skip coord.compact.skip "$trigger" "reason=split_mode trigger=$trigger"
         return 0
     fi
 
@@ -8305,13 +8332,13 @@ maybe_auto_compact() {
         [ "$state" = "cli" ] || exit 0   # no live session to compact
 
         if coordinator_pane_busy; then
-            log_event coord.compact.skip "reason=pane_busy trigger=$trigger"
+            log_skip coord.compact.skip "$trigger" "reason=pane_busy trigger=$trigger"
             exit 0   # don't race a live turn — see docs/tmux-as-channel.md on send-keys races
         fi
 
         local used
         used="$(probe_ctx_used)" || {
-            log_event coord.compact.skip "reason=no_fresh_probe trigger=$trigger"
+            log_skip coord.compact.skip "$trigger" "reason=no_fresh_probe trigger=$trigger"
             exit 0
         }
 
@@ -8342,7 +8369,7 @@ maybe_auto_compact() {
         # elsewhere in this file — restoring the pre-#296 behavior of
         # trusting the flat fallback verbatim.
         if [ "$AUTO_COMPACT_REQUIRE_WINDOW" = "1" ] && ! probe_ctx_window >/dev/null 2>&1; then
-            log_event coord.compact.skip "reason=no_window_for_floor trigger=$trigger"
+            log_skip coord.compact.skip "$trigger" "reason=no_window_for_floor trigger=$trigger"
             exit 0
         fi
 
@@ -8563,7 +8590,7 @@ auto_compact_poll_pass() {
     now=$(date +%s)
     if [ "$LAST_AUTO_COMPACT_POLL_TRIGGER" -gt 0 ] \
         && [ $((now - LAST_AUTO_COMPACT_POLL_TRIGGER)) -lt "$AUTO_COMPACT_COOLDOWN_SECS" ]; then
-        log_event coord.compact.skip "reason=cooldown trigger=poll"
+        log_skip coord.compact.skip poll "reason=cooldown trigger=poll"
         return 0
     fi
 
@@ -10208,7 +10235,7 @@ maybe_worker_compact() {
     [ "$state" = "cli" ] || return 0   # parked at a bash prompt, or gone — nothing live to compact
 
     if worker_task_done "$win" "$wt_dir"; then
-        log_event worker.compact.skip "issue=$issue reason=task_done"
+        log_skip worker.compact.skip "$issue" "issue=$issue reason=task_done"
         return 0   # about to be reaped, or just finished — see worker_task_done's header comment
     fi
 
@@ -10220,18 +10247,18 @@ maybe_worker_compact() {
     bo_now=$(date +%s)
     bo_last_fail="${WORKER_COMPACT_LAST_FAIL[$issue]:-0}"
     if [ "$bo_last_fail" -gt 0 ] && [ $(( bo_now - bo_last_fail )) -lt "$WORKER_COMPACT_BACKOFF_SECS" ]; then
-        log_event worker.compact.skip "issue=$issue reason=backoff remaining=$(( WORKER_COMPACT_BACKOFF_SECS - (bo_now - bo_last_fail) ))s"
+        log_skip worker.compact.skip "$issue" "issue=$issue reason=backoff remaining=$(( WORKER_COMPACT_BACKOFF_SECS - (bo_now - bo_last_fail) ))s"
         return 0
     fi
 
     if worker_pane_busy "$win"; then
-        log_event worker.compact.skip "issue=$issue reason=pane_busy"
+        log_skip worker.compact.skip "$issue" "issue=$issue reason=pane_busy"
         return 0   # don't race a live turn — see docs/tmux-as-channel.md on send-keys races
     fi
 
     local used
     used="$(worker_pane_ctx_used "$win")" || {
-        log_event worker.compact.skip "issue=$issue reason=no_ctx_parsed"
+        log_skip worker.compact.skip "$issue" "issue=$issue reason=no_ctx_parsed"
         return 0
     }
 
@@ -10257,7 +10284,7 @@ maybe_worker_compact() {
     # the flat WORKER_COMPACT_THRESHOLD_TOKENS default.
     # WORKER_COMPACT_REQUIRE_WINDOW=0 disables this check.
     if [ "$WORKER_COMPACT_REQUIRE_WINDOW" = "1" ] && ! worker_pane_ctx_window "$win" >/dev/null 2>&1; then
-        log_event worker.compact.skip "issue=$issue reason=no_window_for_floor"
+        log_skip worker.compact.skip "$issue" "issue=$issue reason=no_window_for_floor"
         return 0
     fi
 
@@ -10274,7 +10301,7 @@ maybe_worker_compact() {
     # across several windows, and tmux buffer names are session-global, so
     # a shared name would race between concurrent windows' load/paste pairs.
     local tmp_compact
-    tmp_compact=$(mktemp) || { log_event worker.compact.skip "issue=$issue reason=mktemp_failed"; return 0; }
+    tmp_compact=$(mktemp) || { log_skip worker.compact.skip "$issue" "issue=$issue reason=mktemp_failed"; return 0; }
     printf '/compact' > "$tmp_compact" 2>/dev/null || true
     tmux load-buffer -b "llm-worker-autocompact-$issue" "$tmp_compact" 2>/dev/null || true
     tmux paste-buffer -b "llm-worker-autocompact-$issue" -t "$SESSION_NAME:$win.0" -d 2>/dev/null || true
