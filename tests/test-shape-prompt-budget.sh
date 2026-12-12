@@ -173,16 +173,17 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Quiet-reply sentence (work: +300, no trim).
 # 2026-12-11 (#1189): chat 5600 -> 5900. One short section: util-pane jobs over a few
 # minutes go through watch-job.sh, never "I'll tell you". The mechanism lives in the script.
-# 2026-12-12 (feat/agy-swarm prompt trim & deduplication): extracted shared
-# operational rules into prompts/coordinator-ops.md (rendered by
-# render-coordinator-prompt.sh for both resident and work modes) and trimmed
-# all 6 prompts ~48% (116.3 KB -> 54.1 KB across budgeted files).
+# 2026-12-12 (feat/agy-swarm prompt trim & deduplication, merged with #1169):
+# extracted shared operational rules into prompts/coordinator-ops.md (rendered
+# by render-coordinator-prompt.sh for both resident and work modes) and trimmed
+# all 6 prompts ~48% (116.3 KB -> 54.5 KB across budgeted files, including
+# #1169's two-bullet own-app redeploy rule in coordinator-shared.md).
 WORKER_MAX="${WORKER_MD_MAX_BYTES:-15500}"
 COORD_MAX="${COORDINATOR_MD_MAX_BYTES:-5200}"
 OPS_MAX="${COORD_OPS_MD_MAX_BYTES:-16000}"
 BARE_MAX="${WORKER_BARE_MD_MAX_BYTES:-9000}"
 WORK_MAX="${COORD_WORK_MD_MAX_BYTES:-3500}"
-SHARED_MAX="${COORD_SHARED_MD_MAX_BYTES:-5000}"
+SHARED_MAX="${COORD_SHARED_MD_MAX_BYTES:-5200}"
 CHAT_MAX="${COORD_CHAT_MD_MAX_BYTES:-4600}"
 
 check() {

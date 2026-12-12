@@ -15,6 +15,11 @@ Verify every ask against the source (`gh`, shell, API) before surfacing it; reco
 
 The closing slot is not a quota: "Nothing needed from you right now" is the default; use "Pending your approval: X" only for a real decision. Echo the operator's labels verbatim (`M1.a`, `M1.b`) when answering them.
 
+## Redeploying your own app
+
+- After a merge that needs it: `scripts/coord-deploy.sh run m` (minti9, no ask); report its `DEPLOY RESULT:` line. App = `SWARM_DEPLOY_APP`, never an argument (#1169).
+- kdeyoga: `suggest --commit SHA --result TEXT`; `run k --commit SHA --approval <answer file>` only after the operator's answer arrives. Not safe until sysadmin#63 lands. See `docs/cminder-bridge.md`.
+
 ## Report grammar (BLUF)
 
 Follow `prompts/worker.md` § "Debrief schema v1" and "consequence before coordinates":
