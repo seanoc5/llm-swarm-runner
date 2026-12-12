@@ -71,6 +71,17 @@
 #                self-review run, not the operator). Default window: last 7 days
 #                to today; days without gaps and swarms without transcripts print
 #                n/a. Read-only.
+#   --overnight-rings [--since YYYY-MM-DD] [--until YYYY-MM-DD]
+#                doorbell rings per swarm and night (epic #1051 acceptance 3,
+#                issue #1164), from events.log (file args are events.log files;
+#                dir args use <dir>/.swarm/events.log). Night D runs D 22:00 to
+#                D+1 08:00 host-local (per $TZ). Per night:
+#                  overnight_rings          coord.wake.doorbell events in the night
+#                  overnight_ring_failures  coord.wake.doorbell_failed + coord.wake.fallback
+#                  rings_total              doorbell events on local calendar day D
+#                  over_target              overnight_rings > $SCOREBOARD_RING_TARGET
+#                                           (default 20)
+#                Default window: last 7 local days to today. --json emits the rows.
 #
 # Columns:
 #   tasks     rows for the group
@@ -90,6 +101,8 @@ WAKES=0
 NIGHT=0
 NIGHT_DATE=""
 GAPS=0
+RINGS=0
+RING_TARGET="${SCOREBOARD_RING_TARGET:-20}"
 GAPS_SINCE=""
 GAPS_UNTIL=""
 ARGS=()
@@ -99,6 +112,7 @@ while [ $# -gt 0 ]; do
         --json) JSON_OUT=1 ;;
         --wakes) WAKES=1 ;;
         --operator-gaps) GAPS=1 ;;
+        --overnight-rings) RINGS=1 ;;
         --since) GAPS_SINCE="${1:-}"; shift || true ;;
         --until) GAPS_UNTIL="${1:-}"; shift || true ;;
         --night) NIGHT=1
@@ -238,6 +252,65 @@ if [ "$GAPS" = "1" ]; then
             else "OPEN GAP since operator turn " + .open_gap.opened + " (" + (.open_gap.age_hours | tostring)
                  + "h to last activity " + .open_gap.last_activity + "): " + (.open_gap.turns | tostring)
                  + " turns, " + (.open_gap.lines | tostring) + " lines" + (if .open_gap.over_screen then " (over one screen)" else "" end) end)'
+    exit 0
+fi
+
+if [ "$RINGS" = "1" ]; then
+    # Overnight doorbell rings per swarm (epic #1051 P2/P3, issue #1164).
+    [[ "$RING_TARGET" =~ ^[0-9]+$ ]] || { echo "swarm-scoreboard.sh: SCOREBOARD_RING_TARGET must be a whole number, got '$RING_TARGET'" >&2; exit 1; }
+    for d in "$GAPS_SINCE" "$GAPS_UNTIL"; do
+        [ -z "$d" ] || [[ "$d" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "swarm-scoreboard.sh: bad date '$d' (want YYYY-MM-DD)" >&2; exit 1; }
+    done
+    [ -n "$GAPS_UNTIL" ] || GAPS_UNTIL=$(date +%F)
+    [ -n "$GAPS_SINCE" ] || GAPS_SINCE=$(date -d "$GAPS_UNTIL -6 days" +%F)
+    DAYS=()
+    d="$GAPS_SINCE"
+    while [ "$d" != "$(date -d "$GAPS_UNTIL +1 day" +%F)" ] && [ ${#DAYS[@]} -lt 400 ]; do
+        DAYS+=("$d"); d=$(date -d "$d +1 day" +%F)
+    done
+    DAYS_JSON=$(printf '%s\n' "${DAYS[@]}" | jq -R . | jq -s .)
+    SWARM_ROWS=""
+    for a in "${ARGS[@]}"; do
+        if [ -f "$a" ]; then label=$(basename "$a"); elog="$a"
+        elif [ -d "$a" ]; then label=$(basename "$(cd "$a" && pwd -P)"); elog="$a/.swarm/events.log"
+        else label=$(basename "$a"); elog=""; echo "swarm-scoreboard.sh: no such file or dir: $a" >&2; fi
+        have=0; [ -n "$elog" ] && [ -f "$elog" ] && have=1
+        [ "$have" = "1" ] || elog=/dev/null
+        # Line shape: "<ISO-UTC-ts>  <event> [k=v ...]". Night D = D 22:00 to
+        # D+1 08:00 host-local time (per $TZ); rings_total = local calendar day D.
+        SWARM_ROWS+=$(jq -R -s -c --arg swarm "$label" --argjson days "$DAYS_JSON" --argjson have "$have" --argjson target "$RING_TARGET" '
+            def prevday: (. + "T12:00:00Z" | fromdateiso8601 - 86400 | strftime("%Y-%m-%d"));
+            [split("\n")[]
+             | capture("^(?<ts>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8})Z\\s+(?<ev>coord\\.wake\\.(?:doorbell|doorbell_failed|fallback))(?:\\s|$)")
+             | (.ts + "Z" | fromdateiso8601 | localtime | strftime("%Y-%m-%d %H")) as $lh
+             | {ev, date: $lh[0:10], hour: ($lh[11:13] | tonumber)}
+             | .night = (if .hour >= 22 then .date elif .hour < 8 then (.date | prevday) else null end)] as $evs
+            | {swarm: $swarm, event_logs: $have, target: $target,
+               days: [$days[] as $d
+                | {day: $d,
+                   overnight_rings: ($evs | map(select(.ev == "coord.wake.doorbell" and .night == $d)) | length),
+                   overnight_ring_failures: ($evs | map(select(.ev != "coord.wake.doorbell" and .night == $d)) | length),
+                   rings_total: ($evs | map(select(.ev == "coord.wake.doorbell" and .date == $d)) | length)}
+                | .over_target = (.overnight_rings > $target)]}' < "$elog")$'\n'
+    done
+    if [ "$JSON_OUT" = "1" ]; then
+        printf '%s' "$SWARM_ROWS" | jq -s --argjson t "$RING_TARGET" '{ring_target: $t, swarms: .}'
+        exit 0
+    fi
+    {
+        echo "SWARM|NIGHT|overnight_rings|overnight_ring_failures|rings_total|over_target"
+        printf '%s' "$SWARM_ROWS" | jq -r '
+            . as $s | .days[]
+            | [$s.swarm, .day, (if $s.event_logs == 0 then "n/a" else .overnight_rings end),
+               (if $s.event_logs == 0 then "n/a" else .overnight_ring_failures end),
+               (if $s.event_logs == 0 then "n/a" else .rings_total end),
+               (if $s.event_logs == 0 then "n/a" elif .over_target then "OVER" else "no" end)]
+            | join("|")'
+    } | column -t -s'|'
+    echo ""
+    echo "Overnight rings = coord.wake.doorbell events 22:00-08:00 host-local (TZ=${TZ:-system}), counted against the night that starts that evening (NIGHT)."
+    echo "overnight_ring_failures = coord.wake.doorbell_failed + coord.wake.fallback in the same night. rings_total = doorbell events on that calendar day."
+    echo "OVER = more than $RING_TARGET overnight rings (SCOREBOARD_RING_TARGET). n/a = no events.log."
     exit 0
 fi
 
