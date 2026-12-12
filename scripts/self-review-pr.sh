@@ -77,8 +77,8 @@
 #             Every excluded file is named (path, bytes, lines) in the
 #             review prompt and in the printed/posted verdict. Nothing is
 #             truncated: a file is either in the prompt whole or listed.
-#   SELF_REVIEW_CMD selects claude or codex; defaults to WORKER_CMD when
-#             it is codex, otherwise claude for compatibility.
+#   SELF_REVIEW_CMD selects claude, codex, or agy; defaults to WORKER_CMD when
+#             it is codex or agy, otherwise claude for compatibility.
 #   SELF_REVIEW_UNSET_API_KEY=1  run `claude -p` under `env -u
 #             ANTHROPIC_API_KEY`, so the review uses the claude.ai login
 #             instead of an exhausted/unrelated API key a project .envrc
@@ -112,10 +112,12 @@ ACTOR="worker"
 NONBLOCKING_FOLLOWUP=""
 MODEL="${SELF_REVIEW_MODEL:-}"
 REVIEW_CMD="${SELF_REVIEW_CMD:-claude}"
-if [ -z "${SELF_REVIEW_CMD:-}" ] && [ "${WORKER_CMD:-}" = "codex" ]; then
-    REVIEW_CMD=codex
+if [ -z "${SELF_REVIEW_CMD:-}" ]; then
+    case "${WORKER_CMD:-}" in
+        codex|agy) REVIEW_CMD="$WORKER_CMD" ;;
+    esac
 fi
-if [ "$REVIEW_CMD" = "codex" ]; then
+if [ "$REVIEW_CMD" = "codex" ] || [ "$REVIEW_CMD" = "agy" ]; then
     MODEL="${SELF_REVIEW_MODEL:-${WORKER_MODEL:-}}"
 fi
 while [ $# -gt 0 ]; do
@@ -180,7 +182,7 @@ fi
 [ -r "$SKILL" ] || { echo "ERROR: skill prompt not readable: $SKILL" >&2; exit 1; }
 command -v gh >/dev/null 2>&1 || { echo "ERROR: gh required" >&2; exit 1; }
 case "$REVIEW_CMD" in
-    claude|codex) ;;
+    claude|codex|agy) ;;
     *) echo "ERROR: unsupported SELF_REVIEW_CMD: $REVIEW_CMD" >&2; exit 1 ;;
 esac
 command -v "$REVIEW_CMD" >/dev/null 2>&1 || { echo "ERROR: $REVIEW_CMD CLI required" >&2; exit 1; }
@@ -482,6 +484,39 @@ if [ "$REVIEW_CMD" = "codex" ]; then
         exit 1
     fi
     REVIEW="$(cat "$REVIEW_FILE")"
+elif [ "$REVIEW_CMD" = "agy" ]; then
+    # Stream the payload over stdin (stream-json) so large PR diffs never hit
+    # Linux's 128 KB per-argv limit. Run from a scratch dir with read-only
+    # --settings (no --dangerously-skip-permissions; writes denied, only read
+    # tools + gh pr diff / git log / git show allowed; other commands soft-deny
+    # in headless mode).
+    command -v jq >/dev/null 2>&1 || { echo "ERROR: jq required for agy self-review" >&2; exit 1; }
+    SCRATCH="$(mktemp -d -t swarm-review-scratch-XXXXXX)"
+    REVIEW_FILE="$(mktemp -t swarm-review-XXXXXX.jsonl)"
+    : "${GH_REPO:=$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null || true)}"
+    [ -z "$GH_REPO" ] || export GH_REPO
+    AGY_REVIEW_SETTINGS='{"permissions":{"allow":["command(gh pr diff)","command(git log)","command(git show)"],"deny":["write_file","edit_file"]}}'
+    if ! review_payload \
+            | jq -Rsc '{event:"user", message:{content:.}}' \
+            | (cd "$SCRATCH" && agy "${MODEL_OPTS[@]}" --disable-slash-commands \
+                --settings "$AGY_REVIEW_SETTINGS" --add-dir "${HEAD_WT:-$REPO_ROOT}" \
+                --input-format stream-json --output-format stream-json) > "$REVIEW_FILE"; then
+        echo "--- agy review output (last 20 lines) ---" >&2
+        tail -n 20 "$REVIEW_FILE" >&2
+        echo "---" >&2
+        echo "ERROR: agy review invocation failed" >&2
+        exit 1
+    fi
+    AGY_RESULT_LINE="$(grep -F '"event":"result"' "$REVIEW_FILE" 2>/dev/null | tail -n 1 || true)"
+    AGY_STATUS="$(printf '%s' "$AGY_RESULT_LINE" | jq -r '.result.status // ""' 2>/dev/null || true)"
+    if [ "$AGY_STATUS" != "SUCCESS" ]; then
+        echo "--- agy review result ---" >&2
+        printf '%s\n' "${AGY_RESULT_LINE:-<no result event>}" >&2
+        echo "---" >&2
+        echo "ERROR: agy review did not succeed (status=${AGY_STATUS:-missing})" >&2
+        exit 1
+    fi
+    REVIEW="$(printf '%s' "$AGY_RESULT_LINE" | jq -r '.result.response // ""')"
 else
     # ANTHROPIC_API_KEY, when set, outranks the claude.ai login. Optionally
     # drop it for this call (#673).
