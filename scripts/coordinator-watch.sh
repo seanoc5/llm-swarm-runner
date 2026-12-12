@@ -5596,6 +5596,22 @@ swarm_already_reaped() {
     ' "$EVENTS_LOG"
 }
 
+# swarm_self_merged <field> <value> <since-iso8601>
+#
+# issue #1166: true if swarm-merge.sh logged `merge.done` with <field>=<value>
+# (field is pr or issue) at/after $since. The swarm merged that PR itself, so
+# announcing it as outside activity is noise. Merges done in the web UI or via
+# raw `gh pr merge` log no merge.done and are still announced. Same awk/cursor
+# idiom as swarm_already_reaped.
+swarm_self_merged() {
+    local field="$1" value="$2" since="$3"
+    [ -f "$EVENTS_LOG" ] || return 1
+    awk -v since="$since" -v needle="$field=$value " '
+        $1 >= since && $2 == "merge.done" && index($0 " ", needle) { found=1; exit }
+        END { exit !found }
+    ' "$EVENTS_LOG"
+}
+
 # activity_worktree_still_live <issue>
 #
 # issue #392 self-review: deliberately NOT is_own_worktree_dir (used by
@@ -5749,6 +5765,10 @@ activity_poll_pass() {
             log_event watch.activity_poll "reason=skipped_worktree_live pr=$pr_number issue=$issue"
             continue
         fi
+        if swarm_self_merged pr "$pr_number" "$since"; then
+            log_event watch.activity_poll "reason=skipped_self_merged pr=$pr_number issue=${issue:-none}"
+            continue
+        fi
         pending_prs+=("$pr_number")
         lines="$lines"$'\n'"PR #$pr_number merged: $title"
     done <<< "$merged_prs"
@@ -5767,6 +5787,10 @@ activity_poll_pass() {
         fi
         if activity_worktree_still_live "$issue_number"; then
             log_event watch.activity_poll "reason=skipped_worktree_live issue=$issue_number"
+            continue
+        fi
+        if swarm_self_merged issue "$issue_number" "$since"; then
+            log_event watch.activity_poll "reason=skipped_self_merged issue=$issue_number"
             continue
         fi
         pending_issues+=("$issue_number")
