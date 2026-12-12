@@ -7675,7 +7675,7 @@ coord_pending_approval_age() {
 # run_auto_compact_poll_loop, started as its own background process right
 # after this function.
 run_watch_timer_loop() {
-    local last_pr_poll=0 last_orphan_sweep=0 last_ready_sweep=0 last_bg_violation_sweep=0 last_timeout_retry_sweep=0 last_activity_poll=0 last_coord_wake_retry=0 last_coord_wake_busy_retry=0 last_worktree_sweep=0 last_pending_brief_sweep=0 last_pr_status_sweep=0 last_stranded_brief_sweep=0 last_sibling_sweep=0 last_runner_health_sweep=0 last_cminder_events=0 last_window_flags_sweep=0 last_sideline_sweep=0 last_stale_checkout=0 now
+    local last_pr_poll=0 last_orphan_sweep=0 last_ready_sweep=0 last_bg_violation_sweep=0 last_timeout_retry_sweep=0 last_activity_poll=0 last_coord_wake_retry=0 last_coord_wake_busy_retry=0 last_worktree_sweep=0 last_pending_brief_sweep=0 last_pr_status_sweep=0 last_stranded_brief_sweep=0 last_sibling_sweep=0 last_sibling_mirror_sweep=0 last_runner_health_sweep=0 last_cminder_events=0 last_window_flags_sweep=0 last_sideline_sweep=0 last_stale_checkout=0 now
     # issue #756: first sibling scan one interval after start, not on tick one, so
     # it never delays the first deferred-wake retry or the startup passes.
     last_sibling_sweep=$(date +%s)
@@ -7729,6 +7729,15 @@ run_watch_timer_loop() {
             if [ $((now - last_orphan_sweep)) -ge "$WATCH_ORPHAN_SWEEP_SECS" ]; then
                 orphan_sweep_pass || true
                 last_orphan_sweep=$now
+            fi
+        fi
+        if [ -n "${SIBLING_REPOS:-}" ]; then
+            # issue #1168: keep read-only sibling mirrors fresh between provisions.
+            # sibling-mirrors.sh is itself rate-limited (SIBLING_REFRESH_SECS) and locked.
+            now=$(date +%s)
+            if [ $((now - last_sibling_mirror_sweep)) -ge "${SIBLING_REFRESH_SECS:-900}" ]; then
+                "$LLM_SWARM_DIR/scripts/sibling-mirrors.sh" ensure >/dev/null 2>&1 || true
+                last_sibling_mirror_sweep=$now
             fi
         fi
         if [ "$WATCH_READY_SWEEP_SECS" -gt 0 ]; then
