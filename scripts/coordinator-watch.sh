@@ -7405,6 +7405,12 @@ execute_check() {
         printf 'WT_LOG_FILE=%q\n' "$wt_log_file"
         printf 'HEAD_SHA=%q\n'    "$head_sha"
         printf 'PASS_CLOSE_SECS=%q\n' "${CHECK_PASS_CLOSE_SECS:-10}"
+        printf 'SLOT_LIB=%q\n'    "$SCRIPT_DIR/check-slot.sh"
+        printf 'SLOT_DIR=%q\n'    "${CHECK_SLOT_DIR:-$HOST_STATE_DIR/check-slots}"
+        printf 'SLOT_COUNT=%q\n'  "${WORKER_CHECK_MAX_CONCURRENT:-1}"
+        # issue #1161: marker the worker-listener reads to tell "queued for a slot"
+        # (waits, not counted against its timeout) from "check running".
+        printf 'QUEUED_MARK=%q\n' "${claim_dir%.check-claim}.check-queued"
         # Mirrors record_check_result's output shape exactly — see that
         # function if this drifts. Kept as inline shell (not a call back
         # into this script) because this runs as a separate tmux process.
@@ -7412,6 +7418,7 @@ execute_check() {
 record() {  # <state> <check_exit|null> [reason]
     local ts; ts=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
     printf '{"task_id":"%s","state":"%s","check_exit":%s,"head_sha":"%s","ts":"%s"}\n' "$TASK_ID" "$1" "$2" "$HEAD_SHA" "$ts" > "$CHECK_JSON"
+    rm -f "$QUEUED_MARK"
     rmdir "$CLAIM_DIR" 2>/dev/null || true
     printf '%s  %-15s %s\n' "$ts" 'watch.check_on_done' \
         "issue=$ISSUE task_id=$TASK_ID result=$1 check_exit=$2${3:+ reason=$3} log=$LOG_FILE" >> "$EVENTS_LOG"
@@ -7424,14 +7431,33 @@ superseded() {  # pane respawned for a newer check, or killed with its window
 }
 trap superseded HUP TERM
 interrupted=0
-trap 'interrupted=1; [ -n "$tpid" ] && kill -INT -- "-$tpid" 2>/dev/null' INT
+trap 'interrupted=1; check_slot_abort=1; [ -n "$tpid" ] && kill -INT -- "-$tpid" 2>/dev/null' INT
 
 { echo "--- check-on-done: issue #$ISSUE (task $TASK_ID) ---"; echo "check: $CHECK_CMD"; } | tee "$LOG_FILE" "$WT_LOG_FILE"
-timeout -k 30 "$TIMEOUT_SECS" bash -c "$CHECK_CMD" > >(tee -ia "$LOG_FILE" "$WT_LOG_FILE") 2>&1 &
+# issue #1160: wait for a host-wide check slot BEFORE the timeout clock starts.
+# 0 = unlimited (no cap). The slot rides on this shell's fd 9; the check runs with 9>&-.
+if [ "$SLOT_COUNT" != 0 ] && [ -r "$SLOT_LIB" ]; then
+    . "$SLOT_LIB"
+    : > "$QUEUED_MARK" 2>/dev/null || true
+    # Called directly (not in a pipe): a subshell would drop the fd-9 lock.
+    check_slot_acquire "$SLOT_DIR" "$SLOT_COUNT" 0 5 "$CLAIM_DIR" || [ "$interrupted" = 1 ] || true
+    rm -f "$QUEUED_MARK"
+    if [ "${CHECK_SLOT_WAITED:-0}" -gt 0 ]; then
+        echo "--- check queued ${CHECK_SLOT_WAITED}s for a check slot; timeout clock starts now ---" | tee -a "$LOG_FILE" "$WT_LOG_FILE"
+        printf '%s  %-15s %s\n' "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" 'watch.check_slot' \
+            "issue=$ISSUE task_id=$TASK_ID result=acquired queued_secs=$CHECK_SLOT_WAITED" >> "$EVENTS_LOG"
+    fi
+fi
+if [ "$interrupted" = 1 ]; then   # Ctrl-C while queued: never start the check
+    rc=130
+else
+timeout -k 30 "$TIMEOUT_SECS" bash -c "$CHECK_CMD" 9>&- > >(tee -ia "$LOG_FILE" "$WT_LOG_FILE") 2>&1 &
 tpid=$!
 rc=0; wait "$tpid" || rc=$?
 while kill -0 "$tpid" 2>/dev/null; do rc=0; wait "$tpid" || rc=$?; done
 tpid=""
+fi
+exec 9>&-   # release the check slot now: a failed check's pane stays open for review
 
 reason=""
 [ "$interrupted" = 1 ] && reason=interrupted
@@ -7445,7 +7471,10 @@ if [ "$rc" -eq 0 ] && [ -z "$reason" ]; then
 fi
 [ "$rc" -eq 0 ] && rc=130
 record fail "$rc" "$reason"
-echo "--- check FAILED (exit $rc${reason:+, $reason}) — pane kept for review; Ctrl-D closes it. Log: $LOG_FILE ---"
+case "$reason" in
+    timeout_*) echo "--- check TIMED OUT (exit $rc, $reason) — not a test failure; the run was killed mid-build. Pane kept for review; Ctrl-D closes it. Log: $LOG_FILE ---" ;;
+    *) echo "--- check FAILED (exit $rc${reason:+, $reason}) — pane kept for review; Ctrl-D closes it. Log: $LOG_FILE ---" ;;
+esac
 trap - HUP TERM INT
 exec bash
 SCRIPT
