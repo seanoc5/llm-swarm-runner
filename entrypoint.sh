@@ -4,11 +4,26 @@
 if [ -n "${DOCKER_GID:-}" ] && ! getent group "$DOCKER_GID" &>/dev/null; then
     sudo groupadd -f -g "$DOCKER_GID" docker 2>/dev/null || true
 fi
-if [ "${WORKER_CMD:-}" = "agy" ] && [ -n "${GEMINI_API_KEY:-}" ]; then
-    # Worker containers have a fresh writable ~/.gemini tmpfs and no host
-    # keyring. A key alone is ignored until Antigravity selects its provider.
+# Antigravity (agy) container setup. Worker containers have a fresh writable
+# ~/.gemini tmpfs and no host keyring.
+#   1. Host OAuth token staged read-only at /run/agy-oauth-token (preferred,
+#      uses Antigravity subscription quota unless AGY_USE_API_KEY=1).
+#   2. Fallback to GEMINI_API_KEY with explicit {"modelProvider":"gemini"}.
+# Also pre-populate onboardingComplete + trustedWorkspaces so interactive agy
+# workers skip the first-run theme/trust modal in tmux panes.
+if [ -r /run/agy-oauth-token ] && [ "${AGY_USE_API_KEY:-0}" != "1" ]; then
     mkdir -p "$HOME/.gemini/antigravity-cli"
-    printf '{"modelProvider":"gemini"}\n' > "$HOME/.gemini/antigravity-cli/settings.json"
+    cp /run/agy-oauth-token "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+    chmod 600 "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+    [ -r /run/agy-jetski-state ] && cp /run/agy-jetski-state "$HOME/.gemini/antigravity-cli/jetski_state.pbtxt"
+    jq -cn --arg wd "${SANDBOX_PROJECT_DIR:-/workspace}" \
+        '{onboardingComplete:true, trustedWorkspaces:(["/workspace", $wd] | unique)}' \
+        > "$HOME/.gemini/antigravity-cli/settings.json"
+elif [ "${WORKER_CMD:-}" = "agy" ] && [ -n "${GEMINI_API_KEY:-}" ]; then
+    mkdir -p "$HOME/.gemini/antigravity-cli"
+    jq -cn --arg wd "${SANDBOX_PROJECT_DIR:-/workspace}" \
+        '{modelProvider:"gemini", onboardingComplete:true, trustedWorkspaces:(["/workspace", $wd] | unique)}' \
+        > "$HOME/.gemini/antigravity-cli/settings.json"
 fi
 # Seed Gradle wrapper distributions from the read-only host cache (#796) so
 # ./gradlew works without reaching services.gradle.org. cp -n never clobbers

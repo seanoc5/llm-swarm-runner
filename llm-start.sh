@@ -30,7 +30,15 @@ set -euo pipefail
 # /opt/work/sysadmin/...). LLM_SWARM_DIR overrides if you want to point at
 # a different install while running this script from elsewhere.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-LLM_SWARM_DIR="${LLM_SWARM_DIR:-$SCRIPT_DIR}"
+# Prefer this checkout over an ambient LLM_SWARM_DIR (e.g. ~/.bashrc pointing
+# at master) so invoking a trial worktree's llm-start.sh runs that worktree's
+# scripts/prompts. Set LLM_SWARM_DIR_FORCE=1 to override.
+if [ "${LLM_SWARM_DIR_FORCE:-0}" != "1" ] && [ -n "${LLM_SWARM_DIR:-}" ] && [ "$LLM_SWARM_DIR" != "$SCRIPT_DIR" ]; then
+    echo "NOTE: using this checkout ($SCRIPT_DIR) instead of env LLM_SWARM_DIR=$LLM_SWARM_DIR" >&2
+    LLM_SWARM_DIR="$SCRIPT_DIR"
+else
+    LLM_SWARM_DIR="${LLM_SWARM_DIR:-$SCRIPT_DIR}"
+fi
 
 SESSION_NAME="llm-$(basename "$PWD")"
 SYSTEM_PROMPT_FILE="$LLM_SWARM_DIR/prompts/coordinator.md"
