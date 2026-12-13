@@ -13,6 +13,8 @@ style when they are written.
 - Shadow-coordinator wake-report scoring (`score-wake-report.sh`, `compare-wake-reports.sh`, their test and fixtures): unused since the manager-desk design (#1066) replaced the #863 experiment. Recover from commit b5e34ed. (#1119)
 
 ### Added
+- `scripts/coord-deploy.sh`: a coordinator redeploys its own app (`SWARM_DEPLOY_APP`) on minti9 without asking and on kdeyoga only with an operator approval answer; `suggest` files the "Restart suggested" item. New coordinator rule, env knobs and `docs/cminder-bridge.md` section. (#1169)
+
 - Split mode now gives the operator a quiet signal when a work run adds a Needs-you item: `scripts/operator-signal.sh` sets the tmux option `@swarm_signal` (shown in the status line) and a `display-message` on attached clients, once per run and never in the conversation pane; the operator's next message clears it. `operator-signal.sh <project> --text LINE` does the same for a finished util-pane job. `COORD_SIGNAL=0` disables. (#1083)
 
 - Wake gate now covers `COORD_MODE=split`: a due work run starts only on a WAKE decision (brief appended to the run prompt), waits while undecided, and is skipped on RECORD / ASK_OPERATOR; `coord-work-run.sh` commits the handled items after an ok run. Fails open as before. (#1112)
