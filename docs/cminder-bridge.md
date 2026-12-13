@@ -67,6 +67,18 @@ contract is in corpusminder's
 [swarm integration contract](https://github.com/seanoc5/corpusminder-spring/blob/master/docs/api/swarm-integration.md).
 The stream is scoped `swarm=<name>`, so a host-wide key shared by several swarms works (no HTTP 400).
 
+**Option answers and status echo (issue #1131).** `needs-you.sh add --options 'adopt*,decline'` (or a JSON
+list; a merge decision gets `merge` by itself) sends `fields.options` (a JSON-encoded string, because corpusminder's `fields` is a string map: parse it as the list `[{"key","label","recommended"}]`) and keeps `.options` (a real list) in
+`needs-you.jsonl`. corpusminder shows one button per option and posts the key as the answer; an answer
+whose first line is `<key>` or `<issue> <key>` is named as that option in the inbox item and is otherwise
+the operator typing it (same Admin/Owner, no-API-key rule). The stream also carries `event: status`
+items (`status` DONE, DISMISSED, SNOOZED or OPEN, same author fields). From an Admin/Owner the poll
+runs `needs-you.sh echo-status`: Dismissed closes the entry as "dismissed by operator", Done closes it as
+handled, Snoozed hides it from digests, Open un-snoozes it. The inbox gets a batched `cminder_info` note
+saying no action follows. Anyone else's change, or one for an entry already closed here (our own `done`
+coming back), changes nothing. Server side contract (corpusminder, not yet confirmed there): the `status`
+event shape above.
+
 Tests: `tests/test-cminder-answers.sh` (curl is stubbed; no network).
 
 ## Events: the swarm's inbox and outcomes, mirrored to the forum (issue #862)
@@ -183,3 +195,39 @@ forum list instead of the forum. Do not work around it by adding the operator as
 of each forum: the product rule is that admins see everything, and the fix belongs there.
 Only `needs-you.sh add` files items in a forum; a hand-written `.swarm/needs-you.md` never
 reaches it (`needs-you.sh check` exits 3 and the coordinator hook says so).
+
+## Redeploys: each coordinator restarts its own app (issue #1169)
+
+corpusminder never runs a restart; it only carries the operator's answer. The
+coordinator on minti9 does the work with `scripts/coord-deploy.sh`, which wraps the
+host's `deploy-app.sh` (waits for healthy, rolls back by itself, one lock per app).
+
+- **One app per swarm.** `SWARM_DEPLOY_APP` in `<project>/.swarm/.env` (fand-app swarm:
+  `fand-app`). The script takes no app argument and refuses to run with the knob
+  unset, so a swarm cannot restart another swarm's app. It also refuses inside a
+  Docker container, so workers never deploy.
+- **minti9 (dev): no ask.** `coord-deploy.sh run m` prints the deploy output and one
+  `DEPLOY RESULT: verified | rolled-back | failed` line. `rolled-back` only when the
+  deploy script prints a `==> rolling <app> on <host> back to ...` line, a later line
+  starting `OK (http` (the rolled-back app answers its health check), and no "NOT roll"
+  line anywhere. Everything else (a failed rollback, "NOT rolled back", unrecognised
+  output) reports `failed`.
+- **kdeyoga: operator approval.** `coord-deploy.sh suggest --commit SHA --result TEXT`
+  files a decision item "Restart suggested: <app> on kdeyoga" whose check passes only
+  while minti9 runs that commit and kdeyoga does not (it needs `SWARM_DEPLOY_STATUS_CMD`,
+  called as `CMD <m|k> <app>`, printing the deployed commit). The operator answers it
+  in the forum, from any network that reaches the forum. Only an Admin or Owner posting
+  without an API key becomes an instruction (see "Answers back" above), arriving as a
+  `*-cminder_answer-*` inbox file. `coord-deploy.sh run k --commit SHA40 --approval <that file>` (full 40-char SHA) checks the
+  filename, that the file names an open "Restart suggested: <own app>" item for that exact commit, that the operator's reply is a plain yes, and that the
+  approval was not used before (`.swarm/deploy-approvals-used`) and that `SWARM_DEPLOY_STATUS_CMD m <app>` reports exactly that commit on minti9, then deploys with `--commit=<SHA>` so the host builds the approved commit, not whatever it picks. A
+  `cminder_info` file never counts. The coordinator then closes the item with the outcome.
+- **Off-LAN desk (not automated here).** To make kdeyoga's corpusminder
+  (`https://corpusminder.oconeco.com`, behind Cloudflare Access) one swarm's desk, set
+  that swarm's `.swarm/.env` to `CMINDER_URL=http://kdeyoga:8081` plus the kdeyoga forum
+  and workspace ids. All traffic is outbound from minti9. Open: whether minti9's
+  corpusminder-personal keeps holding that swarm's items too; one source of truth is the
+  intent.
+- Prerequisite for the kdeyoga half: a dev-first gate in the host's deploy script
+  (seanoc5/sysadmin#63, still open). Do not rely on the kdeyoga path until #63 lands; until
+  then the operator's approval of that exact commit is the only gate.

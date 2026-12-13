@@ -35,7 +35,8 @@ printf '#!/bin/sh\nexit 1\n' > "$T/stub/systemd-run"
 out="$(PATH="$T/stub:$PATH" "$ROOT/scripts/batch-run.sh" /bin/echo hi)"
 [ "$out" = "hi" ] && ok "falls back when systemd-run fails" || bad "failing systemd-run: got '$out'"
 
-# 4. coordinator-claude.sh wiring is opt-in.
-grep -q 'SWARM_BATCH_SLICE:-0}" = "1"' "$ROOT/scripts/coordinator-claude.sh" && ok "coordinator wrap gated on SWARM_BATCH_SLICE=1" || bad "wrap not gated"
+# 4. coordinator-claude.sh and coordinator-agy.sh wiring is opt-in.
+grep -q 'SWARM_BATCH_SLICE:-0}" = "1"' "$ROOT/scripts/coordinator-claude.sh" && ok "coordinator-claude wrap gated on SWARM_BATCH_SLICE=1" || bad "claude wrap not gated"
+grep -q 'SWARM_BATCH_SLICE:-0}" = "1"' "$ROOT/scripts/coordinator-agy.sh" && ok "coordinator-agy wrap gated on SWARM_BATCH_SLICE=1" || bad "agy wrap not gated"
 grep -q 'SWARM_BATCH_SLICE' "$ROOT/.env.example" && ok ".env.example documents the knob" || bad ".env.example missing knob"
 exit $fail

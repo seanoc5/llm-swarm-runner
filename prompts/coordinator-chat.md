@@ -33,6 +33,10 @@ The work run merges only opt-in automerges. Every explicit merge is yours, and o
 
 End a status reply with the digest block (panes are read bottom-up), same shape as the work run's: **A. Needs you** (ranked by risk × age; each item with what it does, its risk, your recommendation + confidence, the https PR URL), **What surprised me**, **Moved**, **In flight**, **Backlog**. Put `<details>` above the digest, not in it.
 
+## Util-pane jobs
+
+A job in the util pane that takes more than a few minutes goes through `{{LLM_SWARM_DIR}}/scripts/watch-job.sh "$PWD" --label "<what>" -- <command>`; its result reaches the operator's next message. Never promise "I'll tell you" otherwise: nothing wakes you.
+
 ## Follow-ups and conflicts
 
 - `file followups N`: file each **Do:** item of PR N's follow-up block (`swarm-followup` + `from-pr-N` labels); never a **Decide:** item. `dismiss followups N`: close that PR's filed follow-ups as not planned and don't re-surface the block.

@@ -83,6 +83,31 @@ coord_needs_you_note() {
     printf 'Needs-you changed since your last message: %s new item(s), %s on the list now (see .swarm/needs-you.md).\n' "$new" "$total"
 }
 
+# coord_jobs_note <swarm-dir>
+#
+# Prints one line naming every watch-job.sh job (issue #1189) that finished since
+# the last one surfaced, then moves the marker .swarm/jobs.seen to the newest
+# job file. Prints nothing when there are none. With no marker yet, only jobs from
+# the last 24 hours count, so old files never flood the first message.
+coord_jobs_note() {
+    local dir="$1/jobs" marker="$1/jobs.seen" f newest="" out="" n=0 label ec log
+    [ -d "$dir" ] || return 0
+    local find_args=(-maxdepth 1 -name '*.json' -type f)
+    if [ -f "$marker" ]; then find_args+=(-newer "$marker"); else find_args+=(-mmin -1440); fi
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        newest="$f"
+        label="$(jq -r '.label // empty' "$f" 2>/dev/null)"; ec="$(jq -r '.exit // empty' "$f" 2>/dev/null)"
+        log="$(jq -r '.log // empty' "$f" 2>/dev/null)"
+        [ -n "$label" ] || continue
+        n=$((n + 1))
+        out="${out:+$out; }$label exit $ec (log $log)"
+    done < <(find "$dir" "${find_args[@]}" -printf '%T@ %p\n' 2>/dev/null | sort -n | cut -d' ' -f2-)
+    [ -z "$newest" ] || touch -r "$newest" "$marker" 2>/dev/null || true
+    [ "$n" -gt 0 ] || return 0
+    printf 'Jobs finished since your last message: %s.\n' "$out"
+}
+
 # coord_prompt_hash <llm-swarm-dir>: short hash of the coordinator prompt sources
 # (prompts/coordinator*.md). coordinator-claude.sh records it at session start
 # (.swarm/coord-prompt.sha); coord-hook.sh compares it to the current one so a
