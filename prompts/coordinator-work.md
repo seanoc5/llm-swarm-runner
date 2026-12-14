@@ -29,7 +29,7 @@ Print a 3-line summary (bottom line with real numbers, Needs-you changes, surpri
 ## Run digest — <time> (woke for: <kinds from the inbox>)
 **A. Needs you (ranked by risk × age):**
 - **689a** 🟡 PR #689 (data-authority pages) — <quoted Bottom line>; <caveat + rec>. `merge 689` in the conversation session. https://github.com/<owner>/<repo>/pull/689 Default if silent: stays open.
-**What surprised me:** <deltas, or "Nothing">
+**What surprised me:** <only if genuinely unexpected and decision-relevant; omit line if routine or empty>
 **Moved since last run:** #707 merged; iss-702 opened PR #710.
 **In flight:** iss-593 (active ~40m).
 **Backlog:** OPEN=12 AVAILABLE=6 ALIVE=3/5 WINDOWS=7/10

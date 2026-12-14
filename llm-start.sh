@@ -83,6 +83,7 @@ ARGUMENTS
 
 FLAGS
     -h, --help                       Show this help and exit
+        --restart                    Replace live coordinator + watcher (keeps util bash & workers)
     -w, --watch                      Spawn coordinator-watch.sh   (= WATCH=1)
     -y, --yolo                       Opinionated automation bundle (see below)
         --status                     Spawn gh-status-bar window   (= STATUS=1)
@@ -162,9 +163,11 @@ require_value() {
 }
 
 YOLO=0
+RESTART=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -h|--help)              usage; exit 0 ;;
+        --restart)              RESTART=1; shift ;;
         -w|--watch)             export WATCH=1; shift ;;
         -y|--yolo)              YOLO=1; shift ;;
         --status)               export STATUS=1; shift ;;
@@ -854,6 +857,36 @@ else
     REMAIN_ON_EXIT_VALUE="on"
 fi
 
+# --- Optional --restart: replace coordinator + watcher, keep workers/util ---
+if [ "$RESTART" = "1" ] && tmux has-session -t "$SESSION_NAME" 2>/dev/null; then
+    if [ -n "${TMUX_PANE:-}" ] && [[ "${TMUX:-}" == *"/$SWARM_SOCKET,"* ]]; then
+        if tmux list-panes -t "$SESSION_NAME:coordinator" -F '#{pane_id}' 2>/dev/null \
+            | grep -Fx -- "$TMUX_PANE" >/dev/null; then
+            echo "ERROR: --restart cannot run from inside the coordinator window (it would kill this shell). Run it from the util window or an outside shell." >&2
+            exit 2
+        fi
+    fi
+    echo "Restarting coordinator and watcher in '$SESSION_NAME' (worker windows untouched)..."
+    if tmux list-windows -t "$SESSION_NAME" -F '#W' 2>/dev/null | grep -x 'coordinator' >/dev/null; then
+        coord_layout_off "$SESSION_NAME" 2>/dev/null || true
+        tmux kill-window -t "$SESSION_NAME:coordinator" 2>/dev/null || true
+    fi
+    if tmux has-session -t "$SESSION_NAME" 2>/dev/null \
+        && tmux list-windows -t "$SESSION_NAME" -F '#W' 2>/dev/null | grep -x 'util' >/dev/null; then
+        while IFS=' ' read -r _wp_id _wp_cmd; do
+            case "$_wp_cmd" in
+                *coordinator-watch.sh*)
+                    if [ -n "${TMUX_PANE:-}" ] && [ "$_wp_id" = "$TMUX_PANE" ] && [[ "${TMUX:-}" == *"/$SWARM_SOCKET,"* ]]; then
+                        continue
+                    fi
+                    tmux kill-pane -t "$_wp_id" 2>/dev/null || true
+                    ;;
+            esac
+        done < <(tmux list-panes -t "$SESSION_NAME:util" -F '#{pane_id} #{pane_start_command}' 2>/dev/null)
+        unset _wp_id _wp_cmd
+    fi
+fi
+
 # --- Session + coordinator-pane state detection -----------------------------
 # Two boolean flags drive the launch decision below:
 #   session_existed      — was a prior llm-X session already running?
@@ -1017,7 +1050,7 @@ if ! $session_existed; then
     tmux set-option -g @continuum-save-interval '0' >/dev/null
 elif ! $window_exists; then
     echo "Session $SESSION_NAME exists but coordinator window is gone. Recreating window."
-    tmux new-window -d -t "$SESSION_NAME" -n coordinator
+    tmux new-window -d -t "$SESSION_NAME" -n coordinator -c "$PWD"
 elif $coordinator_idle; then
     if [ "$COORD_MODE" = "split" ] && [ "$PROMPT_EXPLICIT" = "1" ]; then
         echo "Session $SESSION_NAME exists; split-mode conversation pane is idle. A wake never starts it; nothing is typed."

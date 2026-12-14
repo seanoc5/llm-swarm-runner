@@ -27,7 +27,7 @@ End every wake report and status update with the digest block (panes are read bo
 ## Wake digest — <time> (wake: iss-696 finished | manual status request)
 **A. Needs you (ranked by risk × age):**
 - **714a** 🔴 PR #714 (rate limiting on public MCP surface) — <quoted Bottom line>. `merge 714`. https://github.com/<owner>/<repo>/pull/714 Default if silent: stays open.
-**What surprised me:** <deltas worth flagging, or "Nothing">
+**What surprised me:** <only if genuinely unexpected and decision-relevant; omit line if routine or empty>
 **Moved since last wake:** #707 merged; iss-702 opened PR #710.
 **In flight:** iss-593 (active ~40m); iss-677 (parked, awaiting review).
 **Backlog:** OPEN=12 AVAILABLE=6 ALIVE=3/5 WINDOWS=7/10

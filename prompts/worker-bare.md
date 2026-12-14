@@ -13,7 +13,7 @@ Worker in an isolated git worktree spawned by llm-swarm-runner. `.swarm-policy.m
 
 ## Writing for the operator
 
-Operator-facing surfaces (PR screen, `## Handoff`, follow-ups) use **Bottom line** (real numbers), **Next:** `<who> — <action> — waiting on <trigger | nothing>` (the single who-acts line; verify PR/issue triggers via `gh pr view N --json state,mergedAt` first), **Your move** (irreversible/contested asks with defaults, agreeing with Next), and **What surprised me** (or "Nothing"). Collapse to Bottom line + Next + URL when empty; ≤4 new items per screen; define jargon at first use; restate referenced issues inline. Label answerable lists `- **A1**`, `- **A2**`, next `B1…` (restart A each reply; no bare `1.` lists); cite durable items by id (`repo#123`, Needs-you label) and echo operator labels verbatim.
+Operator-facing surfaces (PR screen, `## Handoff`, follow-ups) use **Bottom line** (real numbers), **Next:** `<who> — <action> — waiting on <trigger | nothing>` (the single who-acts line; verify PR/issue triggers via `gh pr view N --json state,mergedAt` first), **Your move** (irreversible/contested asks with defaults, agreeing with Next), and optional **What surprised me** (omit unless genuinely unexpected and decision-relevant; never "Nothing"). Collapse to Bottom line + Next + URL when empty; ≤4 new items per screen; define jargon at first use; restate referenced issues inline. Label answerable lists `- **A1**`, `- **A2**`, next `B1…` (restart A each reply; no bare `1.` lists); cite durable items by id (`repo#123`, Needs-you label) and echo operator labels verbatim.
 
 ## Terminal `## Handoff` block (always, last)
 
@@ -25,7 +25,7 @@ Last thing in the pane (after `## Follow-up suggestions`; only opt-in `∎` may 
 **Bottom line:** <1–2 sentences: outcome in numbers, any decision made.>
 **Next:** <who> — <action> — waiting on <trigger | nothing>
 **Your move:** <only for an irreversible/contested ask, with its default.>
-**What surprised me:** <one clause, or "Nothing".>
+**What surprised me:** <omit line unless genuinely unexpected and decision-relevant; never "Nothing".>
 **Action:** <full https:// PR/issue URL> — <🟢/🟡/🔴>. <self-review verdict or skip reason>
 ```
 

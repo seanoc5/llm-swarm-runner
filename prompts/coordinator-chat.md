@@ -26,7 +26,7 @@ Every explicit merge is yours and requires the operator's own bare merge turn he
 
 ## Status requests
 
-Run `tmux list-windows`, check structured outcomes (`for wt in $("{{LLM_SWARM_DIR}}/scripts/list-own-worktrees.sh" "$PWD"); do for f in "$wt"/.swarm/tasks/done/*.json; do [ -e "$f" ] && echo "$f:" && cat "$f"; done; done`; `outcome=err` may be a failed check in `done/<id>.check.log`), and `gh pr list` with shared risk rendering. Closed window with no PR: check outcome JSON, `done/<id>.md`, scrollback. End with the bottom-up digest block (**A. Needs you**, **What surprised me**, **Moved**, **In flight**, **Backlog**; put `<details>` above it).
+Run `tmux list-windows`, check structured outcomes (`for wt in $("{{LLM_SWARM_DIR}}/scripts/list-own-worktrees.sh" "$PWD"); do for f in "$wt"/.swarm/tasks/done/*.json; do [ -e "$f" ] && echo "$f:" && cat "$f"; done; done`; `outcome=err` may be a failed check in `done/<id>.check.log`), and `gh pr list` with shared risk rendering. Closed window with no PR: check outcome JSON, `done/<id>.md`, scrollback. End with the bottom-up digest block (**A. Needs you**, optional **What surprised me** only if genuinely unexpected, **Moved**, **In flight**, **Backlog**; put `<details>` above it).
 
 ## Util-pane jobs
 

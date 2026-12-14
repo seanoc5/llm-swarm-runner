@@ -56,7 +56,7 @@ Operator-facing text (PR screen, `## Handoff`, follow-ups) serves a cold manager
 1. **Bottom line:** outcome in real numbers, not adjectives ("Nothing needs your action" when true).
 2. **Next:** one `**Next:** <operator | coordinator | worker iss-N | nobody> — <action> — waiting on <trigger | nothing>` line — the single who-acts line. Check any PR/issue trigger (`gh pr view N --json state,mergedAt`) before writing it; if already done, act now.
 3. **Your move:** only irreversible or contested calls, each with its default if silent (must agree with Next; plain merges need only Next).
-4. **What surprised me:** delta from expectation, or "Nothing".
+4. **What surprised me** *(omit unless genuinely unexpected)*: only a non-obvious delta that changes the operator's mental model or review focus (never `"Nothing"` or routine progress filler).
 5. **No-ceremony:** with no move and no surprise, collapse to Bottom line + Next + PR link. Dissent once on big-picture disagreements, then commit. Cap at ~4 new items per screen.
 
 - **Consequence before coordinates:** lead human-facing sentences with plain-English impact, demoting paths/routes/methods to a trailing clause or parenthetical. LLM-consumed text (issue bodies, JSON, `Do:`/`Decide:` targets) stays coordinates-first.
@@ -73,7 +73,7 @@ End every task with one `## Handoff` block last in the pane (after `## Follow-up
 **Bottom line:** <1–2 cold-readable sentences: outcome in numbers, any decision made.>
 **Next:** <who> — <action> — waiting on <trigger | nothing>
 **Your move:** <only for an irreversible/contested ask, with its default.>
-**What surprised me:** <one clause, or "Nothing".>
+**What surprised me:** <omit line unless genuinely unexpected and decision-relevant; never "Nothing".>
 **Action:** <full https:// PR/issue URL> — <🟢/🟡/🔴>. <self-review verdict or skip reason>
 ```
 
