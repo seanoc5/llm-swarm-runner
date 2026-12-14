@@ -47,6 +47,9 @@
 #                               default (default: render-coordinator-prompt.sh
 #                               work = coordinator-work.md + coordinator-shared.md);
 #                               {{LLM_SWARM_DIR}} is substituted
+#   COORD_BUSY_REFRESH_SECS     min seconds between status-bar refreshes of the
+#                               busy line while a run is in flight (default 60;
+#                               COORD_SIGNAL=0 turns the line off, issue #1181)
 #   COORD_MODEL                 model id or alias (default opus)
 #   COORDINATOR_USE_API_KEY=1   keep ANTHROPIC_API_KEY (default: stripped so
 #                               Max OAuth is used, as coordinator-claude.sh)
@@ -78,6 +81,7 @@ if ! flock -n 9; then
 fi
 
 START_EPOCH="$(date +%s)"
+START_HM="$(date +%H:%M)"
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 LOG="$RUN_DIR/$TS.log"
 # A second run in the same second must not share a log file.
@@ -101,8 +105,41 @@ printf '%s %s\n' "$RF_FROM" "$((RF_N + 1))" > "$RUN_DIR/retry-from"
 
 SYS_FILE=""
 CHILD_PID=""
+REFRESH_PID=""
 STATUS_OVERRIDE=""
 RC=0
+
+# Issue #1181: one status-bar line while the run is in flight (tmux only, via
+# operator-signal.sh). The latest action is read from the run's own log with
+# fixed patterns, never by asking a model.
+signal_line() {
+    [ -x "$SCRIPT_DIR/operator-signal.sh" ] || return 0
+    "$SCRIPT_DIR/operator-signal.sh" "$PROJECT_DIR" "$@" 9>&- >/dev/null 2>&1 || true
+}
+latest_action() {
+    local m
+    m="$(grep -oE '(swarm-merge\.sh|provision-worker\.sh|gh pr [a-z]+|(^|[^A-Za-z0-9_./-])sm)[ ]+#?[0-9]+' "$LOG" 2>/dev/null | tail -n 1)"
+    [ -n "$m" ] || return 0
+    local n="${m##*[^0-9]}"
+    case "$m" in
+        *swarm-merge.sh*|*sm\ *) echo "merging #$n" ;;
+        *provision-worker.sh*) echo "provisioning #$n" ;;
+        *) m="${m# }"; echo "${m%% [0-9#]*} #$n" ;;
+    esac
+}
+refresh_loop() {
+    local every="${COORD_BUSY_REFRESH_SECS:-60}" last="" act
+    local parent=$$   # in the backgrounded subshell $$ is still the wrapper's pid
+    [[ "$every" =~ ^[0-9]+$ ]] && [ "$every" -gt 0 ] || every=60
+    while sleep "$every"; do
+        # A SIGKILLed wrapper runs no trap: stop rather than keep a stale busy line up.
+        kill -0 "$parent" 2>/dev/null || exit 0
+        act="$(latest_action)"
+        [ -n "$act" ] && [ "$act" != "$last" ] || continue
+        last="$act"
+        signal_line --quiet --text "coordinator busy since $START_HM, $act"
+    done
+}
 
 finish() {
     local end_epoch secs status cost in_t out_t cache_t line
@@ -116,6 +153,7 @@ finish() {
             esac ;;
         *) status="$STATUS_OVERRIDE" ;;
     esac
+    [ -n "$REFRESH_PID" ] && { kill "$REFRESH_PID" 2>/dev/null; wait "$REFRESH_PID" 2>/dev/null; REFRESH_PID=""; }
     cost="-" in_t="-" out_t="-" cache_t="-"
     if command -v jq >/dev/null 2>&1; then
         line="$(grep -F '"type":"result"' "$LOG" 2>/dev/null | tail -n 1)"
@@ -143,7 +181,9 @@ finish() {
     # leaves it for the watcher's back-off retry.
     [ "$status" = ok ] && rm -f "$RUN_DIR/retry-from"
     # One quiet operator signal per run (issue #1083), after the run left its list: tmux only, never a pane.
-    [ -x "$SCRIPT_DIR/operator-signal.sh" ] && "$SCRIPT_DIR/operator-signal.sh" "$PROJECT_DIR" 9>&- >/dev/null 2>&1 || true
+    # New Needs-you items win; otherwise the busy line becomes "done" (or "failed") (#1181).
+    case "$status" in ok) verdict="done" ;; *) verdict="failed" ;; esac
+    signal_line --else "coordinator $verdict $(date +%H:%M) ($status, $(( (secs + 30) / 60 )) min)"
     [ -n "$SYS_FILE" ] && rm -f "$SYS_FILE"
     [ -n "${FIFO_DIR:-}" ] && rm -rf "$FIFO_DIR"
     return 0
@@ -196,6 +236,10 @@ else
          --max-budget-usd "$BUDGET_USD"
          "$PROMPT")
 fi
+
+signal_line --quiet --text "coordinator busy since $START_HM"
+refresh_loop 9>&- >/dev/null 2>&1 </dev/null &
+REFRESH_PID=$!
 
 # The child must not inherit the lock fd (9): a stray grandchild would
 # otherwise keep the lock after the run is over. `timeout` moves itself into a
