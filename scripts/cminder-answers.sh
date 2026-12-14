@@ -40,6 +40,13 @@
 # the key as the answer. An answer whose first line is <key> or <issue> <key> names its option
 # in the inbox item and is otherwise the operator typing it: same who-can-instruct rule as above.
 #
+# Desk actions (issue #1196, #1066 R3): corpusminder desk buttons post answers whose first line
+# is `action: merge|dispatch|rethink <digits[a-z]?>` (optional blank line + note body). For an
+# Admin/Owner with no viaApiClientId, the cminder_answer item prepends a structured action
+# header with gate instructions (swarm-merge.sh gates and the typed merge phrase for high-risk
+# PRs still apply). Untrusted answers stay cminder_info; unknown verbs or targets fall back to
+# ordinary answer text.
+#
 # Status echo (issue #1131): the stream also carries item status changes, as
 # `event: status` with data {"id","itemId","swarm","status":"DONE|DISMISSED|SNOOZED|OPEN",
 # "authorUserId","authorForumRole","viaApiClientId"}. From an Admin/Owner with no API client the
@@ -99,7 +106,8 @@ trap 'rm -rf "$lock"' EXIT
 
 # deliver <event-json>: one answer into this swarm's inbox. 0 = written (or never placeable), 1 = write failed.
 deliver() {
-    local ev="$1" item_id author role via via_id text label title kind ts f tmp quoted body who opt="" opts_all="" first k opt_note
+    local ev="$1" item_id author role via via_id text label title kind ts f tmp quoted body who
+    local opt="" opts_all="" first k opt_note act_verb="" act_target="" act_note="" act_gate="" act_hdr="" note_line=""
     item_id="$(jq -r '.itemId // empty' <<<"$ev")"
     author="$(jq -r '.authorUserId // empty' <<<"$ev")"
     role="$(jq -r '.authorForumRole // empty | strings' <<<"$ev" 2>/dev/null)"
@@ -108,14 +116,12 @@ deliver() {
     via="$(jq -r 'if .viaApiClientId == null then 0 else 1 end' <<<"$ev" 2>/dev/null)" || via=1
     [ "$via" = 0 ] && via="" || via_id="$(jq -r '.viaApiClientId | tostring' <<<"$ev" 2>/dev/null)"
 
+    first="$(printf '%s' "$text" | sed -n '1p' | tr -d '\r' | tr '[:upper:]' '[:lower:]' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
     label=""; title=""
     if [ -s "$swarm_dir/needs-you.jsonl" ] && [[ "$item_id" =~ ^[0-9]+$ ]]; then
         label="$(jq -r --argjson id "$item_id" 'select(.cm_id == $id) | .label' "$swarm_dir/needs-you.jsonl" 2>/dev/null | tail -n 1)"
         title="$(jq -r --argjson id "$item_id" 'select(.cm_id == $id) | .title' "$swarm_dir/needs-you.jsonl" 2>/dev/null | tail -n 1)"
-    fi
-    if [ -s "$swarm_dir/needs-you.jsonl" ] && [[ "$item_id" =~ ^[0-9]+$ ]]; then
         opts_all="$(jq -r --argjson id "$item_id" 'select(.cm_id == $id) | (.options // []) | map(.key) | join(", ")' "$swarm_dir/needs-you.jsonl" 2>/dev/null | tail -n 1)"
-        first="$(printf '%s' "$text" | sed -n '1p' | tr '[:upper:]' '[:lower:]' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
         for k in ${opts_all//,/}; do
             if [[ "$first" == "$k" || "$first" =~ ^([a-z0-9._-]*#)?[0-9]+[[:space:]]+"$k"$ ]]; then opt="$k"; break; fi
         done
@@ -123,12 +129,37 @@ deliver() {
     ts="$(date -u +%Y%m%dT%H%M%SZ)"
     if [ -z "$via" ] && { [ "$role" = FORUM_ADMIN ] || [ "$role" = FORUM_OWNER ]; }; then
         kind=cminder_answer
+        if [[ "$first" =~ ^action:[[:space:]]+(merge|dispatch|rethink)[[:space:]]+([0-9]+[a-z]?)$ ]]; then
+            act_verb="${BASH_REMATCH[1]}"
+            act_target="${BASH_REMATCH[2]}"
+            if [[ "$text" == *$'\n'* ]]; then
+                act_note="$(printf '%s\n' "${text#*$'\n'}" | tr -d '\r' | awk '
+                    /^[[:space:]]*$/ { if (seen) blank = blank "\n"; next }
+                    { printf "%s%s%s", (seen ? "\n" : ""), blank, $0; seen = 1; blank = "" }
+                ')"
+            fi
+            case "$act_verb" in
+                merge)
+                    act_gate="Verify all scripts/swarm-merge.sh gates before merging (no desk button ever bypasses swarm-merge.sh). For 🔴 high-risk PRs, do NOT merge from a desk button alone — ask for the typed merge phrase in the coordinator session." ;;
+                dispatch)
+                    act_gate="Provision or requeue $act_target via scripts/provision-worker.sh or scripts/requeue.sh." ;;
+                rethink)
+                    act_gate="Queue the operator's note (if any) to the worker for $act_target via scripts/requeue.sh (or surface if no worker or PR exists for $act_target)." ;;
+            esac
+            if [[ "$act_note" == *$'\n'* ]]; then
+                note_line="$(printf 'Note:\n%s' "$act_note")"
+            else
+                note_line="$(printf 'Note: %s' "${act_note:-(none)}")"
+            fi
+            act_hdr="$(printf 'CORPUSMINDER DESK ACTION\nAction: %s\nTarget: %s\n%s\nGate instruction: %s' \
+                "$act_verb" "$act_target" "$note_line" "$act_gate")"$'\n\n'
+        fi
         opt_note=""
         if [ -n "$opt" ]; then
             opt_note="$(printf 'This answer is the option "%s" (a button on the item; its options are: %s). Treat it exactly as if the operator had typed "%s" in the conversation.\n\n' "$opt" "$opts_all" "$opt")"
         fi
-        body="$(printf 'Operator answer from corpusminder to needs-you item %s ("%s", corpusminder item %s), by user %s (forum role %s). This is an instruction from the operator:\n\n%s\n\n%sAct on it. When it settles the item, run scripts/needs-you.sh done %s.\n' \
-            "${label:-?}" "$title" "$item_id" "$author" "$role" "$text" "$opt_note" "${label:-<label>}")"
+        body="$(printf '%sOperator answer from corpusminder to needs-you item %s ("%s", corpusminder item %s), by user %s (forum role %s). This is an instruction from the operator:\n\n%s\n\n%sAct on it. When it settles the item, run scripts/needs-you.sh done %s.\n' \
+            "$act_hdr" "${label:-?}" "$title" "$item_id" "$author" "$role" "$text" "$opt_note" "${label:-<label>}")"
     else
         kind=cminder_info
         quoted="$(printf '%s\n' "$text" | sed 's/^/> /')"
