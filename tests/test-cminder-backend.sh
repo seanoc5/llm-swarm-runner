@@ -60,7 +60,7 @@ NEEDS_YOU_BACKEND=file "$NY" add --check-source operator --background "$BG" --pr
 check "backend=file: no calls either" "0" "$(calls)"
 set +e; NEEDS_YOU_BACKEND=bogus "$NY" render --project "$P" >/dev/null 2>&1; ec=$?; set -e
 check "an unknown backend is refused" "2" "$ec"
-NEEDS_YOU_BACKEND=file "$NY" done A1 --project "$P"
+NEEDS_YOU_BACKEND=file "$NY" done N1 --project "$P"
 
 # ── render closing line, both backends (no contradictory endings) ────────────
 for B in file corpusminder; do
@@ -76,7 +76,7 @@ for B in file corpusminder; do
     out="$("$NY" render --project "$Q")"
     check "$B: open items print exactly one Do now line" "1" "$(grep -c '^Do now:' <<<"$out")"
     check "$B: open items never print Nothing to do / Nothing needed" "0" "$(grep -ciE 'nothing (to do|needed)' <<<"$out" || true)"
-    check "$B: the Do now line names the label only (issue #1016)" "Do now: A1" "$(grep '^Do now:' <<<"$out")"
+    check "$B: the Do now line names the label only (issue #1016)" "Do now: N1" "$(grep '^Do now:' <<<"$out")"
     check "$B: the rendered list passes the reply lint" "" "$("$LINT" <<<"$out" | cut -d: -f1 | paste -sd, -)"
 done
 check "the 2026-11-09 fixture is flagged by the lint" "two-endings" "$("$LINT" < "$FX/incident-contradictory-ending.txt" | cut -d: -f1 | sort -u | paste -sd, -)"
@@ -111,9 +111,42 @@ check "...and the corpusminder id is still kept" "42" "$(jq -r 'select(.title ==
 FAIL=1 "$NY" add --check-source operator --background "$BG" --project "$C" --title "Outage item" --do 'run `x`' >/dev/null 2>"$T/err" && ec=0 || ec=$?
 check "an outage does not fail add" "0" "$ec"
 check "...it warns" "1" "$(grep -c 'corpusminder filing failed' "$T/err")"
-check "...and the item is still in the local list" "A2" "$(labels "$C")"
-FAIL=1 "$NY" done A2 --project "$C" 2>"$T/err"
+check "...and the item is still in the local list" "N2" "$(labels "$C")"
+FAIL=1 "$NY" done N2 --project "$C" 2>"$T/err"
 check "an outage does not fail done; the item closes locally" "" "$(labels "$C")"
+
+# ── issue #1131: structured answer options ──────────────────────────────────
+: > "$CALLS"
+"$NY" add --check-source operator --background "$BG" --project "$C" --title "Adopt 3393?" --kind decision --do 'Say `3393 adopt` or `3393 decline`' --options 'adopt*,decline' >/dev/null
+body="$(cut -f2 "$CALLS" | tail -1)"
+check "a decision filed with --options carries fields.options" '[{"key":"adopt","label":"Adopt","recommended":true},{"key":"decline","label":"Decline"}]' "$(jq -c ".fields.options | (type == \"string\") as \$s | if \$s then fromjson else \"NOT-A-STRING\" end" <<<"$body")"
+check "...and the local store keeps them for the answer poller" "adopt,decline" "$(jq -r 'select(.title == "Adopt 3393?") | .options | map(.key) | join(",")' "$C/.swarm/needs-you.jsonl")"
+: > "$CALLS"
+"$NY" add --check-source operator --background "$BG" --project "$C" --title "Pick" --kind decision --do 'Say `go`' --options '[{"key":"go","label":"Go ahead","recommended":true}]' >/dev/null
+check "a JSON list is accepted as given" '[{"key":"go","label":"Go ahead","recommended":true}]' "$(cut -f2 "$CALLS" | tail -1 | jq -c "(.fields.options | if type == \"string\" then fromjson else \"NOT-A-STRING\" end)")"
+: > "$CALLS"
+"$NY" add --check-source operator --background "$BG" --project "$C" --title "Merge PR 11" --kind decision --do 'Say `merge PR 11`' --url https://github.com/o/r/pull/11 >/dev/null
+check "a merge decision with no --options gets the one merge option" '[{"key":"merge","label":"Merge"}]' "$(cut -f2 "$CALLS" | tail -1 | jq -c "(.fields.options | if type == \"string\" then fromjson else \"NOT-A-STRING\" end)")"
+: > "$CALLS"
+"$NY" add --check-source operator --background "$BG" --project "$C" --title "Plain todo" --do 'run `x`' >/dev/null
+check "a todo with no options sends no fields.options" "null" "$(cut -f2 "$CALLS" | tail -1 | jq -c .fields.options)"
+for bad in 'Adopt' 'a b' 'x,x' '[{"key":"Up"}]' 'a,b,c,d,e,f,g' '[1,2' ; do
+    set +e; "$NY" add --check-source operator --background "$BG" --project "$C" --title "Bad" --kind decision --do 'run `x`' --options "$bad" >/dev/null 2>&1; ec=$?; set -e
+    check "bad --options '$bad' is refused" "2" "$ec"
+done
+# status echo is local only, hides snoozed from the digest, and never calls corpusminder
+: > "$CALLS"
+lbl="$("$NY" add --check-source operator --background "$BG" --project "$C" --title "Snooze me" --do 'run `x`')"
+: > "$CALLS"
+"$NY" echo-status "$lbl" snoozed --project "$C"
+check "echo-status makes no corpusminder call" "0" "$(calls)"
+check "a snoozed item leaves the open list and the digest" "0|0" "$(labels "$C" | grep -c "$lbl")|$(grep -c "$lbl" "$C/.swarm/needs-you.md" || true)"
+"$NY" echo-status "$lbl" open --project "$C"
+check "un-snoozing brings it back" "1" "$(labels "$C" | grep -c "$lbl")"
+"$NY" echo-status "$lbl" dismissed --project "$C"
+check "dismissed closes it with the reason, still no call" "0|dismissed by operator" "$(calls)|$(jq -r --arg l "$lbl" 'select(.label == $l) | .closed_reason' "$C/.swarm/needs-you.jsonl")"
+set +e; "$NY" echo-status "$lbl" bogus --project "$C" >/dev/null 2>&1; ec=$?; set -e
+check "an unknown status is refused" "2" "$ec"
 
 # ── empty fields: "none" placeholders are dropped ────────────────────────────
 D="$T/d"; mkdir -p "$D/.swarm"
