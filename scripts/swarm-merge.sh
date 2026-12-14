@@ -1589,6 +1589,57 @@ fi
 echo "[6/6] running local-branch sweep…"
 run_sweep
 
+# issue #1185: optional project hook. After [ff] succeeds, start an executable
+# <project>/.swarm/post-merge.sh from the main checkout with the PR number as
+# $1 (e.g. to refresh tables built from files the PR changed). It runs DETACHED
+# (setsid + background) so the merge returns at once and the hook cannot be
+# killed with the merge script when the caller's tool-call cap expires.
+# SWARM_POST_MERGE_TIMEOUT_SECS (default 120, SIGKILL 5s after) bounds it. The
+# wrapper appends output to <project>/.swarm/post-merge.log, logs
+# merge.post_hook_started now and merge.post_hook pr=N rc=X when it ends, and on
+# a non-zero rc drops a note in the coordinator inbox. Runs are serialized per
+# checkout with flock on .swarm/post-merge.lock: a later merge waits, with no wait
+# limit, rather than overlapping or being skipped. The queue always drains because
+# every lock holder is capped by timeout -k 5 $limit; waiters are detached and cost
+# nothing. rc=75 now only means the lock file could not be opened. Never changes
+# the merge's exit status.
+run_post_merge_hook() {
+  local dir="$1" pr="$2" hook plog
+  hook="$dir/.swarm/post-merge.sh"
+  plog="$dir/.swarm/post-merge.log"
+  [ -f "$hook" ] || return 0
+  if [ ! -x "$hook" ]; then
+    echo "[post-merge] $(c_amber "⚠ $hook exists but is not executable — skipped (chmod +x it)")"
+    return 0
+  fi
+  log_event merge.post_hook_started "pr=$pr hook=$hook log=$plog"
+  echo "[post-merge] started .swarm/post-merge.sh $pr in the background (limit ${SWARM_POST_MERGE_TIMEOUT_SECS:-120}s); log: $plog"
+  echo "[post-merge] the result lands in $EVENTS_LOG as merge.post_hook; a failure also writes a coordinator inbox note"
+  setsid nohup bash -c '
+    dir=$1 pr=$2 hook=$3 limit=$4 events=$5 inbox=$6 plog=$7 lock=$8
+    rc=0 why=""
+    printf "=== %s post-merge pr=%s queued\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$pr"
+    # Serialize per checkout: a second merge waits for the first hook (a refresh
+    # must see the newer merge) instead of running alongside it or being skipped.
+    if exec 9>"$lock" && flock 9; then
+      printf "=== %s post-merge pr=%s start\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$pr"
+      (cd "$dir" && timeout -k 5 "$limit" "$hook" "$pr" 9>&-) || rc=$?
+    else
+      rc=75 why=", lock unavailable"
+    fi
+    printf "=== %s post-merge pr=%s rc=%s\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$pr" "$rc"
+    printf "%s  %-15s %s\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" merge.post_hook "pr=$pr rc=$rc log=$plog" >> "$events" 2>/dev/null
+    if [ "$rc" != 0 ] && mkdir -p "$inbox" 2>/dev/null; then
+      printf "PR #%s IS merged, but its project post-merge hook failed (rc=%s%s). Log: %s\nRun %s %s by hand once fixed.\n" \
+        "$pr" "$rc" "$([ "$rc" = 124 ] && echo ", timed out")$why" "$plog" "$hook" "$pr" \
+        > "$inbox/$(date -u +%Y%m%dT%H%M%SZ)-post_hook_failed-$$.md" 2>/dev/null
+    fi
+  ' _ "$dir" "$pr" "$hook" "${SWARM_POST_MERGE_TIMEOUT_SECS:-120}" "$EVENTS_LOG" \
+    "${COORD_INBOX_DIR:-$dir/.swarm/coord-inbox}" "$plog" "$dir/.swarm/post-merge.lock" >> "$plog" 2>&1 < /dev/null &
+  disown 2>/dev/null || true
+  return 0
+}
+
 # issue #641: a merge makes the project checkout stale by one commit; nothing
 # else fast-forwards it, so workers/watchers would keep running pre-fix scripts.
 # Best effort: never changes the exit status, warns when it cannot update.
@@ -1597,6 +1648,9 @@ if [ "$HOUSEKEEP_ONLY" != 1 ] && [ -n "$PR_NUM" ] && [ -f "$SCRIPT_DIR/_checkout
   . "$SCRIPT_DIR/_checkout-staleness.sh"
   if FF_MSG="$(checkout_ff_to_origin "$MAIN_WT")"; then
     echo "[ff] $FF_MSG"
+    # issue #1185: the project's own refresh step, only once its checkout is
+    # current (a stale checkout would run the old hook against old files).
+    run_post_merge_hook "$MAIN_WT" "$PR_NUM"
   else
     echo "[ff] $(c_amber "⚠ $FF_MSG")"
   fi
