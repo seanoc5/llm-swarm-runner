@@ -575,6 +575,21 @@ if [ -n "${EXTRA_MOUNTS:-}" ]; then
     done
 fi
 
+# Read-only sibling-repo mirrors (#1168): SIBLING_REPOS=owner/repo,... gives
+# the worker a clean snapshot of each at /siblings/<repo>, instead of
+# EXTRA_MOUNTS of a live checkout (wrong branch, uncommitted edits, .env files).
+# scripts/sibling-mirrors.sh keeps host-side detached worktrees at origin's
+# default branch (rate-limited, locked); only the mirror dir is mounted, :ro,
+# so the sibling's .git/config never enters the container. Failures warn and
+# skip: a stale host config must not make every worker unlaunchable.
+if [ -n "${SIBLING_REPOS:-}" ] && [ -x "$SCRIPT_DIR/scripts/sibling-mirrors.sh" ]; then
+    while IFS=$'\t' read -r _sib_repo _sib_sha _sib_path; do
+        [ -n "$_sib_repo" ] || continue
+        MOUNTS+=("-v" "$_sib_path:/siblings/$_sib_repo:ro")
+    done < <("$SCRIPT_DIR/scripts/sibling-mirrors.sh" ensure)
+    unset _sib_repo _sib_sha _sib_path
+fi
+
 # Shared read-only JVM dependency cache (#330). Replaces the two-file
 # EXTRA_MOUNTS + .sandbox-env stopgap previously hand-applied per project:
 # a host-maintained Gradle module cache, bind-mounted :ro into every worker
