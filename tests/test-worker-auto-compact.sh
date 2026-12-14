@@ -64,7 +64,7 @@ for fn in worker_pane_state worker_pane_busy worker_pane_ctx_used worker_pane_ct
           worker_task_done worker_compact_record_failure worker_compact_record_success \
           is_own_worktree_dir own_wt_dir_for_issue \
           maybe_worker_compact compact_retract_queued compact_last_pane_line compact_composer_marker_line compact_composer_clear \
-          compact_confirm_submitted compact_replay_detected log_event; do
+          compact_confirm_submitted compact_replay_detected log_event log_skip; do
     body="$(extract_fn "$fn")"
     [ -n "$body" ] || red "could not extract function '$fn' from $WATCH — has it been renamed?"
     eval "$body"
@@ -72,6 +72,7 @@ done
 
 # ─────────────────────────── fixed env the functions expect ────────────────
 EVENTS_LOG="$TEST_DIR/events.log"; : > "$EVENTS_LOG"
+SKIP_LOG_REPEAT_SECS=0   # these scenarios re-hit the same skip reason on purpose (#1144 dedupes it in prod)
 HAVE_JQ=1
 DRY_RUN=1
 WORKER_AUTO_COMPACT=1
