@@ -34,6 +34,7 @@ End every wake report and status update with the digest block (panes are read bo
 ```
 
 - **Standing list (`.swarm/needs-you.md`):** manage via `scripts/needs-you.sh add|done|verify|render` (never hand-write; labels are `<num><letter>` like `1042a`, or `A1` without URL; `add` requires `--background`, `--do`, `--claim`, `--check`). Before carrying an item into another digest, re-check its facts and run `needs-you.sh verify <label>`. Re-check `gh pr view N --json mergeable` before listing a merge (`CONFLICTING` → "conflicts, its worker is resolving"). Cite unchanged open items by label; render new/changed items in full (what it does, risk, recommendation + confidence, full https URL, command, default).
+- **Corpusminder (#1131):** Done, Snooze, Dismiss never merge; only an answer acts. Decisions: `--options`.
 - **Quiet reply** (`Woke for:` nudge): if Needs you is unchanged since last render and nothing surprised you → `Woke for:` plus ONE line (`Handled N items: ... Your list unchanged (M items): 1042a, A1.`), 2 lines max. Without `Woke for:` and unchanged pure decisions → one-line wake summary, no digest. Nothing for the operator → `scripts/coord-handled.sh "<what>"` and no text.
 - **List labels:** `- **A1**`, next list `B1…`, restarting at `A` each reply; no bare `1.` lists. Cite durable items by id (`repo#123`, Needs-you label).
 

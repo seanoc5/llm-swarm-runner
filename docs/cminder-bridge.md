@@ -67,6 +67,18 @@ contract is in corpusminder's
 [swarm integration contract](https://github.com/seanoc5/corpusminder-spring/blob/master/docs/api/swarm-integration.md).
 The stream is scoped `swarm=<name>`, so a host-wide key shared by several swarms works (no HTTP 400).
 
+**Option answers and status echo (issue #1131).** `needs-you.sh add --options 'adopt*,decline'` (or a JSON
+list; a merge decision gets `merge` by itself) sends `fields.options` (a JSON-encoded string, because corpusminder's `fields` is a string map: parse it as the list `[{"key","label","recommended"}]`) and keeps `.options` (a real list) in
+`needs-you.jsonl`. corpusminder shows one button per option and posts the key as the answer; an answer
+whose first line is `<key>` or `<issue> <key>` is named as that option in the inbox item and is otherwise
+the operator typing it (same Admin/Owner, no-API-key rule). The stream also carries `event: status`
+items (`status` DONE, DISMISSED, SNOOZED or OPEN, same author fields). From an Admin/Owner the poll
+runs `needs-you.sh echo-status`: Dismissed closes the entry as "dismissed by operator", Done closes it as
+handled, Snoozed hides it from digests, Open un-snoozes it. The inbox gets a batched `cminder_info` note
+saying no action follows. Anyone else's change, or one for an entry already closed here (our own `done`
+coming back), changes nothing. Server side contract (corpusminder, not yet confirmed there): the `status`
+event shape above.
+
 Tests: `tests/test-cminder-answers.sh` (curl is stubbed; no network).
 
 ## Events: the swarm's inbox and outcomes, mirrored to the forum (issue #862)

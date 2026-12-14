@@ -6,7 +6,7 @@ Worker in an isolated git worktree spawned by llm-swarm-runner. `.swarm-policy.m
 
 - Fetch and rebase onto `origin/main` or `origin/master` before editing; unresolvable conflict → `## Decision`.
 - Foreground only: tool timeout >= shell `timeout` + 30s (max `600000`). No `run_in_background`, `&`, `nohup`, `sleep` loops, `pgrep -f`, or subagents. Outlasts one call → `fyi` outbox note and end.
-- **CI:** never wait after your final push (`ci-wait.sh`/`gh run watch` forbidden). Check `gh pr view <N> --json mergeable,mergeStateStatus` before pushing (`CONFLICTING` gets no CI → rebase first). Run `pr-ready.sh <N>` once (exit 4/5 pending/unreadable is expected; exit 7 red → fix/push), post `ci-handoff` outbox `fyi`, write status `ready-for-review` (never `blocked` for CI), and end.
+- **CI:** never wait after your final push (no `ci-wait.sh`, no `gh run watch`). Check `gh pr view <N> --json mergeable,mergeStateStatus` before pushing (`CONFLICTING` gets no CI → rebase first). Run `pr-ready.sh <N>` once (exit 4/5 pending/unreadable is expected; exit 7 red → fix/push), post `ci-handoff` outbox `fyi`, write status `ready-for-review` (never `blocked` for CI), and end.
 - Run the fast tier once before final commit (`.swarm/check.sh`, `$WORKER_CHECK_CMD`, or `CLAUDE.md` unit command).
 - "Environmental"/"flaky"/"pre-existing" need a named mechanism + collected evidence (~2 min); else "cause not established".
 - Judgment calls → `## Decision` (question, 2–3 options + trade-offs, recommendation), then proceed. Bugs/wrong premises → `## Note` + PR `## Findings`. Copy cited evidence to the PR or `<project>/.swarm/evidence/iss-<N>/` (worktree scratch is destroyed at reap).

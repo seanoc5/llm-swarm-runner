@@ -123,6 +123,65 @@ check "once writable, the next poll delivers both" "2" "$(count cminder_answer)"
 check "...in order (first before second)" "first" "$(cat "$(ls "$IN"/*cminder_answer-* | head -n 1)" | grep -o 'first\|second' | head -n 1)"
 check "...and the id is now 12" "12" "$(cat "$P/.swarm/cminder-last-event-id")"
 
+# issue #1131: option answers (a button posts the key) and status echo (Done / Snooze / Dismiss)
+rm -rf "$IN"
+printf '%s\n' \
+  '{"label":"A1","kind":"decision","title":"Adopt 3393?","do":"x `y`","cm_id":42,"done":false,"options":[{"key":"adopt","label":"Adopt","recommended":true},{"key":"decline","label":"Decline"}]}' \
+  '{"label":"A2","kind":"decision","title":"Merge PR 9","do":"x `y`","cm_id":43,"done":false}' \
+  '{"label":"A3","kind":"todo","title":"Third","do":"x `y`","cm_id":44,"done":false}' > "$P/.swarm/needs-you.jsonl"
+nev() { printf 'id: %s\ndata: %s\n\n' "$1" "$2"; }
+sev() { printf 'id: %s\nevent: status\ndata: %s\n\n' "$1" "$2"; }
+{ ev 100 '{"id":100,"itemId":42,"swarm":"swarm-proj","answer":"adopt","authorUserId":7,"authorForumRole":"FORUM_OWNER"}'
+  ev 101 '{"id":101,"itemId":42,"swarm":"swarm-proj","answer":"3393 Decline","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'
+  ev 102 '{"id":102,"itemId":42,"swarm":"swarm-proj","answer":"yes, but adopt later","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'
+  ev 105 '{"id":105,"itemId":42,"swarm":"swarm-proj","answer":"not adopt","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'
+  ev 106 '{"id":106,"itemId":42,"swarm":"swarm-proj","answer":"fand-app#3393 adopt","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'
+  ev 103 '{"id":103,"itemId":42,"swarm":"swarm-proj","answer":"adopt","authorUserId":9,"authorForumRole":"FORUM_MEMBER"}'
+  ev 104 '{"id":104,"itemId":42,"swarm":"swarm-proj","answer":"adopt","authorUserId":7,"authorForumRole":"FORUM_ADMIN","viaApiClientId":5}'; } > "$SSE"
+poll
+check "option answers: 5 instructions (adopt, 3393 Decline, free text, not adopt, repo#3393 adopt), 2 info (member, API key)" "5|2" "$(count cminder_answer)|$(count cminder_info)"
+check "an owner's 'adopt' is named as option adopt (also with a repo#issue prefix), with the item's options" "2" "$(grep -l 'option "adopt" .*options are: adopt, decline.*as if the operator had typed "adopt"' "$IN"/*cminder_answer-* | wc -l)"
+check "'<issue> <key>' (any case) matches the option decline" "1" "$(grep -l 'option "decline"' "$IN"/*cminder_answer-* | wc -l)"
+check "free text that merely contains a key is not an option, but still an instruction" "1" "$(grep -l 'yes, but adopt later' "$IN"/*cminder_answer-* | xargs grep -L 'is the option' | wc -l)"
+check "'not adopt' is an instruction but never tagged as the option adopt; 'repo#3393 adopt' is" "1|1" "$(grep -l 'not adopt' "$IN"/*cminder_answer-* | xargs grep -L 'is the option' | wc -l)|$(grep -l 'fand-app#3393 adopt' "$IN"/*cminder_answer-* | xargs grep -l 'option "adopt"' | wc -l)"
+check "a member's or API client's 'adopt' carries no option note" "0" "$(grep -l 'is the option' "$IN"/*cminder_info-* | wc -l)"
+rm -rf "$IN"
+
+st() { jq -r --arg l "$1" 'select(.label == $l) | if .done then "closed:" + (.closed_reason // "") elif .snoozed then "snoozed" else "open" end' "$P/.swarm/needs-you.jsonl"; }
+{ sev 110 '{"id":110,"itemId":42,"swarm":"swarm-proj","status":"DISMISSED","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'
+  sev 111 '{"id":111,"itemId":43,"swarm":"swarm-proj","status":"SNOOZED","authorUserId":7,"authorForumRole":"FORUM_OWNER"}'
+  sev 112 '{"id":112,"itemId":44,"swarm":"swarm-proj","status":"DONE","authorUserId":9,"authorForumRole":"FORUM_MEMBER"}'; } > "$SSE"
+poll
+check "dismissed by an admin closes the entry as dismissed by operator" "closed:dismissed by operator" "$(st A1)"
+check "snoozed by an owner hides it (still open, not done)" "snoozed" "$(st A2)"
+check "...the digest file no longer lists the snoozed or the dismissed entry" "0" "$(grep -c 'A1\|A2' "$P/.swarm/needs-you.md" || true)"
+check "done by a plain member changes nothing" "open" "$(st A3)"
+check "status echo writes info notes only: no instruction reaches the coordinator" "0|3" "$(count cminder_answer)|$(count cminder_info)"
+check "...and says it is not an instruction and no action follows" "3" "$(grep -l 'NOT AN INSTRUCTION' "$IN"/*cminder_info-* | wc -l)"
+check "...the dismissal note names the entry and the status" "1" "$(grep -l 'item A1 .*to dismissed in corpusminder.*dismissed by operator' "$IN"/*cminder_info-* | wc -l)"
+check "...the resume id advanced past the status events" "112" "$(cat "$P/.swarm/cminder-last-event-id")"
+{ nev 120 '{"id":120,"itemId":43,"swarm":"swarm-proj","status":"OPEN","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'
+  nev 121 '{"id":121,"itemId":44,"swarm":"swarm-proj","status":"DONE","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'
+  sev 122 '{"id":122,"itemId":42,"swarm":"swarm-proj","status":"DONE","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'
+  sev 123 '{"id":123,"itemId":43,"swarm":"swarm-proj","status":"DISMISSED","authorUserId":7,"authorForumRole":"FORUM_ADMIN","viaApiClientId":3}'; } > "$SSE"
+rm -rf "$IN"; poll
+check "OPEN un-snoozes (a status event without an event: line is still recognised)" "open" "$(st A2)"
+check "DONE closes the entry as handled" "closed:operator says it is handled" "$(st A3)"
+check "a status for an already-closed entry is ignored (our own done coming back)" "closed:dismissed by operator" "$(st A1)"
+check "a status posted through an API client leaves the entry open" "open" "$(st A2)"
+check "no status event ever lands as an instruction" "0" "$(count cminder_answer)"
+check "no git, worktree or dispatch side effects (nothing but the inbox, the store and its digest changed)" "0" "$(git -C "$P" status --short 2>/dev/null | wc -l)"
+
+# A failing echo-status must not lose the status: resume id stays put, entry stays open, next poll retries.
+printf '%s\n' '{"label":"A4","kind":"todo","title":"Fourth","do":"x `y`","cm_id":45,"done":false}' >> "$P/.swarm/needs-you.jsonl"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$T/bin/failing-needs-you"; chmod +x "$T/bin/failing-needs-you"
+{ sev 130 '{"id":130,"itemId":45,"swarm":"swarm-proj","status":"DONE","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'; } > "$SSE"
+rm -rf "$IN"; NEEDS_YOU_SH="$T/bin/failing-needs-you" poll
+check "echo-status failure: the resume id does not advance past the status event" "123" "$(cat "$P/.swarm/cminder-last-event-id")"
+check "...and the entry stays open" "open" "$(st A4)"
+poll
+check "next poll with a working echo-status retries and closes the entry" "closed:operator says it is handled|130" "$(st A4)|$(cat "$P/.swarm/cminder-last-event-id")"
+
 # issue #1097: the API key must never appear in curl's argv (visible in ps / systemctl status)
 check "calls were made" "1" "$([ -s "$CALLS" ] && echo 1 || echo 0)"
 check "the API key is not in any curl argv" "0" "$(grep -c "secret\|Bearer" "$CALLS" || true)"

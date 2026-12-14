@@ -171,13 +171,18 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # a wake with nothing for the operator gets no reply (coord-handled.sh), and replies
 # cite standing-list items by label instead of re-pasting them. Net of the trimmed
 # Quiet-reply sentence (work: +300, no trim).
+# 2026-12-06 (#1131): coordinator 36800 -> 37000. One line: corpusminder Done/Snooze/Dismiss
+# never merge, only an answer acts. The option and status mechanics live in
+# needs-you.sh --help and docs/cminder-bridge.md, not the prompt.
+# 2026-12-07 (#1135 merge with master): coordinator 37100 -> 37200; master's 37010 bytes + this PR's line = 37118.
 # 2026-12-11 (#1189): chat 5600 -> 5900. One short section: util-pane jobs over a few
 # minutes go through watch-job.sh, never "I'll tell you". The mechanism lives in the script.
-# 2026-12-12 (feat/agy-swarm prompt trim & deduplication, merged with #1169):
+# 2026-12-12 (feat/agy-swarm prompt trim & deduplication, merged with #1169 + #1135):
 # extracted shared operational rules into prompts/coordinator-ops.md (rendered
 # by render-coordinator-prompt.sh for both resident and work modes) and trimmed
-# all 6 prompts ~48% (116.3 KB -> 54.5 KB across budgeted files, including
-# #1169's two-bullet own-app redeploy rule in coordinator-shared.md).
+# all 6 prompts ~48% (116.3 KB -> 54.6 KB across budgeted files, including
+# #1169's two-bullet own-app redeploy rule in coordinator-shared.md and #1131's
+# one-line Corpusminder rule in coordinator.md).
 WORKER_MAX="${WORKER_MD_MAX_BYTES:-15500}"
 COORD_MAX="${COORDINATOR_MD_MAX_BYTES:-5200}"
 OPS_MAX="${COORD_OPS_MD_MAX_BYTES:-16000}"
