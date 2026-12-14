@@ -91,7 +91,7 @@ grep 'watch.bg_violation.*window=coordinator' .swarm/events.log | cut -d' ' -f1 
 **Open-PR migration clash** (exit 6): advisory — first PR to merge keeps the number. Note it in the digest and `requeue.sh` the later PR to renumber now; never hold a merge on it.
 
 **Worker outbox** (oldest first, by `kind:`):
-- `fyi`: fold into digest — except first line `ci-handoff: PR #N head=<sha> risk=<r>`: skip if `gh pr view N --json headRefOid` moved; else check once (never wait): `CONFLICTING` → requeue merge/conflict resolution; else one `gh pr checks N`: all green → `scripts/pr-ready.sh N` (exit 2: BLOCK → already `swarm-hold:review`, requeue worker; review failure → re-run once); red → requeue failing check; pending/unreadable → do nothing (watcher ready-sweep handles green/red). Never ready on remembered CI.
+- `fyi`: fold into digest — except first line `ci-handoff: PR #N head=<sha> risk=<r>`: skip if `gh pr view N --json headRefOid` moved; else check once (never wait): `CONFLICTING` → requeue merge/conflict resolution; else one `gh pr checks N`: all green → `scripts/pr-ready.sh N` (exit 2 = BLOCK or review failure: BLOCK → already `swarm-hold:review`, requeue worker; failure → re-run once); red → requeue failing check; pending/unreadable → do nothing (watcher ready-sweep handles green/red). Never ready on remembered CI.
 - `decision-needed`: decide if in authority, else add to Needs you (unblock parked workers via `requeue.sh`).
 - `brief-draft`: verify scope/guardrails/duplicates, then dispatch or decline with reason.
 - Archive every handled note to `<its-outbox>/processed/`.

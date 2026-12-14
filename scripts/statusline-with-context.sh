@@ -1,18 +1,27 @@
 #!/usr/bin/env bash
 #
-# statusline-with-context.sh — Claude Code statusLine command that shows
-# context-window usage alongside model and cwd. Motivated by the
-# long-lived-coordinator pattern (see docs/advanced-usage.md): a Claude
-# session running for days drifts into the "stupid zone" above ~120k
-# tokens; this surface makes the drift visible at a glance without
-# having to invoke /context.
+# statusline-with-context.sh — Claude Code / Antigravity CLI (agy, experimental)
+# statusLine command that shows context-window usage alongside model and cwd.
+# Motivated by the long-lived-coordinator pattern (see docs/advanced-usage.md):
+# a session running for days drifts into the "stupid zone" above ~120k–200k
+# tokens; this surface makes the drift visible at a glance without having to
+# invoke /context.
 #
-# Install (per-user, in ~/.claude/settings.json):
-#
+# Install (per-user):
+#   Claude Code (~/.claude/settings.json):
 #     {
 #       "statusLine": {
 #         "type": "command",
 #         "command": "/opt/work/llm-swarm-runner/scripts/statusline-with-context.sh"
+#       }
+#     }
+#   Antigravity CLI (~/.gemini/antigravity-cli/settings.json, EXPERIMENTAL):
+#     {
+#       "statusLine": {
+#         "type": "command",
+#         "command": "/opt/work/llm-swarm-runner-agy/scripts/statusline-with-context.sh",
+#         "enabled": true,
+#         "stack_with_default": true
 #       }
 #     }
 #
@@ -81,11 +90,19 @@ model=$(printf '%s' "$input" | jq -r '
 ' 2>/dev/null)
 [ -z "$model" ] && model="?"
 
-# Short model label: strip "claude-" prefix, take first dashed segment.
+# Short model label: for Claude ids, strip "claude-" prefix and take first
+# dashed segment; leave other models (e.g. "Gemini 4 Neon (High)") intact.
 # claude-opus-4-7[1m] → opus
 # claude-sonnet-4-6   → sonnet
-short_model="${model#claude-}"
-short_model="${short_model%%-*}"
+case "$model" in
+    claude-*)
+        short_model="${model#claude-}"
+        short_model="${short_model%%-*}"
+        ;;
+    *)
+        short_model="$model"
+        ;;
+esac
 [ -z "$short_model" ] && short_model="$model"
 
 # --- CWD basename --------------------------------------------------------

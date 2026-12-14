@@ -1227,6 +1227,8 @@ if [ "$SPLIT_WAKE_SKIP" = "0" ] && { ! $session_existed || ! $window_exists || $
     elif [ "$COORD_CMD" = "agy" ]; then
         ENV_VARS="COORDINATOR_HEADLESS=$(printf '%q' "${COORDINATOR_HEADLESS:-0}") "
         [ -n "${COORD_MODEL:-}" ] && ENV_VARS+="COORD_MODEL=$(printf '%q' "$COORD_MODEL") "
+        # EXPERIMENTAL: propagate project-scoped STATUSLINE_PROBE for agy AUTO_COMPACT.
+        ENV_VARS+="STATUSLINE_PROBE=$(printf '%q' "${STATUSLINE_PROBE:-${XDG_RUNTIME_DIR:-/tmp}/claude-statusline-$(basename "$PWD")-coordinator.json}") "
         WRAPPER="$LLM_SWARM_DIR/scripts/coordinator-agy.sh"
         tmux send-keys -t "$SESSION_NAME:coordinator.0" \
             "${ENV_VARS}exec $(printf '%q' "$WRAPPER") $(printf '%q' "$RENDERED_PROMPT_FILE") $(printf '%q' "$TMP_PROMPT")" C-m
