@@ -120,6 +120,44 @@ enqueue() {
         > "$spool/.tmp.$f" 2>/dev/null && mv -f "$spool/.tmp.$f" "$spool/$f.json" || rm -f "$spool/.tmp.$f"
 }
 
+# sidecar_extra <meta.json> -> JSON object of the whitelisted, cleaned sidecar fields (issue #1141):
+# issue, pr (numbers), prs (numbers), headSha (hex), risk (low|medium|high), mergeCommand,
+# title, prUrl, project, repo, and for outbox events kind/taskId/body (body scrubbed, 2000 chars).
+# prUrl is derived from repo + pr when the sidecar has none.
+sidecar_extra() {
+    local sc="$1" out body
+    out="$(jq -c --arg repo "$swarm_repo" --arg proj "$swarm_name" --arg re "$SECRET_RE" '
+        def num: if type == "number" and . == floor and . > 0 then . else empty end;
+        def str($n): if type == "string" and length > 0 and (test($re) | not) then .[0:$n] else empty end;
+        . as $m
+        | {}
+        + ((($m.issue | num) | {issue:.}) // {})
+        + ((($m.pr | num) | {pr:.}) // {})
+        + (if ($m.prs|type) == "array" then {prs:[$m.prs[] | num][0:50]} else {} end)
+        + (if ($m.issues|type) == "array" then {issues:[$m.issues[] | num][0:50]} else {} end)
+        + ((($m.headSha | str(64) | select(test("^[0-9a-fA-F]{7,64}$"))) | {headSha:.}) // {})
+        + ((($m.risk | str(8) | select(. == "low" or . == "medium" or . == "high")) | {risk:.}) // {})
+        + ((($m.mergeCommand | str(300)) | {mergeCommand:.}) // {})
+        + ((($m.title | str(200)) | {title:.}) // {})
+        + ((($m.prUrl | str(300) | select(test("^https://"))) | {prUrl:.}) // {})
+        + ((($m.project | str(100)) | {project:.}) // {})
+        + ((($m.repo | str(100) | select(test("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"))) | {repo:.}) // {})
+        + ((($m.outboxKind | str(40) | select(test("^[a-z_-]+$"))) | {kind:.}) // {})
+        + ((($m.taskId | str(100)) | {taskId:.}) // {})
+        | if (.prUrl // "") == "" and $repo != "" and (.repo // "") == "" and (.pr // null) != null
+          then . + {prUrl: ("https://github.com/" + $repo + "/pull/" + (.pr|tostring))} else . end
+        | if (.prUrl // "") == "" and (.repo // "") != "" and (.pr // null) != null
+          then . + {prUrl: ("https://github.com/" + .repo + "/pull/" + (.pr|tostring))} else . end
+        | . + (if (.project // "") == "" then {project:$proj} else {} end)' "$sc" 2>/dev/null)" || out=""
+    [ -n "$out" ] || out="{}"
+    body="$(jq -r '.outboxBody // empty' "$sc" 2>/dev/null | scrub)"
+    body="${body:0:2000}"
+    if [ -n "$body" ]; then
+        out="$(jq -c --arg b "$body" '. + {body:$b}' <<<"$out")"
+    fi
+    printf '%s' "$out"
+}
+
 iso_mtime() { date -u -d "@$(stat -c %Y "$1")" +%Y-%m-%dT%H:%M:%SZ; }
 
 # ── 1. discover ──────────────────────────────────────────────────────────────
@@ -132,9 +170,25 @@ while IFS= read -r f; do
     mapfile -n "$max_lines" -t lines < "$f"
     text="$(printf '%s\n' "${lines[@]}" | scrub)"
     text="${text:0:4000}"
-    [[ "$text" =~ ([Ii]ssue\ \#|iss-)([0-9]+) ]] && issue="${BASH_REMATCH[2]}" || issue=""
-    [[ "$text" =~ ([Pp][Rr]\ \#|pull/)([0-9]+) ]] && pr="${BASH_REMATCH[2]}" || pr=""
-    enqueue "$base" "$kind" "$(iso_mtime "$f")" "$issue" "$pr" "$text"
+    # issue #1141: a <name>.meta.json sidecar (coord_inbox_write) carries the structured
+    # facts. When present it wins outright: no regex over the text, because the first
+    # "issue #N" in a note is usually a cited issue, not its subject. The note may have
+    # been archived to processed/ while its sidecar stayed in the inbox.
+    sc=""
+    for d in "$(dirname "$f")" "$inbox"; do
+        [ -f "$d/${base%.md}.meta.json" ] && { sc="$d/${base%.md}.meta.json"; break; }
+    done
+    extra="{}"
+    if [ -n "$sc" ] && jq -e 'type == "object"' "$sc" >/dev/null 2>&1; then
+        # scrub only needs to see the free-text fields: drop any whose value looks like a secret.
+        extra="$(sidecar_extra "$sc")"
+        issue="$(jq -r '.issue // empty' <<<"$extra")"; pr="$(jq -r '.pr // empty' <<<"$extra")"
+        extra="$(jq -c 'del(.issue, .pr)' <<<"$extra")"
+    else
+        [[ "$text" =~ ([Ii]ssue\ \#|iss-)([0-9]+) ]] && issue="${BASH_REMATCH[2]}" || issue=""
+        [[ "$text" =~ ([Pp][Rr]\ \#|pull/)([0-9]+) ]] && pr="${BASH_REMATCH[2]}" || pr=""
+    fi
+    enqueue "$base" "$kind" "$(iso_mtime "$f")" "$issue" "$pr" "$text" "$extra"
 done < <(find "$inbox" "$inbox/processed" -maxdepth 1 -name '*.md' -type f -mtime "-$max_age" 2>/dev/null | sort)
 
 # Coordinator wake reports (issue #863): coord-report-record.sh keeps the reply after each
@@ -248,6 +302,8 @@ while IFS= read -r body; do
         *) echo "$(date -u +%FT%TZ) post failed ($code); events stay spooled for the next sweep" >> "$log"; break ;;
     esac
 done < <(ls -tr "$spool"/*.json 2>/dev/null)
+
+find "$inbox" -maxdepth 1 -name '*.meta.json' -type f -mtime +14 -delete 2>/dev/null || true
 
 # Sent markers only need to outlive the discovery window.
 find "$sent" -type f -mtime +14 -delete 2>/dev/null || true
