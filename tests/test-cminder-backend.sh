@@ -64,7 +64,7 @@ NEEDS_YOU_BACKEND=file "$NY" add --check-source operator --background "$BG" --pr
 check "backend=file: no calls either" "0" "$(calls)"
 set +e; NEEDS_YOU_BACKEND=bogus "$NY" render --project "$P" >/dev/null 2>&1; ec=$?; set -e
 check "an unknown backend is refused" "2" "$ec"
-NEEDS_YOU_BACKEND=file "$NY" done A1 --project "$P"
+NEEDS_YOU_BACKEND=file "$NY" done N1 --project "$P"
 
 # ── render closing line, both backends (no contradictory endings) ────────────
 for B in file corpusminder; do
@@ -80,7 +80,7 @@ for B in file corpusminder; do
     out="$("$NY" render --project "$Q")"
     check "$B: open items print exactly one Do now line" "1" "$(grep -c '^Do now:' <<<"$out")"
     check "$B: open items never print Nothing to do / Nothing needed" "0" "$(grep -ciE 'nothing (to do|needed)' <<<"$out" || true)"
-    check "$B: the Do now line names the label only (issue #1016)" "Do now: A1" "$(grep '^Do now:' <<<"$out")"
+    check "$B: the Do now line names the label only (issue #1016)" "Do now: N1" "$(grep '^Do now:' <<<"$out")"
     check "$B: the rendered list passes the reply lint" "" "$("$LINT" <<<"$out" | cut -d: -f1 | paste -sd, -)"
 done
 check "the 2026-11-09 fixture is flagged by the lint" "two-endings" "$("$LINT" < "$FX/incident-contradictory-ending.txt" | cut -d: -f1 | sort -u | paste -sd, -)"
@@ -116,22 +116,22 @@ check "...and the corpusminder id is still kept" "42" "$(jq -r 'select(.title ==
 E="$T/e"; mkdir -p "$E/.swarm"
 "$NY" add --check-source operator --background "$BG" --project "$E" --title "Accept guidance" --do 'Say `accept`' >/dev/null
 : > "$CALLS"
-"$NY" done A1 --resolution "accept all 10" --followup https://github.com/o/ui/issues/213 --followup https://github.com/o/ui/pull/214 --project "$E"
+"$NY" done N1 --resolution "accept all 10" --followup https://github.com/o/ui/issues/213 --followup https://github.com/o/ui/pull/214 --project "$E"
 check "done stores the resolution" "accept all 10" "$(jq -r .resolution "$E/.swarm/needs-you.jsonl")"
 check "done stores both follow-ups" "2" "$(jq -r '.followups | length' "$E/.swarm/needs-you.jsonl")"
 check "PATCH carries resolution and followups in fields" "accept all 10|2" "$(grep -P 'PATCH .*cm.test/api/items/42\t' "$CALLS" | cut -f2 | jq -r '.fields | [.resolution, (.followups | split("\n") | length)] | join("|")')"
 check "the replacing PATCH kept swarm/problem/do (issue #1172)" "Accept guidance|Say \`accept\`|accept all 10" "$(jq -r '.fields | [.problem, .do, .resolution] | join("|")' "$CALLS.item")"
 check "a comment is posted with the follow-up URL" "1" "$(grep 'POST .*cm.test/api/items/42/comments' "$CALLS" | cut -f2 | jq -r .body | grep -c 'issues/213' || true)"
-"$NY" find a1 --project "$E" > "$T/find.out"
+"$NY" find n1 --project "$E" > "$T/find.out"
 check "find shows the resolution" "1" "$(grep -c 'Resolution: accept all 10' "$T/find.out")"
 check "find shows a follow-up" "1" "$(grep -c 'issues/213' "$T/find.out")"
 # PR #1173: a done on an already-closed item attaches --resolution/--followup instead of dropping them
 H="$T/h"; mkdir -p "$H/.swarm"
 "$NY" add --check-source operator --background "$BG" --project "$H" --title "Late answer" --do 'Say `late`' >/dev/null
-"$NY" done A1 --project "$H"
+"$NY" done N1 --project "$H"
 closed_at="$(jq -r .closed "$H/.swarm/needs-you.jsonl")"
 : > "$CALLS"
-set +e; "$NY" done A1 --resolution "ship it" --followup https://github.com/o/ui/issues/300 --project "$H" 2>"$T/err"; ec=$?; set -e
+set +e; "$NY" done N1 --resolution "ship it" --followup https://github.com/o/ui/issues/300 --project "$H" 2>"$T/err"; ec=$?; set -e
 check "late done exits 0" "0" "$ec"
 check "late done stores the resolution on the closed item" "ship it" "$(jq -r .resolution "$H/.swarm/needs-you.jsonl")"
 check "late done stores the follow-up" "https://github.com/o/ui/issues/300" "$(jq -r '.followups | join(",")' "$H/.swarm/needs-you.jsonl")"
@@ -139,19 +139,19 @@ check "late done keeps the original close time" "$closed_at" "$(jq -r .closed "$
 check "late done PATCHes the outcome with fields kept" "ship it|Late answer" "$(grep -P 'PATCH .*cm.test/api/items/42\t' "$CALLS" | cut -f2 | jq -r '.fields | [.resolution, .problem] | join("|")')"
 check "late done posts the comment" "1" "$(grep -c 'POST .*cm.test/api/items/42/comments' "$CALLS")"
 check "late done does not complete the item twice" "0" "$(grep -c '/complete' "$CALLS" || true)"
-"$NY" done a1 --resolution "other answer" --followup https://github.com/o/ui/issues/300 --followup https://github.com/o/ui/pull/301 --project "$H" 2>"$T/err"
+"$NY" done n1 --resolution "other answer" --followup https://github.com/o/ui/issues/300 --followup https://github.com/o/ui/pull/301 --project "$H" 2>"$T/err"
 check "second late done keeps the old resolution" "ship it" "$(jq -r .resolution "$H/.swarm/needs-you.jsonl")"
 check "...warns about it" "1" "$(grep -c 'already has a resolution' "$T/err")"
 check "...and dedupes follow-ups" "2" "$(jq -r '.followups | length' "$H/.swarm/needs-you.jsonl")"
 : > "$CALLS"
-"$NY" done A1 --project "$H" 2>"$T/err"
+"$NY" done N1 --project "$H" 2>"$T/err"
 check "late done with no flags changes nothing and calls nothing" "0" "$(wc -l < "$CALLS")"
 check "...and says already done" "1" "$(grep -c 'already done' "$T/err")"
 # GET fails: no PATCH at all (it could erase fields); the comment still goes out
 G="$T/g"; mkdir -p "$G/.swarm"
 "$NY" add --check-source operator --background "$BG" --project "$G" --title "Keep fields" --do 'Say `keep`' >/dev/null
 : > "$CALLS"
-GETFAIL=1 "$NY" done A1 --resolution "kept" --project "$G" 2>"$T/err"
+GETFAIL=1 "$NY" done N1 --resolution "kept" --project "$G" 2>"$T/err"
 check "GET failure: no PATCH is sent" "0" "$(grep -c 'PATCH' "$CALLS" || true)"
 check "GET failure: the fields on the server are untouched" "Keep fields|Say \`keep\`" "$(jq -r '.fields | [.problem, .do] | join("|")' "$CALLS.item")"
 check "GET failure: the comment is still posted" "1" "$(grep -c 'POST .*cm.test/api/items/42/comments' "$CALLS")"
@@ -159,8 +159,8 @@ check "GET failure: warns" "1" "$(grep -c 'fields were left alone' "$T/err")"
 FAIL=1 "$NY" add --check-source operator --background "$BG" --project "$C" --title "Outage item" --do 'run `x`' >/dev/null 2>"$T/err" && ec=0 || ec=$?
 check "an outage does not fail add" "0" "$ec"
 check "...it warns" "1" "$(grep -c 'corpusminder filing failed' "$T/err")"
-check "...and the item is still in the local list" "A2" "$(labels "$C")"
-FAIL=1 "$NY" done A2 --project "$C" 2>"$T/err"
+check "...and the item is still in the local list" "N2" "$(labels "$C")"
+FAIL=1 "$NY" done N2 --project "$C" 2>"$T/err"
 check "an outage does not fail done; the item closes locally" "" "$(labels "$C")"
 
 # ── issue #1131: structured answer options ──────────────────────────────────
