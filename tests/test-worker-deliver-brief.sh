@@ -67,7 +67,7 @@ for fn in worker_pane_state worker_pane_busy worker_pane_composer_text worker_de
           is_own_worktree_dir own_wt_dir_for_issue worker_deliver_composer_stall_clear \
           worker_deliver_record_composer_stall worker_deliver_record_shell_stall coord_inbox_write \
           worker_deliver_terminal_stall_clear worker_deliver_record_terminal_stall \
-          worker_deliver_gave_up_stall_clear worker_deliver_record_gave_up_stall worker_deliver_hard_restart; do
+          worker_deliver_gave_up_stall_clear worker_deliver_record_gave_up_stall worker_deliver_hard_restart worker_deliver_listener_busy; do
     body="$(extract_fn "$fn")"
     [ -n "$body" ] || red "could not extract function '$fn' from $WATCH — has it been renamed?"
     eval "$body"
@@ -83,6 +83,7 @@ WORKER_AUTO_DELIVER=1
 WORKER_COMPACT_BUSY_PATTERN='\(esc to interrupt\)|Press Ctrl-C again to .xit|Compacting conversation'
 WORKER_DELIVER_POLL_SECS=1
 WORKER_DELIVER_END_TIMEOUT_SECS=10
+WORKER_DELIVER_LISTENER_WAIT_SECS=20   # issue #1145
 WORKER_DELIVER_BACKOFF_SECS=600
 WORKER_DELIVER_MAX_FAILURES=3
 WORKER_DELIVER_HARD_RESTART_AFTER=99   # issue #941: keep these tests on the /quit-only path
@@ -597,6 +598,7 @@ chmod +x "$FAKE_REPL"
 
 DRY_RUN=0
 WORKER_DELIVER_END_TIMEOUT_SECS=10
+WORKER_DELIVER_LISTENER_WAIT_SECS=20   # issue #1145
 WORKER_DELIVER_POLL_SECS=1
 : > "$EVENTS_LOG"
 rm -f "$INBOX_DIR"/*.md "$PROCESSING_DIR"/*.md
@@ -1593,9 +1595,62 @@ check "claimed before kill: skip logged with reason=claimed_before_kill" "logged
 check "claimed before kill: no hard_restart event" "0" "$(grep -cF 'worker.deliver.hard_restart ' "$EVENTS_LOG")"
 WORKER_DELIVER_HARD_RESTART_AFTER=99
 WORKER_DELIVER_END_TIMEOUT_SECS=10
+WORKER_DELIVER_LISTENER_WAIT_SECS=20   # issue #1145
 
 rm -f "$INBOX_DIR"/*.md "$PROCESSING_DIR"/*.md "$STATUS_DIR"/*.json "$WT_DIR/.swarm/sidelined"
 DRY_RUN=1
 
+
+heading "Test 17: issue #1145 — /quit that frees the pane but the listener is still busy (acceptance check running) must keep waiting, never time out or hard-restart"
+WORKER_DELIVER_HARD_RESTART=0
+WORKER_DELIVER_END_TIMEOUT_SECS=2
+WORKER_DELIVER_POLL_SECS=1
+unset 'WORKER_DELIVER_LAST_FAIL[42]' 'WORKER_DELIVER_FAIL_COUNT[42]' 'WORKER_DELIVER_GAVE_UP[42]'
+tmux kill-window -t "$SESSION_NAME:$WIN" 2>/dev/null || true
+tmux new-window -d -t "$SESSION_NAME" -n "$WIN"
+CLAIM17="$STATUS_DIR/t17.check-claim"
+BRIEF17="$INBOX_DIR/20261208-000000-42.md"
+REPL17="$TEST_DIR/fake-repl-17.sh"
+cat > "$REPL17" <<'REPL'
+#!/usr/bin/env bash
+# On /quit: the "listener" starts its acceptance check (claim dir) and exits claude.
+echo 'sonnet · wt-issue-42 · ctx: 20k/1M (2%)'; printf '❯ \n'
+while IFS= read -r line; do
+    [ "$line" = "/quit" ] && { mkdir -p "$1"; exit 0; }
+done
+REPL
+chmod +x "$REPL17"
+rm -f "$INBOX_DIR"/*.md "$PROCESSING_DIR"/*.md; rm -rf "$CLAIM17"; : > "$EVENTS_LOG"
+echo "brief behind a slow check" > "$BRIEF17"
+set_current_task "t17" "ready-for-review"
+tmux send-keys -t "$SESSION_NAME:$WIN" C-c
+sleep 0.3
+# claude exits, then the "check" runs 5 s (> END_TIMEOUT 2 s), then the brief is claimed.
+tmux send-keys -t "$SESSION_NAME:$WIN" "clear; bash -c 'exec -a claude bash $REPL17 $CLAIM17'; sleep 5; mv $BRIEF17 $PROCESSING_DIR/; rmdir $CLAIM17" Enter
+check_eventually "fake REPL foreground -> cli" "cli" "worker_pane_state '$WIN'"
+DRY_RUN=0 maybe_worker_deliver_brief "$WIN"
+check "brief claimed after the slow check" "absent" "$([ -e "$BRIEF17" ] && echo present || echo absent)"
+check "worker.deliver.extend logged once" "1" "$(grep -c 'worker.deliver.extend' "$EVENTS_LOG")"
+check "no worker.deliver.timeout" "0" "$(grep -c 'worker.deliver.timeout' "$EVENTS_LOG")"
+check "worker.deliver.ok logged" "1" "$(grep -c 'worker.deliver.ok' "$EVENTS_LOG")"
+
+# 17b: pure helper — claim present/absent/stale; hard restart declines while a check runs.
+mkdir -p "$CLAIM17"
+rc=0; worker_deliver_listener_busy "$WIN" "$WT_DIR" claims_only || rc=$?
+check "listener_busy true with a fresh claim" "0" "$rc"
+touch -d '2 hours ago' "$CLAIM17"
+rc=0; worker_deliver_listener_busy "$WIN" "$WT_DIR" claims_only || rc=$?
+check "stale claim does not count as busy" "1" "$rc"
+touch "$CLAIM17"
+WORKER_DELIVER_HARD_RESTART=1
+: > "$EVENTS_LOG"
+rc=0; worker_deliver_hard_restart 42 "$WT_DIR" "20261208-000000-42.md" || rc=$?
+check "hard restart declined while a check-claim is active" "1" "$rc"
+check "skip logged with reason=listener_busy" "1" "$(grep -c 'reason=listener_busy' "$EVENTS_LOG")"
+rm -rf "$CLAIM17"
+WORKER_DELIVER_HARD_RESTART=0
+WORKER_DELIVER_END_TIMEOUT_SECS=10
+WORKER_DELIVER_POLL_SECS=1
+rm -f "$INBOX_DIR"/*.md "$PROCESSING_DIR"/*.md "$STATUS_DIR"/*.json "$WT_DIR/.swarm/sidelined"
 echo
 green "All $PASS checks passed."
