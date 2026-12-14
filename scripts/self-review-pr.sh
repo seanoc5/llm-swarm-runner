@@ -77,8 +77,8 @@
 #             Every excluded file is named (path, bytes, lines) in the
 #             review prompt and in the printed/posted verdict. Nothing is
 #             truncated: a file is either in the prompt whole or listed.
-#   SELF_REVIEW_CMD selects claude or codex; defaults to WORKER_CMD when
-#             it is codex, otherwise claude for compatibility.
+#   SELF_REVIEW_CMD selects claude, codex, or agy; defaults to WORKER_CMD when
+#             it is codex or agy, otherwise claude for compatibility.
 #   SELF_REVIEW_UNSET_API_KEY=1  run `claude -p` under `env -u
 #             ANTHROPIC_API_KEY`, so the review uses the claude.ai login
 #             instead of an exhausted/unrelated API key a project .envrc
@@ -112,10 +112,12 @@ ACTOR="worker"
 NONBLOCKING_FOLLOWUP=""
 MODEL="${SELF_REVIEW_MODEL:-}"
 REVIEW_CMD="${SELF_REVIEW_CMD:-claude}"
-if [ -z "${SELF_REVIEW_CMD:-}" ] && [ "${WORKER_CMD:-}" = "codex" ]; then
-    REVIEW_CMD=codex
+if [ -z "${SELF_REVIEW_CMD:-}" ]; then
+    case "${WORKER_CMD:-}" in
+        codex|agy) REVIEW_CMD="$WORKER_CMD" ;;
+    esac
 fi
-if [ "$REVIEW_CMD" = "codex" ]; then
+if [ "$REVIEW_CMD" = "codex" ] || [ "$REVIEW_CMD" = "agy" ]; then
     MODEL="${SELF_REVIEW_MODEL:-${WORKER_MODEL:-}}"
 fi
 while [ $# -gt 0 ]; do
@@ -180,7 +182,7 @@ fi
 [ -r "$SKILL" ] || { echo "ERROR: skill prompt not readable: $SKILL" >&2; exit 1; }
 command -v gh >/dev/null 2>&1 || { echo "ERROR: gh required" >&2; exit 1; }
 case "$REVIEW_CMD" in
-    claude|codex) ;;
+    claude|codex|agy) ;;
     *) echo "ERROR: unsupported SELF_REVIEW_CMD: $REVIEW_CMD" >&2; exit 1 ;;
 esac
 command -v "$REVIEW_CMD" >/dev/null 2>&1 || { echo "ERROR: $REVIEW_CMD CLI required" >&2; exit 1; }
@@ -324,23 +326,32 @@ cleanup_review() {
 }
 trap cleanup_review EXIT
 if [ -n "$HEAD_SHA" ]; then
-    if ! git -C "$REPO_ROOT" cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null; then
-        # Unattended: never prompt for credentials, and bound the wait so a
-        # slow network cannot hang the review. Failure falls through to the
-        # existing worktree-add fallback below, which warns again if it fails.
-        if ! GIT_TERMINAL_PROMPT=0 timeout "${SELF_REVIEW_FETCH_TIMEOUT:-60}" \
-            git -C "$REPO_ROOT" fetch --quiet origin "pull/$PR/head" >/dev/null 2>&1; then
-            echo "self-review: WARNING — could not fetch PR #$PR head ${HEAD_SHA:0:7} from origin (failed or timed out after ${SELF_REVIEW_FETCH_TIMEOUT:-60}s); using local objects only" >&2
-        fi
-    fi
-    _wt="$(mktemp -d -t swarm-review-head-XXXXXX)"
-    if git -C "$REPO_ROOT" worktree add --quiet --detach "$_wt" "$HEAD_SHA" >/dev/null 2>&1; then
-        HEAD_WT="$_wt"
-        HEAD_NOTE="Repository files: a checkout of PR #$PR at head $HEAD_SHA is at $HEAD_WT. Read files there. Do not read any other checkout of this repository: it may not be at the PR head."
+    _cur_head="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || true)"
+    if [ "$_cur_head" = "$HEAD_SHA" ] && git -C "$REPO_ROOT" diff-index --quiet HEAD -- 2>/dev/null; then
+        # Already cleanly checked out at the exact PR head (normal case inside a
+        # worker container whose parent .git is read-only; diff-index ignores
+        # untracked .swarm/ state). Skip creating a throwaway worktree so
+        # `git worktree add` never fails on ro .git.
+        HEAD_NOTE="Repository files: $REPO_ROOT is already a clean checkout of PR #$PR at head $HEAD_SHA. Read files there."
     else
-        rm -rf "$_wt"
-        echo "self-review: WARNING — could not check out PR head ${HEAD_SHA:0:7}; reviewing against $REPO_ROOT, which may not be at the PR head" >&2
-        HEAD_NOTE="Repository files: the PR head ${HEAD_SHA:-<unknown>} could NOT be checked out. Files under $REPO_ROOT may be stale and may not match the PR. Rely on the diff, and say so in the review for any claim you could not verify at the head."
+        if ! git -C "$REPO_ROOT" cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null; then
+            # Unattended: never prompt for credentials, and bound the wait so a
+            # slow network cannot hang the review. Failure falls through to the
+            # existing worktree-add fallback below, which warns again if it fails.
+            if ! GIT_TERMINAL_PROMPT=0 timeout "${SELF_REVIEW_FETCH_TIMEOUT:-60}" \
+                git -C "$REPO_ROOT" fetch --quiet origin "pull/$PR/head" >/dev/null 2>&1; then
+                echo "self-review: WARNING — could not fetch PR #$PR head ${HEAD_SHA:0:7} from origin (failed or timed out after ${SELF_REVIEW_FETCH_TIMEOUT:-60}s); using local objects only" >&2
+            fi
+        fi
+        _wt="$(mktemp -d -t swarm-review-head-XXXXXX)"
+        if git -C "$REPO_ROOT" worktree add --quiet --detach "$_wt" "$HEAD_SHA" >/dev/null 2>&1; then
+            HEAD_WT="$_wt"
+            HEAD_NOTE="Repository files: a checkout of PR #$PR at head $HEAD_SHA is at $HEAD_WT. Read files there. Do not read any other checkout of this repository: it may not be at the PR head."
+        else
+            rm -rf "$_wt"
+            echo "self-review: WARNING — could not check out PR head ${HEAD_SHA:0:7}; reviewing against $REPO_ROOT, which may not be at the PR head" >&2
+            HEAD_NOTE="Repository files: the PR head ${HEAD_SHA:-<unknown>} could NOT be checked out. Files under $REPO_ROOT may be stale and may not match the PR. Rely on the diff, and say so in the review for any claim you could not verify at the head."
+        fi
     fi
 else
     echo "self-review: WARNING — PR head unreadable; reviewing against $REPO_ROOT, which may not be at the PR head" >&2
@@ -482,6 +493,45 @@ if [ "$REVIEW_CMD" = "codex" ]; then
         exit 1
     fi
     REVIEW="$(cat "$REVIEW_FILE")"
+elif [ "$REVIEW_CMD" = "agy" ]; then
+    # Stream the payload over stdin (stream-json) so large PR diffs never hit
+    # Linux's 128 KB per-argv limit. Run from a scratch dir with read-only
+    # --settings (no --dangerously-skip-permissions; writes denied, read-only
+    # inspection commands allowed). Note: in agy headless mode, any unallowed
+    # run_command aborts the turn with response="" and denied_actions — so
+    # allow common read-only git/file commands and instruct the reviewer to
+    # prefer built-in file tools (view_file, grep_search, find_by_name, list_dir).
+    command -v jq >/dev/null 2>&1 || { echo "ERROR: jq required for agy self-review" >&2; exit 1; }
+    SCRATCH="$(mktemp -d -t swarm-review-scratch-XXXXXX)"
+    REVIEW_FILE="$(mktemp -t swarm-review-XXXXXX.jsonl)"
+    : "${GH_REPO:=$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null || true)}"
+    [ -z "$GH_REPO" ] || export GH_REPO
+    AGY_REVIEW_SETTINGS='{"permissions":{"allow":["command(gh pr diff)","command(git log)","command(git show)","command(git diff)","command(git status)","command(ls)","command(rg)","command(grep)","command(wc)","command(head)","command(tail)","command(cat)","command(nl)","command(find)"],"deny":["write_file","edit_file","write_to_file","replace_file_content","multi_replace_file_content","sed_file"]}}'
+    if ! { review_payload; printf '\n--- TOOL NOTE ---\nPrefer built-in read tools (view_file, grep_search, find_by_name, list_dir) over shell commands; unallowed shell commands abort headless agy with empty output.\n'; } \
+            | jq -Rsc '{event:"user", message:{content:.}}' \
+            | (cd "$SCRATCH" && agy "${MODEL_OPTS[@]}" --disable-slash-commands \
+                --settings "$AGY_REVIEW_SETTINGS" --add-dir "${HEAD_WT:-$REPO_ROOT}" \
+                --input-format stream-json --output-format stream-json) > "$REVIEW_FILE"; then
+        echo "--- agy review output (last 20 lines) ---" >&2
+        tail -n 20 "$REVIEW_FILE" >&2
+        echo "---" >&2
+        echo "ERROR: agy review invocation failed" >&2
+        exit 1
+    fi
+    AGY_RESULT_LINE="$(grep -F '"event":"result"' "$REVIEW_FILE" 2>/dev/null | tail -n 1 || true)"
+    AGY_STATUS="$(printf '%s' "$AGY_RESULT_LINE" | jq -r '.result.status // ""' 2>/dev/null || true)"
+    if [ "$AGY_STATUS" != "SUCCESS" ]; then
+        echo "--- agy review result ---" >&2
+        printf '%s\n' "${AGY_RESULT_LINE:-<no result event>}" >&2
+        echo "---" >&2
+        echo "ERROR: agy review did not succeed (status=${AGY_STATUS:-missing})" >&2
+        exit 1
+    fi
+    REVIEW="$(printf '%s' "$AGY_RESULT_LINE" | jq -r '.result.response // ""')"
+    if [ -z "$REVIEW" ]; then
+        AGY_DENIED="$(printf '%s' "$AGY_RESULT_LINE" | jq -c '.result.denied_actions // empty' 2>/dev/null || true)"
+        [ -z "$AGY_DENIED" ] || echo "ERROR: agy review produced empty response due to denied_actions: $AGY_DENIED" >&2
+    fi
 else
     # ANTHROPIC_API_KEY, when set, outranks the claude.ai login. Optionally
     # drop it for this call (#673).

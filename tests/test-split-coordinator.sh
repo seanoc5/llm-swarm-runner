@@ -111,19 +111,27 @@ for m in work chat resident; do
 done
 set +e; "$RENDER" bogus >/dev/null 2>&1; rc=$?; set -e
 check "unknown mode -> exit 2" "2" "$rc"
-sed "s|{{LLM_SWARM_DIR}}|$ROOT|g" "$ROOT/prompts/coordinator.md" | cmp -s - "$T/render-resident.md" && got=same || got=differs
-check "resident render is coordinator.md, byte for byte" "same" "$got"
-for m in work chat; do
+# Resident mode composes coordinator.md + coordinator-ops.md + coordinator-shared.md
+# (deduplicating the operational and shared rules across resident and work runs).
+{
+    sed "s|{{LLM_SWARM_DIR}}|$ROOT|g" "$ROOT/prompts/coordinator.md"
+    printf '\n---\n\n'
+    sed "s|{{LLM_SWARM_DIR}}|$ROOT|g" "$ROOT/prompts/coordinator-ops.md"
+    printf '\n---\n\n'
+    sed "s|{{LLM_SWARM_DIR}}|$ROOT|g" "$ROOT/prompts/coordinator-shared.md"
+} | cmp -s - "$T/render-resident.md" && got=same || got=differs
+check "resident render composes coordinator.md + coordinator-ops.md + coordinator-shared.md" "same" "$got"
+for m in resident work chat; do
     grep -qF 'Talking to workers' "$T/render-$m.md" && grep -qF 'Report grammar (BLUF)' "$T/render-$m.md" && got=yes || got=no
     check "$m prompt carries the shared rules" "yes" "$got"
 done
-check "shared rules exist in exactly one file" "1" "$(grep -lF '## Talking to workers' "$ROOT"/prompts/coordinator-*.md | wc -l | tr -d ' ')"
+check "shared rules exist in exactly one file" "1" "$(grep -lF '## Talking to workers' "$ROOT"/prompts/coordinator*.md | wc -l | tr -d ' ')"
+check "operational rules exist in exactly one file" "1" "$(grep -lF '## Initial Startup Checklist' "$ROOT"/prompts/coordinator*.md | wc -l | tr -d ' ')"
 
-# Every coordinator.md section is still homed in a split file (or renamed).
-# A heading added to coordinator.md without a home would be silently
-# missing from split mode, so this fails until it is placed.
+# Every rendered resident section is still homed in a split file (or renamed).
+# A heading added to resident without a home would be silently missing from
+# split mode, so this fails until it is placed.
 declare -A RENAMED=(
-    ["Every wake: sweep"]="Every run: sweep"
     ["Ongoing Monitoring"]="Status requests"
     ["Wake digest"]="Run output"
     ["When the user hits a merge conflict"]="Follow-ups and conflicts"
@@ -132,21 +140,16 @@ missing=""
 while IFS= read -r h; do
     want="${RENAMED[$h]:-$h}"
     # no pipe: grep -q exits on first match, and under pipefail a SIGPIPE to cat reads as a miss
-    grep -qxF -e "## $want" -e "### $want" "$ROOT"/prompts/coordinator-{shared,work,chat}.md || missing+="[$h] "
-done < <(awk '/^```/ {f = !f} !f && /^#{2,3} / {sub(/^#+ /, ""); print}' "$ROOT/prompts/coordinator.md")
-check "every coordinator.md section has a home in the split prompts" "" "$missing"
+    grep -qxF -e "## $want" -e "### $want" "$ROOT"/prompts/coordinator-{ops,shared,work,chat}.md || missing+="[$h] "
+done < <(awk '/^```/ {f = !f} !f && /^#{2,3} / {sub(/^#+ /, ""); print}' "$T/render-resident.md")
+check "every resident section has a home in the split prompts" "" "$missing"
 
-W="$ROOT/prompts/coordinator-work.md"
-# Headings alone are not enough (issue #779): the sweep section of coordinator.md
-# also carries bold-led rules and a script block, and the work prompt dropped
-# the watcher-check.sh line and the Dead watcher rule without any heading
-# changing. Every sweep script and every bold rule lead must survive in the
-# work prompt.
+# Both resident and work renders carry the same sweep section from coordinator-ops.md.
 sweep_of() {   # <file> <heading>: the body of one "## heading" section
     awk -v h="## $2" '$0 == h {f = 1; next} /^## / {f = 0} f' "$1"
 }
-RES_SWEEP="$(sweep_of "$ROOT/prompts/coordinator.md" "Every wake: sweep")"
-WORK_SWEEP="$(sweep_of "$ROOT/prompts/coordinator-work.md" "Every run: sweep")"
+RES_SWEEP="$(sweep_of "$T/render-resident.md" "Every wake: sweep")"
+WORK_SWEEP="$(sweep_of "$T/render-work.md" "Every wake: sweep")"
 check "sweep section found in both prompts" "yes" "$([ -n "$RES_SWEEP" ] && [ -n "$WORK_SWEEP" ] && echo yes || echo no)"
 lost=""
 while IFS= read -r s; do
@@ -155,8 +158,8 @@ done < <(grep -oE 'scripts/[A-Za-z0-9_.-]+\.sh' <<<"$RES_SWEEP" | sed 's|scripts
 while IFS= read -r lead; do
     grep -qF "**$lead" <<<"$WORK_SWEEP" || lost+="[rule $lead] "
 done < <(grep -oE '^\*\*[^*]+\*\*' <<<"$RES_SWEEP" | sed -E 's/^\*\*//; s/\*\*$//; s/ \(.*//; s/:.*//' | sort -u)
-check "work prompt sweep keeps every sweep script and bold rule of coordinator.md" "" "$lost"
-grep -q 'NOT running' "$W" && grep -q 'NOT running' "$ROOT/prompts/coordinator-chat.md" && got=yes || got=no
+check "work prompt sweep keeps every sweep script and bold rule of resident" "" "$lost"
+grep -q 'NOT running' "$T/render-work.md" && grep -q 'NOT running' "$ROOT/prompts/coordinator-chat.md" && got=yes || got=no
 check "work and chat prompts both say what to do with the dead-watcher WARN" "yes" "$got"
 grep -q 'scripts/watcher-check.sh "\$PWD"' "$ROOT/prompts/coordinator-chat.md" && grep -q 'watcher-check.sh "\$PWD"' "$ROOT/docs/split-coordinator.md" && got=yes || got=no
 check "issue #781: chat prompt has hook-less sessions run watcher-check.sh, and the docs say so" "yes" "$got"

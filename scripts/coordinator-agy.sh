@@ -18,6 +18,10 @@ fi
 
 SYSTEM_PROMPT_FILE="${1:?missing coordinator prompt file}"
 INITIAL_PROMPT_FILE="${2:?missing request file}"
+# EXPERIMENTAL: project-scoped statusLine probe path (mirrors coordinator-claude.sh).
+# scripts/statusline-with-context.sh dumps agy's statusLine JSON here so
+# coordinator-watch.sh's AUTO_COMPACT can read context_window.{total_input_tokens,context_window_size}.
+export STATUSLINE_PROBE="${STATUSLINE_PROBE:-${XDG_RUNTIME_DIR:-/tmp}/claude-statusline-$(basename "$PWD")-coordinator.json}"
 ARGS=(--dangerously-skip-permissions)
 [ -n "${COORD_MODEL:-}" ] && ARGS+=(--model "$COORD_MODEL")
 if [ "${COORDINATOR_HEADLESS:-0}" = "1" ]; then

@@ -24,15 +24,16 @@ for f in worker.md worker-bare.md; do
     green "$f: ci-handoff worker side present, no ci-wait instruction"
 done
 
-for f in coordinator.md coordinator-work.md; do
-    grep -qF 'ci-handoff: PR #N head=<sha> risk=<r>' "$P/$f" || red "$f lacks ci-handoff handling"
-    grep -q 'gh pr checks N' "$P/$f" || red "$f ci-handoff lacks the single gh pr checks"
-    grep -q 'never wait' "$P/$f" || red "$f ci-handoff lost never-wait"
-    grep -qE 'ci-wait(\.sh)? N' "$P/$f" && red "$f ci-handoff still runs ci-wait.sh"
-    grep -q 'pr-ready\.sh N' "$P/$f" || red "$f ci-handoff does not run pr-ready.sh"
-    grep -q 'BLOCK or review failure' "$P/$f" || red "$f lost the pr-ready exit-2 BLOCK-or-review-failure clause"
-    grep -q 'Never ready on remembered CI' "$P/$f" || red "$f lost the #473 never-remembered-CI rule"
-    green "$f: coordinator checks CI once and readies with pr-ready.sh"
+for mode in resident work; do
+    _rendered="$("$ROOT/scripts/render-coordinator-prompt.sh" "$mode" "$ROOT")"
+    grep -qF 'ci-handoff: PR #N head=<sha> risk=<r>' <<<"$_rendered" || red "rendered $mode prompt lacks ci-handoff handling"
+    grep -q 'gh pr checks N' <<<"$_rendered" || red "rendered $mode prompt ci-handoff lacks the single gh pr checks"
+    grep -q 'never wait' <<<"$_rendered" || red "rendered $mode prompt ci-handoff lost never-wait"
+    grep -qE 'ci-wait(\.sh)? N' <<<"$_rendered" && red "rendered $mode prompt ci-handoff still runs ci-wait.sh"
+    grep -q 'pr-ready\.sh N' <<<"$_rendered" || red "rendered $mode prompt ci-handoff does not run pr-ready.sh"
+    grep -q 'BLOCK or review failure' <<<"$_rendered" || red "rendered $mode prompt lost the pr-ready exit-2 BLOCK-or-review-failure clause"
+    grep -q 'Never ready on remembered CI' <<<"$_rendered" || red "rendered $mode prompt lost the #473 never-remembered-CI rule"
+    green "rendered $mode prompt: coordinator checks CI once and readies with pr-ready.sh"
 done
 
 # Issue #945: the conflict brief and pr-ready.sh must not tell workers to wait

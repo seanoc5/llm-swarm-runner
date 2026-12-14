@@ -6,14 +6,16 @@
 # Needs: tmux on PATH. Callers under `set -e -o pipefail` are fine.
 
 # Default busy-pane pattern (spinner hint, exit-confirm, token ticker, queued-
-# input hint, compaction). coordinator-watch.sh's AUTO_COMPACT_BUSY_PATTERN and
+# input hint, compaction; plus experimental agy footer "esc to cancel").
+# coordinator-watch.sh's AUTO_COMPACT_BUSY_PATTERN and
 # WORKER_COMPACT_BUSY_PATTERN default to it; pass it to coord_pane_busy_visible.
-PANE_BUSY_PATTERN_DEFAULT='\(esc to interrupt\)|Press Ctrl-C again to .xit|· ↓ [0-9.,]+k? tokens|Press up to edit queued messages|Compacting conversation'
+PANE_BUSY_PATTERN_DEFAULT='\(esc to interrupt\)|Press Ctrl-C again to .xit|· ↓ [0-9.,]+k? tokens|Press up to edit queued messages|Compacting conversation|^[[:space:]]*esc to cancel([[:space:]][[:space:]]+|$)'
 
 # Chrome patterns (moved verbatim from coordinator-watch.sh; the header
 # comments there still describe the incidents behind them).
+# Experimental agy footer: "? for shortcuts  ..." / "esc to cancel  ..."
 COMPACT_COMPOSER_CHROME_PATTERN="${COMPACT_COMPOSER_CHROME_PATTERN:-^※ recap:|^[[:space:]]*(✻|✶)[[:space:]]*(Considering…|Sautéed for|Cooked for|Baked for|Simmered for|Brewed for|Crunched for)?|/clear to save [0-9.]+k tokens}"
-COMPACT_FOOTER_PATTERN="${COMPACT_FOOTER_PATTERN:-^[[:space:]]*(⏵⏵|⏸)[[:space:]]|^[[:space:]]*([0-9]+ shells?|[0-9]+ background tasks?|← ([0-9]+|for) agents?)([[:space:]]*·[[:space:]]*([0-9]+ shells?|[0-9]+ background tasks?|← ([0-9]+|for) agents?))*[[:space:]]*\$}"
+COMPACT_FOOTER_PATTERN="${COMPACT_FOOTER_PATTERN:-^[[:space:]]*(⏵⏵|⏸)[[:space:]]|^[[:space:]]*([0-9]+ shells?|[0-9]+ background tasks?|← ([0-9]+|for) agents?)([[:space:]]*·[[:space:]]*([0-9]+ shells?|[0-9]+ background tasks?|← ([0-9]+|for) agents?))*[[:space:]]*\$|^[[:space:]]*(\? for shortcuts|esc to cancel)([[:space:]][[:space:]]+|\$)}"
 
 # compact_last_pane_line <tmux-target>
 #
@@ -84,7 +86,7 @@ compact_last_pane_line() {
     # (2026-10-27) The footer drops "(shift+tab to cycle)" while background
     # shells or agents run — see COMPACT_FOOTER_PATTERN's header comment.
     printf '%s\n' "$clean" \
-        | LC_ALL=C grep -vE "ctx: [0-9]+[kM]?/[0-9]+[kM]?[[:space:]]*\([0-9]+%\)|\(shift\+tab to cycle\)|^[[:space:]]*[─╭╮╰╯│]+[[:space:]]*\$|$COMPACT_COMPOSER_CHROME_PATTERN|$COMPACT_FOOTER_PATTERN" \
+        | LC_ALL=C grep -vE "ctx: [0-9]+[kM]?/[0-9]+[kM]?[[:space:]]*\([0-9]+%\)|^[[:space:]]*(─)+[[:space:]]*ctx [0-9.,]+[kM%]?(/[0-9.,]+[kM]?)?[[:space:]]*(─)*[[:space:]]*\$|\(shift\+tab to cycle\)|^[[:space:]]*[─╭╮╰╯│]+[[:space:]]*\$|$COMPACT_COMPOSER_CHROME_PATTERN|$COMPACT_FOOTER_PATTERN" \
         | sed -e '/^[[:space:]]*$/d' -e 's/^[[:space:]]*[❯>│|╭╮╰╯─]*[[:space:]]*//' -e 's/[[:space:]]*[│|╭╮╰╯─]*[[:space:]]*$//' | tail -1 || true
 }
 

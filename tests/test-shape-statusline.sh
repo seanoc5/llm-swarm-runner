@@ -107,6 +107,23 @@ printf '%s' '{"model":"claude-sonnet-5"}' | "$STATUSLINE" >/dev/null
 green "probe written to per-user path $EXPECTED_PROBE; shared /tmp path untouched"
 
 # ============================================================================
+heading "Test 8: Antigravity CLI (agy) payload (experimental)"
+# ============================================================================
+AGY_PROBE="$TEST_DIR/runtime/agy-coord-probe.json"
+out=$(printf '%s' '{"product":"antigravity","model":{"id":"Gemini 4 Neon (High)","display_name":"Gemini 4 Neon (High)","effort":"high"},"workspace":{"current_dir":"/opt/work/llm-swarm-runner"},"context_window":{"total_input_tokens":185000,"total_output_tokens":12000,"context_window_size":500000,"used_percentage":37.0}}' \
+    | STATUSLINE_PROBE="$AGY_PROBE" "$STATUSLINE" 2>"$TEST_DIR/stderr.log") && rc=0 || rc=$?
+[ "$rc" -eq 0 ] || red "agy payload: expected exit 0, got $rc (stderr: $(cat "$TEST_DIR/stderr.log"))"
+case "$out" in
+    *"Gemini 4 Neon (High)"*"llm-swarm-runner"*"185k/500k (37%)"*)
+        green "agy payload rendered cleanly ($out)" ;;
+    *)
+        red "agy payload: unexpected output ($out)" ;;
+esac
+[ -f "$AGY_PROBE" ] || red "agy payload: expected probe at $AGY_PROBE"
+grep -q '"total_input_tokens":185000' "$AGY_PROBE" || red "agy payload: probe missing total_input_tokens"
+green "agy payload dumped to STATUSLINE_PROBE ($AGY_PROBE)"
+
+# ============================================================================
 heading "All statusline shape tests passed"
 # ============================================================================
 green "never-fail contract (valid/zero/string-total/empty/malformed/no-jq) + per-user probe path"

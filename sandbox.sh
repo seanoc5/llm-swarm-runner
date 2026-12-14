@@ -227,6 +227,35 @@ if [ -d "$HOME/.gemini" ]; then
     done
 fi
 
+# Host Antigravity CLI (agy) binary + OAuth token (mirrors worker Claude #742).
+# Mounting the host agy binary read-only keeps worker containers on the same
+# agy release (and Gemini 4 model catalog) without rebuilding the 7+ GB image.
+# Prefer Antigravity OAuth when present on the host unless AGY_USE_API_KEY=1
+# (mirrors COORDINATOR_USE_API_KEY=0 for Claude Max). Staged read-only under
+# /run/ and copied into the container's writable ~/.gemini tmpfs by entrypoint.sh
+# so parallel workers never race writing the host token file.
+AGY_HAS_OAUTH=0
+if [ "${SANDBOX_HOST_AGY:-1}" != "0" ]; then
+    _agy_bin="$(command -v agy 2>/dev/null || true)"
+    [ -n "$_agy_bin" ] && _agy_bin="$(readlink -f "$_agy_bin" 2>/dev/null || true)"
+    if [ -n "$_agy_bin" ] && [ -f "$_agy_bin" ] && [ -x "$_agy_bin" ]; then
+        MOUNTS+=(-v "$_agy_bin:/usr/local/bin/agy:ro")
+    fi
+    unset _agy_bin
+fi
+_sandbox_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -x "$_sandbox_dir/entrypoint.sh" ]; then
+    MOUNTS+=(-v "$_sandbox_dir/entrypoint.sh:/usr/local/bin/entrypoint.sh:ro")
+fi
+unset _sandbox_dir
+if [ "${AGY_USE_API_KEY:-0}" != "1" ] && [ -r "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" ]; then
+    AGY_HAS_OAUTH=1
+    MOUNTS+=(-v "$HOME/.gemini/antigravity-cli/antigravity-oauth-token:/run/agy-oauth-token:ro")
+    if [ -r "$HOME/.gemini/antigravity-cli/jetski_state.pbtxt" ]; then
+        MOUNTS+=(-v "$HOME/.gemini/antigravity-cli/jetski_state.pbtxt:/run/agy-jetski-state:ro")
+    fi
+fi
+
 # --- Git Worktree Support ---
 # Git worktrees use a .git file containing an absolute path pointing to the
 # main repository's .git directory. If this directory is outside PROJECT_DIR,
@@ -777,14 +806,22 @@ fi
 WORKER_ENV_OPTS=()
 for _v in WORKER_HEADLESS WORKER_CMD WORKER_MODEL WORKER_PROMPT_FILE WORKER_SELF_REVIEW \
           WORKER_SELF_REVIEW_MAX_ROUNDS \
-          SELF_REVIEW_CMD SELF_REVIEW_MODEL OPENAI_API_KEY GEMINI_API_KEY \
+          SELF_REVIEW_CMD SELF_REVIEW_MODEL OPENAI_API_KEY GEMINI_API_KEY AGY_USE_API_KEY \
           WORKER_CHECK WORKER_CHECK_CMD WORKER_CHECK_TIMEOUT WORKER_CHECK_RETRY SWARM_EVAL_LOG \
           WORKER_PR_READY_CHECK_CMD WORKER_PR_READY_CHECK_TIMEOUT PR_READY_LINTS \
           CM_KDEYOGA_URL CM_KDEYOGA_API_KEY CM_AGENT_URL CM_AGENT_API_KEY; do
+    # When agy uses host Antigravity OAuth, keep GEMINI_API_KEY out of the
+    # container so entrypoint.sh and agy use the OAuth subscription instead of
+    # Gemini API pay-as-you-go credits (opt back in with AGY_USE_API_KEY=1).
+    if [ "$_v" = "GEMINI_API_KEY" ] && [ "$AGY_HAS_OAUTH" = "1" ] \
+       && { [ "$AGENT" = "agy" ] || { [ "$AGENT" = "listener" ] && [ "${WORKER_CMD:-claude}" = "agy" ]; }; }; then
+        continue
+    fi
     if [ -n "${!_v:-}" ]; then
         WORKER_ENV_OPTS+=(-e "$_v")
     fi
 done
+WORKER_ENV_OPTS+=(-e "SANDBOX_PROJECT_DIR=$PROJECT_DIR")
 
 # Docker-outside-of-Docker: mount the host socket so Testcontainers and docker CLI work.
 # --group-add gives the sandbox user permission to write to the socket.
@@ -1050,9 +1087,10 @@ fi
 # container's env (already passed-through above via WORKER_ENV_OPTS).
 WORKER_AGENT="${WORKER_CMD:-claude}"
 if [ "$AGENT" = "listener" ] && [ "$WORKER_AGENT" = "agy" ] \
+   && [ "$AGY_HAS_OAUTH" != "1" ] \
    && [ -z "${GEMINI_API_KEY:-}" ] \
    && ! { [ -f "$PROJECT_DIR/.sandbox-env" ] && rg -q '^GEMINI_API_KEY=.+$' "$PROJECT_DIR/.sandbox-env"; }; then
-    echo "ERROR: agy workers require GEMINI_API_KEY in the environment or .sandbox-env" >&2
+    echo "ERROR: agy workers require host Antigravity OAuth (~/.gemini/antigravity-cli/antigravity-oauth-token) or GEMINI_API_KEY in the environment/.sandbox-env" >&2
     exit 1
 fi
 

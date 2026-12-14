@@ -48,7 +48,8 @@ ENV LC_ALL=C.utf8
 ARG NODE_MAJOR=22
 ARG CLAUDE_CODE_VERSION=latest
 ARG GEMINI_CLI_VERSION=0.62.0
-ARG AGY_SHA512=6d2e2eeda0cad6eac8e8b2df11257d684210f8d384a2ee011dc6ad0edacfa33e1ec9c554589f6ff6ef0697f4c3c777ba46b6e84639711f173377cc1554c67436
+ARG AGY_VERSION=1.5.30-6546581994995712
+ARG AGY_SHA512=de52a594377781005cf96e28736e15f9e198abec6c473a366ada3c96072798d37a6327c8af4e6297e9bada5f3a1419c686588d85d09ac59a38335525d99dc868
 ARG OPENAI_CODEX_VERSION=0.160.0
 ARG PROMPTFOO_VERSION=0.121.9
 ARG DENO_VERSION=2.7.14
@@ -131,8 +132,10 @@ RUN npm install -g \
     "@openai/codex@${OPENAI_CODEX_VERSION}" \
     "promptfoo@${PROMPTFOO_VERSION}"
 
-# Native Antigravity CLI, pinned to the official release archive and checksum.
-RUN curl -fsSL "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.2.15-5434575321694208/linux-x64/cli_linux_x64.tar.gz" -o /tmp/agy.tar.gz \
+# Native Antigravity CLI, pinned to the official release archive and checksum
+# (sandbox.sh also bind-mounts the host's agy binary when present so workers
+# stay in sync with host releases without requiring an image rebuild).
+RUN curl -fsSL "https://storage.googleapis.com/antigravity-public/antigravity-cli/${AGY_VERSION}/linux-x64/cli_linux_x64.tar.gz" -o /tmp/agy.tar.gz \
     && printf '%s  %s\n' "$AGY_SHA512" /tmp/agy.tar.gz | sha512sum -c - \
     && tar -xzf /tmp/agy.tar.gz -C /usr/local/bin --transform='s|^antigravity$|agy|' antigravity \
     && rm /tmp/agy.tar.gz \
