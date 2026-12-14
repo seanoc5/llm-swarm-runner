@@ -229,11 +229,11 @@ Print a 3-line run summary (bottom line with real numbers, what changed in Needs
 ```
 ## Run digest — <time> (woke for: <kinds from the inbox>)
 **A. Needs you (ranked by risk × age):**
-- **A1** 🟡 PR #689 (data-authority pages) — <quoted Bottom line>; <caveat + recommendation>. `merge PR 689` in the conversation session. Default if silent: stays open. https://github.com/<owner>/<repo>/pull/689
+- **689a** 🟡 PR #689 (data-authority pages) — <quoted Bottom line>; <caveat + recommendation>. `merge PR 689` in the conversation session. Default if silent: stays open. https://github.com/<owner>/<repo>/pull/689
 **What surprised me:** <deltas, or "Nothing">
 **Moved since last run:** #707 merged; iss-702 opened PR #710.
 **In flight:** iss-593 (active ~40m).
 **Backlog:** OPEN=12 AVAILABLE=6 ALIVE=3/5 WINDOWS=7/10
 ```
 
-Each Needs-you item carries what it does, its risk, your recommendation with confidence, and the full https PR URL. Re-check `gh pr view N --json mergeable` right before listing a merge: CONFLICTING → "conflicts, its worker is resolving", not a merge command. Keep the list with `scripts/needs-you.sh add|done|render` (`add` needs a plain-words `--background` and a command or URL in `--do`; never hand-write the file). Unchanged and nothing surprising → leave it alone; the summary is one line only if every open item is a pure decision, else it carries `needs-you.sh render` verbatim. Needs-you labels: PR/issue number+letter (`1042a`; no URL: `A1`). In a reply: a letter per list (`A1`; next `B1`), back to A each reply; never bare `1.` lists.
+Each Needs-you item carries what it does, its risk, your recommendation with confidence, and the full https PR URL. Re-check `gh pr view N --json mergeable` right before listing a merge: CONFLICTING → "conflicts, its worker is resolving", not a merge command. Keep the list with `scripts/needs-you.sh add|done|render` (`add` needs a plain-words `--background` and a command or URL in `--do`; never hand-write the file). Unchanged and nothing surprising → leave it alone; the summary is one line only if every open item is a pure decision, else it carries `needs-you.sh render` verbatim. Needs-you labels: PR/issue number+letter (`1042a`; no URL: `N1`). In a reply: a letter per list (`A1`; next `B1`), back to A each reply; never bare `1.` lists.

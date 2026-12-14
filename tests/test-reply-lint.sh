@@ -187,7 +187,7 @@ set +e; "$NY" add --check-source operator --background "$BG" --project "$T/bproj
 check "add accepts 'the command below' followed by a fence" "0" "$ec"
 rm -rf "$T/bproj"
 check "refused items leave no store" "none" "$([ -e "$P/.swarm/needs-you.jsonl" ] && echo some || echo none)"
-check "add prints the label" "A1" "$("$NY" add --check-source operator --background "$BG" --project "$P" --title "Load kdeyoga data" --risk "writes dev DB" --rec "yes, high confidence" --do 'In 1:util run `./load-tiger.sh kdeyoga`')"
+check "add prints the label" "N1" "$("$NY" add --check-source operator --background "$BG" --project "$P" --title "Load kdeyoga data" --risk "writes dev DB" --rec "yes, high confidence" --do 'In 1:util run `./load-tiger.sh kdeyoga`')"
 "$NY" add --check-source operator --background "$BG" --project "$P" --title "PR 689" --kind decision --do 'Say `merge PR 689`' --url https://github.com/o/r/pull/689 >/dev/null
 out="$("$NY" render --project "$P")"
 case "$out" in *'./load-tiger.sh kdeyoga'*'merge PR 689'*) got=yes ;; *) got=no ;; esac
@@ -196,17 +196,17 @@ check "render ends with exactly one closing line" "1" "$(grep -cE '^(Do now:|Not
 check "a rendered list passes the reply lint" "" "$("$LINT" <<<"$out" | cut -d: -f1 | paste -sd, -)"
 grep -q -- '- \*\*r689a\*\*' "$P/.swarm/needs-you.md" && got=yes || got=no
 check "needs-you.md (the file the hook diffs) holds the items" "yes" "$got"
-check "render --json lists open items" "A1,r689a" "$("$NY" render --json --project "$P" | jq -r 'map(.label) | join(",")')"
-"$NY" done A1 --project "$P"
+check "render --json lists open items" "N1,r689a" "$("$NY" render --json --project "$P" | jq -r 'map(.label) | join(",")')"
+"$NY" done N1 --project "$P"
 check "done closes one" "r689a" "$("$NY" render --json --project "$P" | jq -r 'map(.label) | join(",")')"
-check "labels are never reused" "A2" "$("$NY" add --check-source operator --background "$BG" --project "$P" --title t --do 'run `x`')"
-"$NY" done r689a --project "$P"; "$NY" done A2 --project "$P"
+check "labels are never reused" "N2" "$("$NY" add --check-source operator --background "$BG" --project "$P" --title t --do 'run `x`')"
+"$NY" done r689a --project "$P"; "$NY" done N2 --project "$P"
 # a fenced --do: the fence must open on its own line and Do now: must show the command
 F="$T/fproj"; mkdir -p "$F/.swarm"
 "$NY" add --check-source operator --background "$BG" --project "$F" --title "Load data" --do "$(printf '```\n./load.sh kdeyoga\n```')" >/dev/null
 out="$("$NY" render --project "$F")"
 check "fenced --do: opening fence starts its own line" "1" "$(grep -c '^```$' <<<"$out" | awk '{print ($1 == 2) ? 1 : 0}')"
-check "fenced --do: Do now names the label only, the item above carries the command" "Do now: A1" "$(grep '^Do now:' <<<"$out")"
+check "fenced --do: Do now names the label only, the item above carries the command" "Do now: N1" "$(grep '^Do now:' <<<"$out")"
 check "fenced --do: item above still shows the command" "1" "$(grep -c '^./load.sh kdeyoga$' <<<"$out")"
 U="$T/uproj"; mkdir -p "$U/.swarm"
 "$NY" add --check-source operator --background "$BG" --project "$U" --title "Merge it" --do "sm 2743 (https://github.com/o/r/pull/2743)" --url "https://github.com/o/r/pull/2743" >/dev/null
@@ -253,7 +253,7 @@ check "the rendered item passes the reply lint" "" "$("$LINT" <<<"$out" | cut -d
 jq -c '.verified = "2026-01-01T00:00:00Z"' "$V/.swarm/needs-you.jsonl" > "$T/v.jsonl" && mv "$T/v.jsonl" "$V/.swarm/needs-you.jsonl"
 case "$("$NY" render --project "$V")" in *"Claim: only ci.yml builds with Gradle — (unverified since 01-01 "*) got=yes ;; *) got=no ;; esac
 check "an old stamp renders (unverified since <time>)" "yes" "$got"
-"$NY" verify A1 --claim "only ci.yml builds with Gradle; the other 2 workflows only ls the migrations dir" --project "$V"
+"$NY" verify N1 --claim "only ci.yml builds with Gradle; the other 2 workflows only ls the migrations dir" --project "$V"
 case "$("$NY" render --project "$V")" in *"the other 2 workflows"*"— verified "*) got=yes ;; *) got=no ;; esac
 check "verify restamps the item and can correct the claim" "yes" "$got"
 set +e; "$NY" verify A9 --project "$V" >/dev/null 2>&1; ec=$?; set -e
@@ -270,26 +270,26 @@ check "add refuses an item whose --check exits non-zero" "2" "$ec"
 set +e; kadd >/dev/null; ec=$?; set -e
 check "add refuses an item with no check at all" "2" "$ec"
 check "refused adds leave no store" "none" "$([ -s "$K/.swarm/needs-you.jsonl" ] && echo some || echo none)"
-check "add with a passing --check files the item" "A1" "$(kadd --check "test ! -e $KDONE && echo still-needed" | tail -1)"
+check "add with a passing --check files the item" "N1" "$(kadd --check "test ! -e $KDONE && echo still-needed" | tail -1)"
 check "the check result is stored" "0|still-needed" "$(jq -r '[.checkResult, .checkOutput] | join("|")' "$K/.swarm/needs-you.jsonl")"
 case "$("$NY" render --project "$K")" in *"Check: test ! -e"*"→ exit 0 at "*) got=yes ;; *) got=no ;; esac
 check "render shows the check and its exit code" "yes" "$got"
-check "--check-source operator is accepted without a command" "A2" "$(kadd --check-source operator | tail -1)"
+check "--check-source operator is accepted without a command" "N2" "$(kadd --check-source operator | tail -1)"
 case "$("$NY" render --project "$K")" in *"Source: operator-stated, not machine-checked"*) got=yes ;; *) got=no ;; esac
 check "render marks an operator-sourced item" "yes" "$got"
-"$NY" verify A1 --project "$K"; check "verify re-runs a still-passing check" "0" "$?"
+"$NY" verify N1 --project "$K"; check "verify re-runs a still-passing check" "0" "$?"
 touch "$KDONE"
-set +e; "$NY" verify A1 --project "$K" >/dev/null 2>&1; ec=$?; set -e
+set +e; "$NY" verify N1 --project "$K" >/dev/null 2>&1; ec=$?; set -e
 check "verify exits 1 when the check now fails" "1" "$ec"
-check "the failed result is stored" "1" "$(jq -r 'select(.label == "A1") | .checkResult' "$K/.swarm/needs-you.jsonl")"
+check "the failed result is stored" "1" "$(jq -r 'select(.label == "N1") | .checkResult' "$K/.swarm/needs-you.jsonl")"
 case "$("$NY" render --project "$K")" in *"CHECK FAILED (exit 1)"*) got=yes ;; *) got=no ;; esac
 check "render flags the failed check" "yes" "$got"
-check "the failed item stays open" "A1,A2" "$("$NY" render --json --project "$K" | jq -r 'map(.label) | join(",")')"
+check "the failed item stays open" "N1,N2" "$("$NY" render --json --project "$K" | jq -r 'map(.label) | join(",")')"
 
 # ── ask-not-listed (issue #1017) ─────────────────────────────────────────────
 ask() { "$LINT" --only ask-not-listed | cut -d: -f1 | sort -u | paste -sd, -; }
 check "ask: a Pending-approval line with no label is a hit" "ask-not-listed" "$(printf 'Done.\nPending your approval: deploy fand-app to kdeyoga (yes/no)\n' | ask)"
-check "ask: a Pending-approval line naming a Needs-you label passes" "" "$(printf 'Pending your approval: A1 (yes/no)\n' | ask)"
+check "ask: a Pending-approval line naming a Needs-you label passes" "" "$(printf 'Pending your approval: N1 (yes/no)\n' | ask)"
 check "ask: 'Nothing needed from you' passes" "" "$(printf 'Nothing needed from you right now\n' | ask)"
 check "ask: issue-style label 3497a passes (#1126)" "" "$(printf 'Pending your approval: 3497a (yes/no).\n' | ask)"
 check "ask: a Pending-approval line inside a fence is ignored" "" "$(printf '```\nPending your approval: deploy\n```\n' | ask)"
@@ -559,7 +559,7 @@ check "#1091 list changed since the last render + 'unchanged' claim: quiet-stale
 "$NY" render --project "$QW" >/dev/null
 check "#1091 after a full render the quiet wake is clean again" "" "$("$LINT" --project "$QW" < "$FX/clean-quiet-wake.txt")"
 # verify rewrites needs-you.md (new timestamps) but the list is unchanged: a quiet wake stays clean
-sleep 1; "$NY" verify A1 --project "$QW" >/dev/null 2>&1 || "$NY" verify "$("$NY" render --json --project "$QW" | jq -r '.[0].label')" --project "$QW" >/dev/null
+sleep 1; "$NY" verify N1 --project "$QW" >/dev/null 2>&1 || "$NY" verify "$("$NY" render --json --project "$QW" | jq -r '.[0].label')" --project "$QW" >/dev/null
 check "#1091 render, then verify, then quiet wake: clean" "" "$("$LINT" --project "$QW" < "$FX/clean-quiet-wake.txt")"
 "$NY" done "$("$NY" render --json --project "$QW" | jq -r '.[1].label')" --project "$QW" >/dev/null
 check "#1091 an item closed after the render: quiet-stale" "quiet-stale" "$("$LINT" --project "$QW" < "$FX/clean-quiet-wake.txt" | cut -d: -f1 | sort -u)"
