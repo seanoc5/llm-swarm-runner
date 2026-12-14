@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# test-watcher-dispatch-retry.sh — issue #1156 D5: provision-worker.sh queues a
+# spawn_stagger / host_load refusal (.swarm/dispatch-retry/<issue>) and
+# coordinator-watch.sh's dispatch_retry_pass re-runs the dispatch once the wait
+# clears. No tmux, no gh, no claude: refuse_cap and the pass are extracted and stubbed.
+set -euo pipefail
+green() { printf '\033[32m✓ %s\033[0m\n' "$*"; }
+red()   { printf '\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
+check() { [ "$2" = "$3" ] && green "$1" || red "$1 (expected [$2] got [$3])"; }
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+T="$(mktemp -d -t dispatch-retry-XXXXXX)"
+trap 'rm -rf "$T"' EXIT
+
+# ── provision-worker.sh side: refuse_cap leaves the marker ───────────────────
+eval "$(sed -n '/^refuse_cap() {/,/^}/p' "$ROOT/scripts/provision-worker.sh")"
+discard_fresh_worktree() { :; }
+log_event() { :; }
+PROJECT_DIR="$T/proj"; mkdir -p "$PROJECT_DIR/.swarm"; ISSUE=77; WAKE=0
+M="$PROJECT_DIR/.swarm/dispatch-retry/77"
+refuse() { ( refuse_cap "$@" ) >/dev/null 2>&1 || true; }
+
+refuse spawn_stagger "m" "" since=5
+check "spawn_stagger refusal queues a marker" "spawn_stagger" "$(cut -d' ' -f2 "$M")"
+first="$(cut -d' ' -f1 "$M")"
+echo "$((first - 500)) spawn_stagger" > "$M"
+refuse spawn_stagger "m" "" since=5
+check "a second refusal keeps the first timestamp (TTL counts from the first)" "$((first - 500))" "$(cut -d' ' -f1 "$M")"
+rm -rf "$PROJECT_DIR/.swarm/dispatch-retry"
+refuse host_load "m" "" load1=9
+check "host_load refusal queues a marker" "host_load" "$(cut -d' ' -f2 "$M")"
+rm -rf "$PROJECT_DIR/.swarm/dispatch-retry"
+refuse max_workers "m" "" alive=5
+check "max_workers refusal is not queued" "no" "$([ -e "$M" ] && echo yes || echo no)"
+refuse host_mem "m" "" avail_mb=1
+check "host_mem refusal is not queued" "no" "$([ -e "$M" ] && echo yes || echo no)"
+WAKE=1; refuse spawn_stagger "m" "" since=5; WAKE=0
+check "--wake refusal is not queued (sideline_wake_pass owns it)" "no" "$([ -e "$M" ] && echo yes || echo no)"
+grep -q 'rm -f -- "\$PROJECT_DIR/.swarm/dispatch-retry/\$ISSUE"' "$ROOT/scripts/provision-worker.sh" \
+    && got=yes || got=no
+check "an admitted spawn clears its marker" "yes" "$got"
+
+# ── watcher side: dispatch_retry_pass ────────────────────────────────────────
+eval "$(sed -n '/^dispatch_retry_pass() {/,/^}/p' "$ROOT/scripts/coordinator-watch.sh")"
+declare -F dispatch_retry_pass >/dev/null || red "could not extract dispatch_retry_pass"
+DISPATCH_RETRY_DIR="$PROJECT_DIR/.swarm/dispatch-retry"
+WATCH_DISPATCH_RETRY_TTL_SECS=1200; WATCH_DISPATCH_RETRY_LOAD_GAP_SECS=300
+SWARM_PARKED_FILE="$PROJECT_DIR/.swarm/parked"; SESSION_NAME=llm-proj; DRY_RUN=0
+EV="$T/events"; : > "$EV"; log_event() { echo "$*" >> "$EV"; }
+dispatch_pause_active() { return 1; }
+SLOTS=2; capacity_free_slots() { echo "$SLOTS"; }
+WINDOWS="coordinator
+util"
+tmux() { [ "$1" = list-windows ] || return 1; printf '%s\n' "$WINDOWS"; }
+CALLS="$T/calls"; RC=0; OUT=""
+PROVISION_WORKER="$T/provision"
+printf '#!/bin/sh\necho "$1" >> "%s"\necho "$FAKE_OUT"\nexit "$FAKE_RC"\n' "$CALLS" > "$PROVISION_WORKER"; chmod +x "$PROVISION_WORKER"
+run_pass() { : > "$CALLS"; FAKE_RC="$RC" FAKE_OUT="$OUT" dispatch_retry_pass; }
+calls() { wc -l < "$CALLS" | tr -d ' '; }
+marker() { mkdir -p "$DISPATCH_RETRY_DIR"; echo "${3:-$(date +%s)} $2" > "$DISPATCH_RETRY_DIR/$1"; }
+has() { [ -e "$DISPATCH_RETRY_DIR/$1" ] && echo yes || echo no; }
+reset() { rm -rf "$DISPATCH_RETRY_DIR" "$SWARM_PARKED_FILE"; : > "$EV"; RC=0; OUT=""; SLOTS=2; }
+
+reset; marker 77 spawn_stagger; RC=0; run_pass
+check "spawn_stagger marker: dispatch retried once" "1" "$(calls)"
+check "started (exit 0): marker removed" "no" "$(has 77)"
+reset; marker 77 spawn_stagger; RC=5; run_pass
+check "already running (exit 5): marker removed" "no" "$(has 77)"
+reset; marker 77 spawn_stagger; RC=3; OUT="cap.refused reason=spawn_stagger"; run_pass
+check "still staggered (exit 3): marker kept" "yes" "$(has 77)"
+reset; marker 77 spawn_stagger; RC=3; OUT="cap.refused reason=host_load"; run_pass
+check "stagger then load refusal: marker reason follows, so the load gap applies" "host_load" "$(cut -d" " -f2 "$DISPATCH_RETRY_DIR/77")"
+run_pass
+check "...and the next tick waits" "0" "$(calls)"
+reset; marker 77 spawn_stagger; RC=3; OUT="cap.refused reason=max_workers"; run_pass
+check "a different cap (exit 3): marker dropped, idle_capacity takes over" "no" "$(has 77)"
+reset; marker 77 spawn_stagger; RC=2; run_pass
+check "setup failure (exit 2): marker dropped and logged" "no:1" "$(has 77):$(grep -c 'dispatch.retry_dropped issue=77 reason=exit_2' "$EV")"
+reset; marker 77 spawn_stagger "$(( $(date +%s) - 1300 ))"; run_pass
+check "older than the TTL: not retried, marker expired" "0:no" "$(calls):$(has 77)"
+reset; marker 77 spawn_stagger; WINDOWS="coordinator
+iss-77"; run_pass; WINDOWS="coordinator
+util"
+check "a live iss-77 window: not retried, marker dropped" "0:no" "$(calls):$(has 77)"
+reset; marker 77 spawn_stagger; SLOTS=0; run_pass
+check "no free slot: not retried, marker kept" "0:yes" "$(calls):$(has 77)"
+reset; marker 77 spawn_stagger; : > "$SWARM_PARKED_FILE"; run_pass
+check "parked: not retried, marker kept" "0:yes" "$(calls):$(has 77)"
+reset; marker 77 spawn_stagger; dispatch_pause_active() { return 0; }; run_pass; dispatch_pause_active() { return 1; }
+check "dispatch paused: not retried, marker kept" "0:yes" "$(calls):$(has 77)"
+reset; marker 77 spawn_stagger; DRY_RUN=1; run_pass; DRY_RUN=0
+check "dry run: not retried, marker kept" "0:yes" "$(calls):$(has 77)"
+reset; marker 77 host_load; RC=3; OUT="cap.refused reason=host_load"; run_pass
+check "host_load: first retry runs" "1" "$(calls)"
+run_pass
+check "host_load: next retry waits for the load gap" "0" "$(calls)"
+reset; marker 77 spawn_stagger; marker 78 spawn_stagger; run_pass
+check "two queued issues: both retried" "2" "$(calls)"
+WATCH_DISPATCH_RETRY_TTL_SECS=0; reset; marker 77 spawn_stagger; run_pass
+check "TTL=0: off" "0" "$(calls)"
+green "all dispatch-retry checks passed"
