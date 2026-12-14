@@ -179,3 +179,9 @@ check "outcome with brief+status: title, pr, state, note" "Fix PR #3587 fast-lan
     "$(jq -sr '.[]|select(.eventKey=="outcome:20261208-000000-3587.ok.json")|.payload|"\(.taskTitle)|\(.pr)|\(.state)|\(.note)"' "$BODIES")"
 check "outcome without brief or status: no extra keys" "false false false false" \
     "$(jq -sr '.[]|select(.eventKey=="outcome:20261208-000001-3588.ok.json")|.payload|"\(has("taskTitle")) \(has("pr")) \(has("state")) \(has("note"))"' "$BODIES")"
+
+# ── issue #1143: watcher_back / watcher_dead carry project + dir ─────────────
+printf 'Sibling %s watcher is running again.\nswarm-fields: {"project":"sib","dir":"/w/sib"}\n' /w/sib > "$P/.swarm/coord-inbox/20261208T010000Z-watcher_back-1-2.md"
+"$EV" sweep --project "$P"
+check "watcher_back event: kind, project, dir from the swarm-fields line" "watcher_back sib /w/sib" \
+    "$(jq -sr '.[]|select(.kind=="watcher_back")|"\(.kind) \(.payload.project) \(.payload.dir)"' "$BODIES")"
