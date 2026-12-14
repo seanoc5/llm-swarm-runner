@@ -190,6 +190,10 @@ HEADLESS="${WORKER_HEADLESS:-0}"
 CHECK_ENABLED="${WORKER_CHECK:-1}"
 CHECK_TIMEOUT="${WORKER_CHECK_TIMEOUT:-600}"
 CHECK_RETRY="${WORKER_CHECK_RETRY:-1}"
+# issue #1161: longest the listener keeps waiting for a watcher check that is
+# still queued for a host-wide check slot (that time is not part of CHECK_TIMEOUT).
+CHECK_QUEUE_MAX_SECS="${WORKER_CHECK_QUEUE_MAX_SECS:-3600}"
+CHECK_QUEUE_EXPIRED=0
 # issue #494: seconds between "check still running" lines while a check runs
 # (0 disables them).
 CHECK_HEARTBEAT="${WORKER_CHECK_HEARTBEAT:-30}"
@@ -664,6 +668,11 @@ json_num_field() {
     sed -n "s/.*\"$2\":\([0-9-][0-9]*\).*/\1/p" "$1" 2>/dev/null | sed -n 1p
 }
 
+# check_timed_out <exit> (issue #1160) — 124 is timeout(1)'s own status, 137 is
+# the SIGKILL that timeout -k sends a check that ignored SIGTERM. Either way the
+# check never finished, so it says nothing about the code.
+check_timed_out() { [ "$1" = 124 ] || [ "$1" = 137 ]; }
+
 # try_reuse_check_on_done (issue #579) — see the "Executed acceptance
 # checks" header above for the full rationale. Looks for
 # .swarm/tasks/status/<task_id>.check.json (coordinator-watch.sh's
@@ -704,10 +713,29 @@ try_reuse_check_on_done() {
     # once the claim clears do we know it's safe to either reuse (if its
     # result does match current HEAD) or run fresh ourselves (nothing else
     # is using the worktree any more).
+    # issue #1161: while the watcher's check is queued for a check slot (marker
+    # <task_id>.check-queued, written by its runner) the wait doesn't count
+    # against CHECK_TIMEOUT — only running time does — but is capped by
+    # CHECK_QUEUE_MAX_SECS. Past that we report it and do NOT run our own
+    # check: that would collide with the watcher's in this worktree and add
+    # the very load the slot cap removes.
+    local queued_mark="$STATUS/${TASK_ID}.check-queued" qwaited=0
+    CHECK_QUEUE_EXPIRED=0
     while [ -d "$claim_dir" ]; do
-        [ "$waited" -lt "$CHECK_TIMEOUT" ] || return 1
+        if [ -e "$queued_mark" ]; then
+            if [ "$qwaited" -ge "$CHECK_QUEUE_MAX_SECS" ]; then
+                CHECK_QUEUE_EXPIRED=1
+                CHECK_EXIT=124
+                CHECK_TAIL="check queued too long: still waiting for a check slot after ${qwaited}s (WORKER_CHECK_QUEUE_MAX_SECS=$CHECK_QUEUE_MAX_SECS); not running our own check — the watcher's is still pending"
+                echo "[$(date +%T)] $CHECK_TAIL"
+                return 0
+            fi
+            qwaited=$((qwaited + 2))
+        else
+            [ "$waited" -lt "$CHECK_TIMEOUT" ] || return 1
+            waited=$((waited + 2))
+        fi
         sleep 2
-        waited=$((waited + 2))
     done
 
     [ -f "$check_json" ] || return 1
@@ -794,7 +822,11 @@ run_check() {
     if [ "$CHECK_EXIT" -eq 0 ]; then
         echo "[$(date +%T)] Acceptance check PASS (exit 0)."
     else
-        echo "[$(date +%T)] Acceptance check FAIL (exit $CHECK_EXIT; 124 = timed out after ${CHECK_TIMEOUT}s). Output tail:"
+        if check_timed_out "$CHECK_EXIT"; then
+            echo "[$(date +%T)] Acceptance check TIMED OUT (exit $CHECK_EXIT; killed after ${CHECK_TIMEOUT}s) — not a test failure. Output tail:"
+        else
+            echo "[$(date +%T)] Acceptance check FAIL (exit $CHECK_EXIT). Output tail:"
+        fi
         printf '%s\n' "$CHECK_TAIL" | sed 's/^/    /'
     fi
 }
@@ -1710,7 +1742,7 @@ while true; do
             elif [ -z "$CHECK_CMD" ] || ! try_reuse_check_on_done; then
                 run_check_claimed
             fi
-            if [ -n "$CHECK_EXIT" ] && [ "$CHECK_EXIT" -ne 0 ] && [ "$CHECK_RETRY" = "1" ] && [ -z "${LAUNCH_BLOCKED:-}" ]; then
+            if [ -n "$CHECK_EXIT" ] && [ "$CHECK_EXIT" -ne 0 ] && [ "$CHECK_RETRY" = "1" ] && [ "$CHECK_QUEUE_EXPIRED" != 1 ] && [ -z "${LAUNCH_BLOCKED:-}" ]; then
                 echo "[$(date +%T)] Check failed — retrying once with failure output injected."
                 mv "$DONE/${TASK_ID}.check.log" "$DONE/${TASK_ID}.check.attempt1.log" 2>/dev/null || true
 
@@ -1730,11 +1762,21 @@ while true; do
                     [ -e "$stale" ] && mv "$stale" "${stale%.json}.attempt1.json" 2>/dev/null || true
                 done
 
-                RETRY_TASK="## Retry — previous attempt failed the acceptance check
+                if check_timed_out "$CHECK_EXIT"; then
+                    RETRY_HEAD="## Retry — previous attempt's acceptance check timed out
+
+The acceptance check \`$CHECK_CMD\` TIMED OUT (exit $CHECK_EXIT) before it
+finished. This is NOT a test failure: no test was shown to be red, and the host
+may simply have been busy. Do not change code just to make it pass. Re-run the
+check yourself, and fix only what it actually reports. Last lines of its output:"
+                else
+                    RETRY_HEAD="## Retry — previous attempt failed the acceptance check
 
 A previous attempt at the task below did not pass its acceptance check.
 The check command \`$CHECK_CMD\` exited $CHECK_EXIT. Last lines of its
-output:
+output:"
+                fi
+                RETRY_TASK="$RETRY_HEAD
 
 \`\`\`
 $CHECK_TAIL

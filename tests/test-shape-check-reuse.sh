@@ -285,5 +285,47 @@ grep -q "worker.check.reused" "$WT7/listener.log" \
     && red "c7b: a stale-commit result must never be logged as reused — it was correctly discarded and re-run fresh"
 green "a watcher check in flight against an older commit is waited out (never run concurrently), then a fresh check runs safely once it clears"
 
+# ============================================================================
+heading "Test 8: watcher check queued for a slot past CHECK_TIMEOUT → listener keeps waiting, never runs its own (issue #1161)"
+# ============================================================================
+WT8="$TEST_DIR/wt-8"
+HEAD8="$(new_worktree "$WT8")"
+stub_check_json "$WT8" c8 checking null "$HEAD8"
+mkdir -p "$WT8/.swarm/tasks/status/c8.check-claim"
+: > "$WT8/.swarm/tasks/status/c8.check-queued"
+start_listener "$WT8" WORKER_CHECK_TIMEOUT=2 WORKER_CHECK_QUEUE_MAX_SECS=600
+drop_v2 "$WT8" c8 'echo agent-ran > t8.txt
+# <!-- SWARM_CHECK: echo ran >> ran8.txt -->'
+sleep 7   # > 3x CHECK_TIMEOUT: the old behavior gave up and ran its own check by now
+[ ! -f "$WT8/ran8.txt" ] || red "c8: listener ran its own check while the watcher's was only queued"
+[ ! -f "$WT8/.swarm/tasks/done/c8.ok.json" ] && [ ! -f "$WT8/.swarm/tasks/done/c8.err.json" ] \
+    || red "c8: listener finished while the watcher's check was still queued"
+rm -f "$WT8/.swarm/tasks/status/c8.check-queued"   # slot acquired: check now running
+printf 'queued, then ran, then passed\n' > "$WT8/.swarm/tasks/done/c8.check.log"
+stub_check_json "$WT8" c8 pass 0 "$HEAD8"
+rmdir "$WT8/.swarm/tasks/status/c8.check-claim"
+wait_for "c8 outcome" "[ -f '$WT8/.swarm/tasks/done/c8.ok.json' ]"
+[ ! -f "$WT8/ran8.txt" ] || red "c8: CHECK_CMD ran despite the watcher's pass"
+green "a check queued past CHECK_TIMEOUT is waited out (no timeout, no own run), then reused"
+
+# ============================================================================
+heading "Test 9: queued longer than WORKER_CHECK_QUEUE_MAX_SECS → reports 'queued too long', still no own check"
+# ============================================================================
+WT9="$TEST_DIR/wt-9"
+HEAD9="$(new_worktree "$WT9")"
+stub_check_json "$WT9" c9 checking null "$HEAD9"
+mkdir -p "$WT9/.swarm/tasks/status/c9.check-claim"
+: > "$WT9/.swarm/tasks/status/c9.check-queued"
+start_listener "$WT9" WORKER_CHECK_TIMEOUT=2 WORKER_CHECK_QUEUE_MAX_SECS=4
+drop_v2 "$WT9" c9 'echo agent-ran > t9.txt
+# <!-- SWARM_CHECK: echo ran >> ran9.txt -->'
+wait_for "c9 outcome" "[ -f '$WT9/.swarm/tasks/done/c9.ok.json' ] || [ -f '$WT9/.swarm/tasks/done/c9.err.json' ]" 60
+[ ! -f "$WT9/ran9.txt" ] || red "c9: listener started its own check after the queue cap"
+grep -q "check queued too long" "$WT9/listener.log" \
+    || red "c9: expected 'check queued too long' in the listener log; got:
+$(cat "$WT9/listener.log")"
+grep -q "retrying once" "$WT9/listener.log" && red "c9: queue expiry must not trigger the fail-retry path"
+green "queue cap reached: 'check queued too long' reported, no own check, no retry"
+
 echo
 green "ALL TESTS PASSED"
