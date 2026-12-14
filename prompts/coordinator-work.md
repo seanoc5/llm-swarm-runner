@@ -35,4 +35,4 @@ Print a 3-line summary (bottom line with real numbers, Needs-you changes, surpri
 **Backlog:** OPEN=12 AVAILABLE=6 ALIVE=3/5 WINDOWS=7/10
 ```
 
-Each Needs-you item carries what it does, risk, recommendation + confidence, and full https URL. Re-check `gh pr view N --json mergeable` before listing a merge (`CONFLICTING` → "conflicts, its worker is resolving"). Manage the list only via `scripts/needs-you.sh add|done|verify|render` (labels: `<num><letter>` like `1042a`, or `A1` without URL). If unchanged and nothing surprised you, leave `.swarm/needs-you.md` alone; never use bare `1.` lists.
+Each Needs-you item carries what it does, risk, recommendation + confidence, and full https URL. Re-check `gh pr view N --json mergeable` before listing a merge (`CONFLICTING` → "conflicts, its worker is resolving"). Manage the list only via `scripts/needs-you.sh add|done|verify|render` (labels: `<num><letter>` like `1042a`, or `N1` without URL). If unchanged and nothing surprised you, leave `.swarm/needs-you.md` alone; never use bare `1.` lists.
