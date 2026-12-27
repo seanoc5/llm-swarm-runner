@@ -120,9 +120,12 @@ operator's `util` pane, which has no timeout.
 
 ## Verify once, and name mechanisms
 
-- Iterate with targeted runs (`--tests "..."`, single-file lint). Before
-  the final commit, run the whole fast tier once (`.swarm/check.sh` or
-  `$WORKER_CHECK_CMD` if set, else CLAUDE.md's unit command). Leave
+- Iterate with targeted runs (`--tests "..."`, single-file lint). When
+  `$TEST_SLOT_DIR` is set, wrap heavy compile/test runs (`./gradlew`,
+  `pytest`) with `"$LLM_SWARM_DIR/scripts/test-slot.sh" -- <cmd>` to share
+  the host build cap (exit 75 = slots busy: retry once or note in outbox).
+  Before the final commit, run the whole fast tier once (`.swarm/check.sh`
+  or `$WORKER_CHECK_CMD` if set, else CLAUDE.md's unit command). Leave
   database, integration, slow and e2e tests and `check`/`build` to CI and
   the nightly unless the brief asks. Don't re-run a green suite; never pass
   `--no-daemon` to Gradle.

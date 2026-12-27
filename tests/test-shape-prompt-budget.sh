@@ -182,7 +182,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # The fand-etl swarm sat idle 3.5 h with free slots; each rule is the fix for one observed failure.
 # 2026-12-13 (#1156 merge with master #1162 + #1169): coordinator 37200 -> 37300 (+5 bytes from combining #1162 and #1156),
 # shared 7500 -> 7600 (combining #1169's +400 and #1156's +100).
-WORKER_MAX="${WORKER_MD_MAX_BYTES:-26400}"
+# 2026-12-26 (#1217): worker 26400 -> 26600. One sentence telling workers to wrap
+# heavy compile/test commands with test-slot.sh when $TEST_SLOT_DIR is mounted.
+WORKER_MAX="${WORKER_MD_MAX_BYTES:-26600}"
 COORD_MAX="${COORDINATOR_MD_MAX_BYTES:-37300}"
 BARE_MAX="${WORKER_BARE_MD_MAX_BYTES:-13100}"   # issue #510 trial prompt; ~7.5KB is script-parsed contract
 WORK_MAX="${COORD_WORK_MD_MAX_BYTES:-27900}"
