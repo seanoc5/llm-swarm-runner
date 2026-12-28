@@ -182,25 +182,17 @@ func (s *Store) DB() *sql.DB {
 	return s.db
 }
 
-// WithTx executes fn inside a BEGIN IMMEDIATE transaction so concurrent writers
-// never hit mid-transaction SQLITE_BUSY upgrades.
+// WithTx executes fn inside a serialized SQLite transaction (MaxOpenConns=1).
 func (s *Store) WithTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
-	conn, err := s.db.Conn(ctx)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	if err := fn(tx); err != nil {
+		_ = tx.Rollback()
 		return err
 	}
-	defer conn.Close()
-
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		return fmt.Errorf("begin immediate: %w", err)
-	}
-	if err := fn(nil); err != nil {
-		// Note: for conn-level tx we prefer sql.Tx when callers need tx.ExecContext.
-		_, _ = conn.ExecContext(ctx, "ROLLBACK")
-		return err
-	}
-	_, err = conn.ExecContext(ctx, "COMMIT")
-	return err
+	return tx.Commit()
 }
 
 // BeginTx starts a standard sql.Tx (serialized via MaxOpenConns=1).
