@@ -38,6 +38,8 @@ func main() {
 	switch sub {
 	case "status":
 		err = cmdStatus(ctx, client)
+	case "run":
+		err = cmdRun(ctx, client, args)
 	case "tail":
 		err = cmdTail(ctx, client, args)
 	case "shell":
@@ -59,6 +61,7 @@ func main() {
 func usage() {
 	fmt.Fprintln(os.Stderr, `Usage:
   swarm status
+  swarm run <repo>#<issue>
   swarm tail <repo>#<issue> [--follow] [--raw]
   swarm shell <repo>#<issue>
   swarm resume <repo>#<issue>
@@ -118,6 +121,45 @@ func cmdStatus(ctx context.Context, client *control.Client) error {
 		}
 		_ = tw.Flush()
 	}
+
+	if len(snap.Issues) > 0 {
+		fmt.Println("\nISSUES:")
+		fmt.Fprintln(tw, "REPO#ISSUE\tSTATE\tLABELS\tTITLE")
+		for _, iss := range snap.Issues {
+			title := iss.Title
+			if len(title) > 65 {
+				title = title[:62] + "..."
+			}
+			fmt.Fprintf(tw, "%s#%d\t%s\t%s\t%s\n",
+				iss.ProjectID, iss.Number, iss.State, strings.Join(iss.Labels, ","), title)
+		}
+		_ = tw.Flush()
+	}
+	return nil
+}
+
+func cmdRun(ctx context.Context, client *control.Client, args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("expected <repo>#<issue>")
+	}
+	proj, issue, err := parseTarget(args[0])
+	if err != nil {
+		return err
+	}
+	actor := os.Getenv("USER")
+	if actor == "" {
+		actor = "operator"
+	}
+	res, err := client.RunIssue(ctx, control.RunIssueRequest{
+		Project: proj,
+		Issue:   issue,
+		Actor:   actor,
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Dispatched %s#%d (human-initiated). Watch with: swarm tail %s#%d --follow\n",
+		res.ProjectID, res.Issue, proj, res.Issue)
 	return nil
 }
 

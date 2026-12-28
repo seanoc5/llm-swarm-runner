@@ -37,7 +37,8 @@ func TestBuildDockerRunArgs_ProfileIsolation(t *testing.T) {
 		t.Fatalf("SECURITY VIOLATION: no-dood mounted docker.sock: %s", joined)
 	}
 	for _, want := range []string{
-		"/tmp/repo/.git:/tmp/repo/.git:ro",
+		"/tmp/repo/.git:/tmp/repo/.git:rw",
+		"/tmp/repo/.git/worktrees:/tmp/repo/.git/worktrees:ro",
 		"/tmp/repo/.git/worktrees/wt-1:/tmp/repo/.git/worktrees/wt-1:rw",
 		"/home/sean/.claude:/home/sandbox/.claude:rw",
 		"destination=/home/sandbox/.claude/chrome",

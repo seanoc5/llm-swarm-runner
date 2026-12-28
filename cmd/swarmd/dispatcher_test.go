@@ -31,6 +31,8 @@ func (stubToken) TokenForRepo(_ context.Context, _ string) (string, error) { ret
 type stubGHOps struct {
 	createdTitles []string
 	addedLabels   map[int][]string
+	createdPRs    []string
+	comments      map[int][]string
 }
 
 func (s *stubGHOps) CreateIssue(_ context.Context, _, _, title, _ string, _ []string) (int, error) {
@@ -43,6 +45,19 @@ func (s *stubGHOps) AddLabels(_ context.Context, _, _ string, number int, labels
 		s.addedLabels = make(map[int][]string)
 	}
 	s.addedLabels[number] = append(s.addedLabels[number], labels...)
+	return nil
+}
+
+func (s *stubGHOps) CreatePullRequest(_ context.Context, _, _, title, _, _, _ string) (int, string, error) {
+	s.createdPRs = append(s.createdPRs, title)
+	return 200 + len(s.createdPRs), "https://github.com/example/pr/201", nil
+}
+
+func (s *stubGHOps) PostIssueComment(_ context.Context, _, _ string, number int, body string) error {
+	if s.comments == nil {
+		s.comments = make(map[int][]string)
+	}
+	s.comments[number] = append(s.comments[number], body)
 	return nil
 }
 
@@ -158,7 +173,7 @@ func TestDispatcher_EndToEndWorkerLifecycle(t *testing.T) {
 			resJSON := `{
 				"schema_version": 1,
 				"outcome": "pr_ready",
-				"pr_number": 21,
+				"pr_number": 0,
 				"head_sha": "sha21",
 				"risk_claimed": "low",
 				"risk_justification": "One-line change",
@@ -177,10 +192,17 @@ func TestDispatcher_EndToEndWorkerLifecycle(t *testing.T) {
 	}
 	disp := NewDispatcher(st, sched, drv, stubToken{}, gh, filepath.Join(tmp, "wt"), filepath.Join(tmp, "logs"), "prompt")
 	disp.VerifyRunner = func(_ context.Context, _, _ string) (string, error) { return "ok", nil }
+	disp.SkipPush = true
 
-	launched, reason := disp.TryDispatch(ctx, rc, iss, false, map[int]bool{})
+	// Hybrid mode must block unattended TryDispatch when ANTHROPIC_API_KEY is unset.
+	if launched, reason := disp.TryDispatch(ctx, rc, iss, false, map[int]bool{}); launched || reason == "" {
+		t.Fatalf("hybrid mode must refuse unattended dispatch without API key, got (%v, %q)", launched, reason)
+	}
+
+	// Manual human-initiated DispatchManual works on OAuth in hybrid mode.
+	launched, reason := disp.DispatchManual(ctx, rc, iss, false, map[int]bool{})
 	if !launched {
-		t.Fatalf("expected worker launched, got reason=%q", reason)
+		t.Fatalf("expected manual worker launched, got reason=%q", reason)
 	}
 	disp.Wait()
 
@@ -191,9 +213,13 @@ func TestDispatcher_EndToEndWorkerLifecycle(t *testing.T) {
 	if gotIss.State != "pr_open" {
 		t.Fatalf("issue state = %q, want pr_open", gotIss.State)
 	}
-	gotPR, err := st.GetPullRequest(ctx, rc.Repo, 21)
+	// Auto-PR creation opened PR #201 and posted SWARM_FACTS_V1 comment.
+	gotPR, err := st.GetPullRequest(ctx, rc.Repo, 201)
 	if err != nil || gotPR.RiskEffective != "low" {
-		t.Fatalf("expected persisted PR #21 with risk_effective=low, got (%+v, %v)", gotPR, err)
+		t.Fatalf("expected auto-opened PR #201 with risk_effective=low, got (%+v, %v)", gotPR, err)
+	}
+	if len(gh.comments[201]) != 1 {
+		t.Fatalf("expected SWARM_FACTS_V1 comment on PR #201, got %v", gh.comments[201])
 	}
 	if len(gh.createdTitles) != 1 || gh.createdTitles[0] != "Add extra edge test" {
 		t.Fatalf("expected followup issue filed, got %v", gh.createdTitles)

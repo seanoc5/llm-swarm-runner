@@ -127,13 +127,42 @@ func main() {
 	}
 	dispatcher := NewDispatcher(st, sched, driver.NewClaudeDriver(), minter, ghOps, hostCfg.WorktreeRoot, logDir, string(promptBytes))
 	dispatcher.BotLogin = hostCfg.GitHubApp.BotLogin
+	dispatcher.AuthMode = hostCfg.Drivers.AuthMode
+	dispatcher.APIKey = os.Getenv(hostCfg.Drivers.APIKeyEnv)
+	dispatcher.MaxOAuthConcurrent = hostCfg.Drivers.MaxOAuthConcurrent
 
 	cmdExec := NewCommandExecutor(st, repoByID, bridge, ghOps)
 	ctrl := control.NewServer(hostCfg.HostID, st, cmdExec)
+	ctrl.RunTrigger = func(rctx context.Context, projectID string, issueNumber int, actor string) (bool, string, error) {
+		rc, ok := repoByID[projectID]
+		if !ok {
+			return false, "", fmt.Errorf("unknown project %q", projectID)
+		}
+		iss, err := st.GetIssue(rctx, projectID, issueNumber)
+		if err != nil {
+			return false, "", fmt.Errorf("issue %s#%d not found in local store", projectID, issueNumber)
+		}
+		closedIssues := make(map[int]bool)
+		if all, err := st.ListIssues(rctx, projectID); err == nil {
+			for _, si := range all {
+				if si.State == "closed" {
+					closedIssues[si.Number] = true
+				}
+			}
+		}
+		// Detach worker lifetime from the short HTTP request context.
+		launched, reason := dispatcher.DispatchManual(ctx, rc, *iss, false, closedIssues)
+		if launched {
+			log.Printf("[%s#%d] manual worker dispatched by %s (profile=%s, auth_mode=%s)",
+				rc.Repo, iss.Number, actor, rc.Sandbox.Profile, dispatcher.AuthMode)
+		}
+		return launched, reason, nil
+	}
 	if _, _, err := ctrl.ListenUnix(ctx, hostCfg.SocketPath); err != nil {
 		log.Fatalf("listen unix socket %s: %v", hostCfg.SocketPath, err)
 	}
-	log.Printf("swarmd listening on unix://%s (%d projects, dispatch=%v)", hostCfg.SocketPath, len(repoCfgs), *dispatchWorkers)
+	log.Printf("swarmd listening on unix://%s (%d projects, dispatch=%v, auth_mode=%s, api_key_set=%v)",
+		hostCfg.SocketPath, len(repoCfgs), *dispatchWorkers, dispatcher.AuthMode, dispatcher.APIKey != "")
 
 	if *uiAddr != "" {
 		uiSrv := &http.Server{
@@ -154,6 +183,8 @@ func main() {
 			}
 		}()
 	}
+
+	lastDeferReason := make(map[string]string)
 
 	tick := func() {
 		projects, _ := st.ListProjects(ctx)
@@ -250,10 +281,15 @@ func main() {
 						}
 					}
 					for _, iss := range eligible {
+						dKey := fmt.Sprintf("%s#%d", rc.Repo, iss.Number)
 						if launched, reason := dispatcher.TryDispatch(ctx, rc, iss, pausedMap[rc.Repo], closedIssues); launched {
-							log.Printf("[%s#%d] worker dispatched (profile=%s)", rc.Repo, iss.Number, rc.Sandbox.Profile)
+							delete(lastDeferReason, dKey)
+							log.Printf("[%s] worker dispatched (profile=%s)", dKey, rc.Sandbox.Profile)
 						} else if reason != "" && reason != "already_running" {
-							log.Printf("[%s#%d] deferred: %s", rc.Repo, iss.Number, reason)
+							if lastDeferReason[dKey] != reason {
+								lastDeferReason[dKey] = reason
+								log.Printf("[%s] deferred: %s", dKey, reason)
+							}
 						}
 					}
 				}

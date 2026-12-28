@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -28,24 +29,31 @@ import (
 type IssueGitHubOps interface {
 	CreateIssue(ctx context.Context, owner, repo, title, body string, labels []string) (int, error)
 	AddLabels(ctx context.Context, owner, repo string, number int, labels []string) error
+	CreatePullRequest(ctx context.Context, owner, repo, title, head, base, body string) (int, string, error)
+	PostIssueComment(ctx context.Context, owner, repo string, number int, body string) error
 }
 
 // Dispatcher schedules and runs headless worker goroutines under weighted host caps.
 type Dispatcher struct {
-	Store          *store.Store
-	Scheduler      *fsm.Scheduler
-	Driver         driver.Driver
-	Tokens         ghapp.TokenProvider
-	GitHub         IssueGitHubOps
-	WorktreeRoot   string
-	LogDir         string
-	PromptTemplate string
-	BotLogin       string
-	VerifyRunner   verify.CmdRunner // optional override for tests
-	Now            func() time.Time
+	Store              *store.Store
+	Scheduler          *fsm.Scheduler
+	Driver             driver.Driver
+	Tokens             ghapp.TokenProvider
+	GitHub             IssueGitHubOps
+	WorktreeRoot       string
+	LogDir             string
+	PromptTemplate     string
+	BotLogin           string
+	AuthMode           string // hybrid (default) | api | oauth
+	APIKey             string // ANTHROPIC_API_KEY value (if configured)
+	MaxOAuthConcurrent int    // max concurrent manual OAuth runs in hybrid mode (default 2)
+	VerifyRunner       verify.CmdRunner // optional override for tests
+	SkipPush           bool             // test-only flag to skip remote git push
+	Now                func() time.Time
 
 	mu           sync.Mutex
 	activeWeight float64
+	activeOAuth  int
 	activeByRepo map[string]int
 	runningKeys  map[string]bool
 	lastSpawnAt  time.Time
@@ -61,17 +69,19 @@ func NewDispatcher(
 	worktreeRoot, logDir, promptTemplate string,
 ) *Dispatcher {
 	return &Dispatcher{
-		Store:          st,
-		Scheduler:      sched,
-		Driver:         drv,
-		Tokens:         tokens,
-		GitHub:         gh,
-		WorktreeRoot:   worktreeRoot,
-		LogDir:         logDir,
-		PromptTemplate: promptTemplate,
-		Now:            func() time.Time { return time.Now().UTC() },
-		activeByRepo:   make(map[string]int),
-		runningKeys:    make(map[string]bool),
+		Store:              st,
+		Scheduler:          sched,
+		Driver:             drv,
+		Tokens:             tokens,
+		GitHub:             gh,
+		WorktreeRoot:       worktreeRoot,
+		LogDir:             logDir,
+		PromptTemplate:     promptTemplate,
+		AuthMode:           "hybrid",
+		MaxOAuthConcurrent: 2,
+		Now:                func() time.Time { return time.Now().UTC() },
+		activeByRepo:       make(map[string]int),
+		runningKeys:        make(map[string]bool),
 	}
 }
 
@@ -122,7 +132,7 @@ func IsIssueEligible(now time.Time, cfg *config.RepoConfig, iss store.Issue) (bo
 	return true, ""
 }
 
-// TryDispatch admits and launches one worker goroutine if eligible and within host caps.
+// TryDispatch admits and launches one unattended background worker goroutine if eligible and within host caps.
 // Returns (true, "") when launched, or (false, reason) when skipped/deferred.
 func (d *Dispatcher) TryDispatch(
 	ctx context.Context,
@@ -131,9 +141,71 @@ func (d *Dispatcher) TryDispatch(
 	paused bool,
 	closedIssues map[int]bool,
 ) (bool, string) {
+	return d.dispatch(ctx, rc, iss, paused, closedIssues, false)
+}
+
+// DispatchManual admits and launches a single human-initiated worker (`swarm run` or local UI Run button).
+// It bypasses owner_labels / night_window filters and uses OAuth in hybrid mode up to MaxOAuthConcurrent.
+func (d *Dispatcher) DispatchManual(
+	ctx context.Context,
+	rc *config.RepoConfig,
+	iss store.Issue,
+	paused bool,
+	closedIssues map[int]bool,
+) (bool, string) {
+	return d.dispatch(ctx, rc, iss, paused, closedIssues, true)
+}
+
+func (d *Dispatcher) resolveAuthLocked(manual bool) (apiKey string, usesOAuth bool, ok bool, reason string) {
+	mode := d.AuthMode
+	if mode == "" {
+		mode = "hybrid"
+	}
+	maxOAuth := d.MaxOAuthConcurrent
+	if maxOAuth <= 0 {
+		maxOAuth = 2
+	}
+	switch mode {
+	case "oauth":
+		return "", true, true, ""
+	case "api":
+		if d.APIKey == "" {
+			return "", false, false, "auth_mode_api_missing_key"
+		}
+		return d.APIKey, false, true, ""
+	case "hybrid":
+		if manual {
+			if d.activeOAuth < maxOAuth {
+				return "", true, true, ""
+			}
+			if d.APIKey != "" {
+				return d.APIKey, false, true, ""
+			}
+			return "", false, false, fmt.Sprintf("oauth_concurrency_cap:%d (set ANTHROPIC_API_KEY for more)", maxOAuth)
+		}
+		// Unattended background dispatch requires PAYG API key in hybrid mode.
+		if d.APIKey == "" {
+			return "", false, false, "auth_mode_hybrid_needs_api_key (use `swarm run` for manual OAuth)"
+		}
+		return d.APIKey, false, true, ""
+	default:
+		return "", false, false, "invalid_auth_mode:" + mode
+	}
+}
+
+func (d *Dispatcher) dispatch(
+	ctx context.Context,
+	rc *config.RepoConfig,
+	iss store.Issue,
+	paused bool,
+	closedIssues map[int]bool,
+	manual bool,
+) (bool, string) {
 	now := d.Now()
-	if ok, reason := IsIssueEligible(now, rc, iss); !ok {
-		return false, reason
+	if !manual {
+		if ok, reason := IsIssueEligible(now, rc, iss); !ok {
+			return false, reason
+		}
 	}
 
 	key := fmt.Sprintf("%s#%d", rc.Repo, iss.Number)
@@ -141,6 +213,11 @@ func (d *Dispatcher) TryDispatch(
 	if d.runningKeys[key] {
 		d.mu.Unlock()
 		return false, "already_running"
+	}
+	apiKey, usesOAuth, authOK, authReason := d.resolveAuthLocked(manual)
+	if !authOK {
+		d.mu.Unlock()
+		return false, authReason
 	}
 	activeCopy := make(map[string]int, len(d.activeByRepo))
 	for k, v := range d.activeByRepo {
@@ -167,21 +244,27 @@ func (d *Dispatcher) TryDispatch(
 
 	d.runningKeys[key] = true
 	d.activeWeight += rc.ResourceWeight
+	if usesOAuth {
+		d.activeOAuth++
+	}
 	d.activeByRepo[rc.Repo]++
 	d.lastSpawnAt = now
 	d.wg.Add(1)
 	d.mu.Unlock()
 
-	go d.runWorker(ctx, rc, iss, key)
+	go d.runWorker(ctx, rc, iss, key, apiKey, usesOAuth)
 	return true, ""
 }
 
-func (d *Dispatcher) release(rc *config.RepoConfig, key string) {
+func (d *Dispatcher) release(rc *config.RepoConfig, key string, usesOAuth bool) {
 	d.mu.Lock()
 	delete(d.runningKeys, key)
 	d.activeWeight -= rc.ResourceWeight
 	if d.activeWeight < 0 {
 		d.activeWeight = 0
+	}
+	if usesOAuth && d.activeOAuth > 0 {
+		d.activeOAuth--
 	}
 	if d.activeByRepo[rc.Repo] > 0 {
 		d.activeByRepo[rc.Repo]--
@@ -190,8 +273,8 @@ func (d *Dispatcher) release(rc *config.RepoConfig, key string) {
 	d.wg.Done()
 }
 
-func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss store.Issue, key string) {
-	defer d.release(rc, key)
+func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss store.Issue, key string, apiKey string, usesOAuth bool) {
+	defer d.release(rc, key, usesOAuth)
 
 	runID := ulid.New()
 	repoShort := rc.Repo
@@ -203,11 +286,15 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 	logPath := filepath.Join(d.LogDir, runID+".ndjson")
 	containerName := fmt.Sprintf("swarm-%s-%d", repoShort, iss.Number)
 
-	// Prepare clean worktree if not already present.
+	// Prepare clean worktree if not already present; if an existing worktree is present, use its branch.
 	if _, err := os.Stat(wtPath); os.IsNotExist(err) {
 		if err := sandbox.CreateWorktree(ctx, rc.LocalPath, wtPath, branch, rc.DefaultBranch); err != nil {
 			log.Printf("[%s] worktree error: %v", key, err)
 			return
+		}
+	} else if cur, err := exec.CommandContext(ctx, "git", "-C", wtPath, "branch", "--show-current").Output(); err == nil {
+		if b := strings.TrimSpace(string(cur)); b != "" {
+			branch = b
 		}
 	}
 	commonDir, gitDir, _ := sandbox.ResolveGitDirs(ctx, wtPath)
@@ -270,6 +357,7 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 		Memory:          rc.Sandbox.Memory,
 		GitHubToken:     tok,
 		BotLogin:        d.BotLogin,
+		AnthropicAPIKey: apiKey,
 		Prompt:          prompt,
 		Model:           rc.Model,
 		MaxBudgetUSD:    rc.MaxBudgetUSD,
@@ -319,29 +407,98 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 	runRow.Status = "ok"
 	runRow.PRNumber = workerRes.PRNumber
 	runRow.HeadSHA = workerRes.HeadSHA
+
+	// C3: Compute authoritative deterministic risk_effective from the actual git diff.
+	riskEval, riskErr := verify.EvaluateRiskFloor(ctx, wtPath, rc.DefaultBranch, workerRes.RiskClaimed, rc.Governance.RiskFloor.MaxLines)
+	effectiveRisk := string(workerRes.RiskClaimed)
+	var riskReasons []string
+	if riskErr == nil && riskEval != nil {
+		effectiveRisk = string(riskEval.EffectiveRisk)
+		riskReasons = riskEval.Reasons
+	}
+
+	// Auto-push committed branch & open GitHub PR + post SWARM_FACTS_V1 comment (ADR 0010 v1.2).
+	headSHA := workerRes.HeadSHA
+	if shaOut, err := exec.CommandContext(ctx, "git", "-C", wtPath, "rev-parse", "HEAD").Output(); err == nil {
+		if s := strings.TrimSpace(string(shaOut)); s != "" {
+			headSHA = s
+		}
+	}
+	aheadOut, _ := exec.CommandContext(ctx, "git", "-C", wtPath, "rev-list", "--count", rc.DefaultBranch+"..HEAD").Output()
+	commitsAhead, _ := strconv.Atoi(strings.TrimSpace(string(aheadOut)))
+
+	parts := strings.SplitN(rc.Repo, "/", 2)
+	if workerRes.Outcome == result.OutcomePRReady && workerRes.PRNumber == 0 && commitsAhead > 0 && len(parts) == 2 && d.GitHub != nil {
+		pushOK := true
+		if !d.SkipPush && tok != "" {
+			pushURL := fmt.Sprintf("https://x-access-token:%s@github.com/%s.git", tok, rc.Repo)
+			cmd := exec.CommandContext(ctx, "git", "-C", wtPath, "push", "-u", pushURL, "HEAD:refs/heads/"+branch)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				pushOK = false
+				// Never log pushURL/token.
+				safeOut := strings.ReplaceAll(string(out), tok, "<redacted>")
+				log.Printf("[%s] git push failed: %v: %s", key, err, strings.TrimSpace(safeOut))
+			}
+		}
+		if pushOK {
+			prTitle := fmt.Sprintf("%s (#%d)", iss.Title, iss.Number)
+			prBody := fmt.Sprintf("Closes #%d\n\n%s\n\n---\n*Minimal factual PR stub created by `swarmd`; structured facts in `SWARM_FACTS_V1` comment below.*",
+				iss.Number, workerRes.TechnicalSummary)
+			if prNum, _, err := d.GitHub.CreatePullRequest(ctx, parts[0], parts[1], prTitle, branch, rc.DefaultBranch, prBody); err == nil {
+				workerRes.PRNumber = prNum
+				runRow.PRNumber = prNum
+				runRow.HeadSHA = headSHA
+				log.Printf("[%s] opened PR #%d (%s)", key, prNum, branch)
+			} else {
+				log.Printf("[%s] create PR failed: %v", key, err)
+			}
+		}
+	}
+
 	_ = d.Store.FinishRun(ctx, runRow)
 
-	// C3: Compute authoritative deterministic risk_effective and store in SQLite.
-	riskEval, err := verify.EvaluateRiskFloor(ctx, wtPath, rc.DefaultBranch, workerRes.RiskClaimed, rc.Governance.RiskFloor.MaxLines)
-	if err == nil && workerRes.PRNumber > 0 {
+	if workerRes.PRNumber > 0 {
 		_ = d.Store.UpsertPullRequest(ctx, store.PullRequest{
 			ProjectID:     rc.Repo,
 			Number:        workerRes.PRNumber,
 			IssueNumber:   iss.Number,
-			HeadSHA:       workerRes.HeadSHA,
+			HeadSHA:       headSHA,
 			BaseBranch:    rc.DefaultBranch,
 			Mergeable:     "UNKNOWN",
 			CIState:       "PENDING",
 			RiskClaimed:   string(workerRes.RiskClaimed),
-			RiskEffective: string(riskEval.EffectiveRisk),
-			RiskReasons:   riskEval.Reasons,
+			RiskEffective: effectiveRisk,
+			RiskReasons:   riskReasons,
 			FSMState:      "ci_wait",
 		})
+		// Post dedicated SWARM_FACTS_V1 JSON comment (GitHub-as-Bus v1.2, separate from PR body per C3).
+		if len(parts) == 2 && d.GitHub != nil {
+			factsObj := map[string]any{
+				"schema_version": 1,
+				"run_id":         runID,
+				"issue":          iss.Number,
+				"pr":             workerRes.PRNumber,
+				"head_sha":       headSHA,
+				"risk_claimed":   workerRes.RiskClaimed,
+				"risk_effective": effectiveRisk,
+				"risk_reasons":   riskReasons,
+				"verification":   workerRes.Verification,
+				"summary":        workerRes.TechnicalSummary,
+				"surprises":      workerRes.Surprises,
+				"cost_usd":       drvRes.CostUSD,
+			}
+			factsJSON, _ := json.MarshalIndent(factsObj, "", "  ")
+			comment := fmt.Sprintf("<!-- SWARM_FACTS_V1 -->\n```json\n%s\n```", string(factsJSON))
+			_ = d.GitHub.PostIssueComment(ctx, parts[0], parts[1], workerRes.PRNumber, comment)
+			if effectiveRisk != "low" {
+				_ = d.GitHub.AddLabels(ctx, parts[0], parts[1], workerRes.PRNumber, []string{"swarm:needs-decision"})
+			}
+		}
 	}
 
-	if parts := strings.SplitN(rc.Repo, "/", 2); len(parts) == 2 && len(workerRes.Followups) > 0 {
+	if len(parts) == 2 && len(workerRes.Followups) > 0 {
 		_, _, _ = verify.ProcessFollowups(ctx, d.Store, d.GitHub, rc.Repo, parts[0], parts[1],
-			workerRes.PRNumber, workerRes.HeadSHA, workerRes.Followups, rc.Queue.FollowupDailyCap)
+			workerRes.PRNumber, headSHA, workerRes.Followups, rc.Queue.FollowupDailyCap)
 	}
 
 	if workerRes.Outcome == result.OutcomePRReady {
