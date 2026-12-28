@@ -83,11 +83,14 @@ type DeskConfig struct {
 }
 
 type DriversConfig struct {
-	DefaultCoding DriverName        `yaml:"default_coding"`
-	DefaultOps    DriverName        `yaml:"default_ops"`
-	AgyEnabled    bool              `yaml:"agy_enabled"` // Phase 3 flag; false in Phases 1-2 (C4)
-	SanityCheck   SanityCheckConfig `yaml:"sanity_check"`
-	Review        ReviewDrivers     `yaml:"review"`
+	DefaultCoding      DriverName        `yaml:"default_coding"`
+	DefaultOps         DriverName        `yaml:"default_ops"`
+	AgyEnabled         bool              `yaml:"agy_enabled"`         // Phase 3 flag; false in Phases 1-2 (C4)
+	AuthMode           string            `yaml:"auth_mode"`           // hybrid (default) | api | oauth
+	APIKeyEnv          string            `yaml:"api_key_env"`         // defaults to ANTHROPIC_API_KEY
+	MaxOAuthConcurrent int               `yaml:"max_oauth_concurrent"`// cap for manual OAuth runs in hybrid mode (default 2)
+	SanityCheck        SanityCheckConfig `yaml:"sanity_check"`
+	Review             ReviewDrivers     `yaml:"review"`
 }
 
 type SanityCheckConfig struct {
@@ -266,6 +269,15 @@ func (c *HostConfig) applyDefaults() {
 	if c.Drivers.DefaultOps == "" {
 		c.Drivers.DefaultOps = DriverAgy
 	}
+	if c.Drivers.AuthMode == "" {
+		c.Drivers.AuthMode = "hybrid"
+	}
+	if c.Drivers.APIKeyEnv == "" {
+		c.Drivers.APIKeyEnv = "ANTHROPIC_API_KEY"
+	}
+	if c.Drivers.MaxOAuthConcurrent <= 0 {
+		c.Drivers.MaxOAuthConcurrent = 2
+	}
 	if c.Drivers.SanityCheck.Driver == "" {
 		c.Drivers.SanityCheck.Driver = DriverClaude
 	}
@@ -306,6 +318,11 @@ func (c *HostConfig) Validate() error {
 	}
 	if err := validateDriver(c.Drivers.SanityCheck.Driver); err != nil {
 		errs = append(errs, "drivers.sanity_check.driver: "+err.Error())
+	}
+	switch c.Drivers.AuthMode {
+	case "hybrid", "api", "oauth":
+	default:
+		errs = append(errs, fmt.Sprintf("drivers.auth_mode %q must be hybrid, api, or oauth", c.Drivers.AuthMode))
 	}
 	if c.Desk.Enabled && strings.TrimSpace(c.Desk.URL) == "" {
 		errs = append(errs, "desk.url is required when desk.enabled is true")

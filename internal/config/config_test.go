@@ -39,6 +39,9 @@ projects:
 	if cfg.Drivers.SanityCheck.Model != "claude-haiku-4-5" {
 		t.Errorf("sanity check model = %q", cfg.Drivers.SanityCheck.Model)
 	}
+	if cfg.Drivers.AuthMode != "hybrid" || cfg.Drivers.MaxOAuthConcurrent != 2 {
+		t.Errorf("unexpected auth defaults: mode=%q max=%d", cfg.Drivers.AuthMode, cfg.Drivers.MaxOAuthConcurrent)
+	}
 }
 
 func TestParseHostConfig_RejectsUnknownFieldsAndBadWindow(t *testing.T) {

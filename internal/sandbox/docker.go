@@ -31,6 +31,7 @@ type ContainerSpec struct {
 	Memory          string
 	GitHubToken     string // short-lived single-repo App token (never host GH_TOKEN)
 	BotLogin        string // e.g. seanoc5-swarm-runner[bot]
+	AnthropicAPIKey string // when non-empty, passed as ANTHROPIC_API_KEY (PAYG API mode); empty = local OAuth
 	ExtraEnv        map[string]string
 	Command         []string
 }
@@ -83,9 +84,18 @@ func BuildDockerRunArgs(spec ContainerSpec) ([]string, error) {
 	args = append(args, "-v", spec.WorktreePath+":"+spec.WorktreePath+":rw")
 	args = append(args, "-w", spec.WorktreePath)
 
-	// Git admin-dir read-only lockdown (#504): container cannot modify hooks/config/other branches.
+	// Sibling worktree admin-dir lockdown (#504, matching sandbox.sh):
+	// Mount GitCommonDir :rw so git commit can write .git/objects and refs/heads,
+	// nest .git/worktrees :ro so sibling worktrees cannot be pruned/deleted,
+	// restore :rw ONLY for this worker's own worktree admin subdir, and lock .git/hooks :ro.
 	if spec.GitCommonDir != "" {
-		args = append(args, "-v", spec.GitCommonDir+":"+spec.GitCommonDir+":ro")
+		args = append(args, "-v", spec.GitCommonDir+":"+spec.GitCommonDir+":rw")
+		wtRoot := filepath.Join(spec.GitCommonDir, "worktrees")
+		args = append(args, "-v", wtRoot+":"+wtRoot+":ro")
+		hooksDir := filepath.Join(spec.GitCommonDir, "hooks")
+		if st, err := os.Stat(hooksDir); err == nil && st.IsDir() {
+			args = append(args, "-v", hooksDir+":"+hooksDir+":ro")
+		}
 	}
 	if spec.GitWorktreeDir != "" {
 		args = append(args, "-v", spec.GitWorktreeDir+":"+spec.GitWorktreeDir+":rw")
@@ -130,6 +140,9 @@ func BuildDockerRunArgs(spec ContainerSpec) ([]string, error) {
 			"-e", "GIT_CONFIG_KEY_3=user.email",
 			"-e", "GIT_CONFIG_VALUE_3="+botName+"@users.noreply.github.com",
 		)
+	}
+	if spec.AnthropicAPIKey != "" {
+		args = append(args, "-e", "ANTHROPIC_API_KEY="+spec.AnthropicAPIKey)
 	}
 	for k, v := range spec.ExtraEnv {
 		args = append(args, "-e", k+"="+v)

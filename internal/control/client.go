@@ -135,3 +135,27 @@ func (c *Client) ResolveDecision(ctx context.Context, decisionID string, body Re
 	}
 	return &out, nil
 }
+
+func (c *Client) RunIssue(ctx context.Context, reqBody RunIssueRequest) (*RunIssueResponse, error) {
+	raw, _ := json.Marshal(reqBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/issues/run", bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	var out RunIssueResponse
+	_ = json.Unmarshal(respBytes, &out)
+	if resp.StatusCode != http.StatusOK {
+		if out.Reason != "" {
+			return &out, fmt.Errorf("run refused: %s", out.Reason)
+		}
+		return nil, fmt.Errorf("run HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
+	}
+	return &out, nil
+}

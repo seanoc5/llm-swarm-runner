@@ -28,11 +28,30 @@ type StatusSnapshot struct {
 	HostID    string              `json:"host_id"`
 	Generated string              `json:"generated_at"`
 	Projects  []store.Project     `json:"projects"`
+	Issues    []store.Issue       `json:"issues"`
 	PRs       []store.PullRequest `json:"pull_requests"`
 	Runs      []store.Run         `json:"recent_runs"`
 	Decisions []store.Decision    `json:"open_decisions"`
 	Events    []store.Event       `json:"recent_events"`
 }
+
+// RunIssueRequest is the POST /v1/issues/run body for human-initiated worker runs (`swarm run`).
+type RunIssueRequest struct {
+	Project string `json:"project"`
+	Issue   int    `json:"issue"`
+	Actor   string `json:"actor,omitempty"`
+}
+
+// RunIssueResponse is returned by POST /v1/issues/run.
+type RunIssueResponse struct {
+	ProjectID string `json:"project_id"`
+	Issue     int    `json:"issue"`
+	Launched  bool   `json:"launched"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+// RunTrigger launches a single human-initiated worker run (`swarm run <repo>#<issue>`).
+type RunTrigger func(ctx context.Context, projectID string, issueNumber int, actor string) (launched bool, reason string, err error)
 
 // RunInspect is returned by GET /v1/runs/inspect?project=...&issue=...
 type RunInspect struct {
@@ -69,10 +88,11 @@ type CommandExecutor func(ctx context.Context, dec *store.Decision, opt store.De
 
 // Server serves swarmd's local control API.
 type Server struct {
-	HostID   string
-	Store    *store.Store
-	Executor CommandExecutor
-	mux      *http.ServeMux
+	HostID     string
+	Store      *store.Store
+	Executor   CommandExecutor
+	RunTrigger RunTrigger
+	mux        *http.ServeMux
 }
 
 func NewServer(hostID string, st *store.Store, exec CommandExecutor) *Server {
@@ -85,6 +105,7 @@ func NewServer(hostID string, st *store.Store, exec CommandExecutor) *Server {
 	s.mux.HandleFunc("GET /v1/status", s.handleStatus)
 	s.mux.HandleFunc("GET /v1/runs/inspect", s.handleRunInspect)
 	s.mux.HandleFunc("GET /v1/runs/tail", s.handleRunTail)
+	s.mux.HandleFunc("POST /v1/issues/run", s.handleRunIssue)
 	s.mux.HandleFunc("POST /v1/decisions/{id}/resolve", s.handleResolveDecision)
 	return s
 }
@@ -124,6 +145,11 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	issues, err := s.Store.ListIssues(ctx, "")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	prs, err := s.Store.ListPullRequests(ctx, "")
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -148,10 +174,46 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		HostID:    s.HostID,
 		Generated: time.Now().UTC().Format(time.RFC3339),
 		Projects:  projects,
+		Issues:    issues,
 		PRs:       prs,
 		Runs:      runs,
 		Decisions: decs,
 		Events:    evts,
+	})
+}
+
+func (s *Server) handleRunIssue(w http.ResponseWriter, r *http.Request) {
+	if s.RunTrigger == nil {
+		writeErr(w, http.StatusNotImplemented, "manual issue dispatch is not configured on this daemon")
+		return
+	}
+	var req RunIssueRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(req.Project) == "" || req.Issue <= 0 {
+		writeErr(w, http.StatusBadRequest, "project and positive issue are required")
+		return
+	}
+	if req.Actor == "" {
+		req.Actor = "local-cli"
+	}
+	projectID := s.resolveProjectID(r.Context(), req.Project)
+	launched, reason, err := s.RunTrigger(r.Context(), projectID, req.Issue, req.Actor)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	code := http.StatusOK
+	if !launched {
+		code = http.StatusConflict
+	}
+	writeJSON(w, code, RunIssueResponse{
+		ProjectID: projectID,
+		Issue:     req.Issue,
+		Launched:  launched,
+		Reason:    reason,
 	})
 }
 
@@ -343,19 +405,22 @@ func (s *Server) handleResolveDecision(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) lookupRunInfo(ctx context.Context, project string, issueNum int) (*RunInspect, error) {
-	// Resolve short repo name (e.g. "publicdocs-harvest-py") to full project_id if unique.
-	projectID := project
-	if !strings.Contains(project, "/") {
-		if projs, err := s.Store.ListProjects(ctx); err == nil {
-			for _, p := range projs {
-				if strings.HasSuffix(p.ID, "/"+project) || p.ID == project {
-					projectID = p.ID
-					break
-				}
+func (s *Server) resolveProjectID(ctx context.Context, project string) string {
+	if strings.Contains(project, "/") {
+		return project
+	}
+	if projs, err := s.Store.ListProjects(ctx); err == nil {
+		for _, p := range projs {
+			if strings.HasSuffix(p.ID, "/"+project) || p.ID == project {
+				return p.ID
 			}
 		}
 	}
+	return project
+}
+
+func (s *Server) lookupRunInfo(ctx context.Context, project string, issueNum int) (*RunInspect, error) {
+	projectID := s.resolveProjectID(ctx, project)
 	info := &RunInspect{ProjectID: projectID, IssueNumber: issueNum}
 	if iss, err := s.Store.GetIssue(ctx, projectID, issueNum); err == nil {
 		info.WorktreePath = iss.WorktreePath

@@ -421,3 +421,73 @@ func (c *Client) AddLabels(ctx context.Context, owner, repo string, number int, 
 	}
 	return nil
 }
+
+// CreatePullRequest opens a pull request via REST and returns its PR number and HTML URL.
+func (c *Client) CreatePullRequest(ctx context.Context, owner, repo, title, head, base, body string) (int, string, error) {
+	slug := owner + "/" + repo
+	tok, err := c.tokens.TokenForRepo(ctx, slug)
+	if err != nil {
+		return 0, "", err
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"title": title,
+		"head":  head,
+		"base":  base,
+		"body":  body,
+	})
+	endpoint := fmt.Sprintf("%s/repos/%s/%s/pulls", c.restBaseURL, owner, repo)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return 0, "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return 0, "", err
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	if resp.StatusCode != http.StatusCreated {
+		return 0, "", fmt.Errorf("ghsync: create PR HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+	}
+	var out struct {
+		Number  int    `json:"number"`
+		HTMLURL string `json:"html_url"`
+	}
+	if err := json.Unmarshal(respBody, &out); err != nil {
+		return 0, "", err
+	}
+	return out.Number, out.HTMLURL, nil
+}
+
+// PostIssueComment posts a comment on an issue or PR (used for dedicated SWARM_FACTS_V1 JSON comments).
+func (c *Client) PostIssueComment(ctx context.Context, owner, repo string, number int, body string) error {
+	slug := owner + "/" + repo
+	tok, err := c.tokens.TokenForRepo(ctx, slug)
+	if err != nil {
+		return err
+	}
+	payload, _ := json.Marshal(map[string]any{"body": body})
+	endpoint := fmt.Sprintf("%s/repos/%s/%s/issues/%d/comments", c.restBaseURL, owner, repo, number)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+		return fmt.Errorf("ghsync: post comment HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+	}
+	return nil
+}

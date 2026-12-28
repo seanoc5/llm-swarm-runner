@@ -62,6 +62,11 @@ const indexHTML = `<!doctype html>
     <div id="prs" class="empty">Loading...</div>
   </div>
 
+  <div class="card" style="margin-top:16px">
+    <h2>Issues (Click Run for Human-Initiated Worker)</h2>
+    <div id="issues" class="empty">Loading...</div>
+  </div>
+
   <div class="grid" style="margin-top:16px">
     <div class="card">
       <h2>Recent Worker Runs</h2>
@@ -85,6 +90,18 @@ async function resolveDecision(id, option, sha) {
   });
   const data = await r.json();
   if (!r.ok) { alert('Refused: ' + (data.error || r.status)); return; }
+  await refresh();
+}
+
+async function runIssue(project, issue) {
+  if (!confirm('Start a worker for ' + project + '#' + issue + '?')) return;
+  const r = await fetch('/v1/issues/run', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({project, issue, actor: 'local-webui'})
+  });
+  const data = await r.json();
+  if (!r.ok) { alert('Refused: ' + (data.reason || data.error || r.status)); return; }
   await refresh();
 }
 
@@ -136,6 +153,18 @@ async function refresh() {
         '<td>' + esc(pr.risk_effective || pr.risk_claimed || '-') + '</td>' +
         '<td>' + esc(pr.hold_reason || '-') + '</td>' +
         '<td><code>' + esc((pr.head_sha||'').slice(0,7)) + '</code></td></tr>').join('') + '</table>';
+  }
+
+  const iEl = document.getElementById('issues');
+  if (!d.issues || d.issues.length === 0) {
+    iEl.innerHTML = '<div class="empty">No open issues synced.</div>';
+  } else {
+    iEl.innerHTML = '<table><tr><th>Issue</th><th>State</th><th>Labels</th><th>Title</th><th></th></tr>' +
+      d.issues.map(x => '<tr><td><code>' + esc(x.project_id) + '#' + x.number + '</code></td>' +
+        '<td><span class="pill ' + (x.state==='running'?'warn':x.state==='pr_open'?'ok':'') + '">' + esc(x.state) + '</span></td>' +
+        '<td>' + esc((x.labels||[]).join(', ')) + '</td>' +
+        '<td>' + esc(x.title) + '</td>' +
+        '<td><button onclick="runIssue(\'' + esc(x.project_id) + '\',' + x.number + ')">Run</button></td></tr>').join('') + '</table>';
   }
 
   const rEl = document.getElementById('runs');
