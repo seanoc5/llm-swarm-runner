@@ -58,6 +58,9 @@ func TestWebUI_ServesDashboardAndControlAPI(t *testing.T) {
 	if strings.Contains(strings.ToLower(body), "onclick=") {
 		t.Fatalf("inline onclick= handler found; must use data-action delegated listener")
 	}
+	if strings.Contains(body, "Default if silent") {
+		t.Fatalf("Default if silent boilerplate should not be rendered in dashboard HTML")
+	}
 	for _, want := range []string{
 		`Needs you (<span id="decisions-count">0</span>)`,
 		`id="conn-banner"`,

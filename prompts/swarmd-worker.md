@@ -38,11 +38,10 @@ Before exiting, write `.swarm/result.json` (valid JSON, schema v1) in the worktr
       "kind": "do | decide",
       "title": "Short factual title",
       "target": "path/or/component",
-      "impact": "Why it matters",
+      "impact": "Why it matters (include any deadline, auto-action, or blocked work if ignored)",
       "question": "Required only when kind=decide",
       "options": ["Option A", "Option B"],
-      "recommendation": "Optional",
-      "default_if_silent": "Optional"
+      "recommendation": "Optional"
     }
   ]
 }

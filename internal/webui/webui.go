@@ -715,7 +715,6 @@ function renderDecisions(decisions, projectCount) {
     if (f.reason) metaParts.push('<div><strong>Why:</strong> ' + esc(f.reason) + '</div>');
     if (f.impact) metaParts.push('<div><strong>Impact:</strong> ' + esc(f.impact) + '</div>');
     if (f.recommendation) metaParts.push('<div><strong>Recommendation:</strong> ' + esc(f.recommendation) + '</div>');
-    if (f.default_if_silent) metaParts.push('<div><strong>Default if silent:</strong> ' + esc(f.default_if_silent) + '</div>');
 
     const refParts = [];
     if (hasRef) {
