@@ -1,0 +1,45 @@
+# Pilot #1: publicdocs-harvest-py (.swarm/config.yml)
+# Tier 1 isolation (no-dood): pure Python, no Docker socket mounted.
+repo: seanoc5/publicdocs-harvest-py
+default_branch: main
+driver: claude
+model: claude-sonnet-5-5
+max_budget_usd: 4.0
+resource_weight: 0.5
+max_workers: 2
+
+sandbox:
+  profile: no-dood
+  image: llm-swarm-runner:latest
+  cpus: 2
+  memory: 4g
+  gradle_limits: false
+
+verify:
+  cmd: "uv run pytest"
+  timeout_secs: 300
+  retry_on_fail: 1
+
+queue:
+  owner_labels: [sean]
+  stop_labels: [blocked, deferred, awaiting-review, demo]
+  night_window: "00:00-08:00"
+  night_issue_cap: 10
+  night_eligible_labels: [night-ok, swarm-followup]
+  followup_daily_cap: 10
+
+governance:
+  automerge:
+    low: true                     # deterministic gates + ~1c Gate 6 sanity check
+    medium: false
+    high: false                   # forced false in Phases 1-2 (ADR 0010 / C4)
+  risk_floor:
+    max_lines: 300
+    extra_protected_paths: []
+  migration_gate: true
+  rebased_green_shortcut: true
+
+deploy:
+  app: ""
+  dev_auto: false
+  prod_requires_approval: true

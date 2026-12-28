@@ -1,0 +1,480 @@
+// Package config loads and validates the two typed YAML files that replace
+// the legacy 81-env-var configuration:
+//   - ~/.config/swarm/host.yml       (HostConfig)
+//   - <repo>/.swarm/config.yml       (RepoConfig)
+package config
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// SandboxProfile enumerates the three explicit isolation profiles (ADR 0010 / C2).
+type SandboxProfile string
+
+const (
+	// SandboxStandard mounts /var/run/docker.sock for Testcontainers.
+	// Security tier: accident prevention only (host-root-equivalent socket).
+	SandboxStandard SandboxProfile = "standard"
+	// SandboxNoDooD omits /var/run/docker.sock. Real host & cross-repo containment.
+	SandboxNoDooD SandboxProfile = "no-dood"
+	// SandboxNoNet omits /var/run/docker.sock and uses --network none.
+	SandboxNoNet SandboxProfile = "no-net"
+)
+
+// DriverName enumerates supported LLM worker drivers in v1.
+type DriverName string
+
+const (
+	DriverClaude DriverName = "claude"
+	DriverAgy    DriverName = "agy"
+)
+
+var (
+	hhmmRangeRe = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]-([01][0-9]|2[0-3]):[0-5][0-9]$`)
+	repoSlugRe  = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+	memoryRe    = regexp.MustCompile(`^[0-9]+[kmgKMG]?$`)
+)
+
+// HostConfig represents ~/.config/swarm/host.yml.
+type HostConfig struct {
+	HostID       string          `yaml:"host_id"`
+	StateDB      string          `yaml:"state_db"`
+	SocketPath   string          `yaml:"socket_path"`
+	WorktreeRoot string          `yaml:"worktree_root"`
+	RunnerRoot   string          `yaml:"runner_root"`
+	Admission    AdmissionConfig `yaml:"admission"`
+	GitHubApp    GitHubAppConfig `yaml:"github_app"`
+	Desk         DeskConfig      `yaml:"desk"`
+	Drivers      DriversConfig   `yaml:"drivers"`
+	Projects     []ProjectRef    `yaml:"projects"`
+}
+
+type AdmissionConfig struct {
+	MaxWeight         float64 `yaml:"max_weight"`
+	MaxLoad1          string  `yaml:"max_load1"` // "auto" or float string
+	MinMemAvailMB     int     `yaml:"min_mem_avail_mb"`
+	SpawnStaggerSecs  int     `yaml:"spawn_stagger_secs"`
+	NightlyTestWindow string  `yaml:"nightly_test_window"`
+}
+
+type GitHubAppConfig struct {
+	AppID          int64  `yaml:"app_id"`
+	InstallationID int64  `yaml:"installation_id"`
+	PrivateKeyPath string `yaml:"private_key_path"`
+	BotLogin       string `yaml:"bot_login"`
+	APIBaseURL     string `yaml:"api_base_url"` // defaults to https://api.github.com
+}
+
+type DeskConfig struct {
+	Enabled          bool   `yaml:"enabled"`
+	URL              string `yaml:"url"`
+	TokenEnv         string `yaml:"token_env"`
+	SyncIntervalSecs int    `yaml:"sync_interval_secs"`
+}
+
+type DriversConfig struct {
+	DefaultCoding DriverName        `yaml:"default_coding"`
+	DefaultOps    DriverName        `yaml:"default_ops"`
+	AgyEnabled    bool              `yaml:"agy_enabled"` // Phase 3 flag; false in Phases 1-2 (C4)
+	SanityCheck   SanityCheckConfig `yaml:"sanity_check"`
+	Review        ReviewDrivers     `yaml:"review"`
+}
+
+type SanityCheckConfig struct {
+	Driver       DriverName `yaml:"driver"`
+	Model        string     `yaml:"model"`
+	MaxBudgetUSD float64    `yaml:"max_budget_usd"`
+	TimeoutSecs  int        `yaml:"timeout_secs"`
+}
+
+type ReviewDrivers struct {
+	Primary   ModelSpec `yaml:"primary"`
+	Secondary ModelSpec `yaml:"secondary"`
+}
+
+type ModelSpec struct {
+	Driver DriverName `yaml:"driver"`
+	Model  string     `yaml:"model"`
+}
+
+type ProjectRef struct {
+	Path string `yaml:"path"`
+}
+
+// RepoConfig represents <repo>/.swarm/config.yml (committed to the repository).
+type RepoConfig struct {
+	Repo           string           `yaml:"repo"`
+	DefaultBranch  string           `yaml:"default_branch"`
+	Driver         DriverName       `yaml:"driver"`
+	Model          string           `yaml:"model"`
+	MaxBudgetUSD   float64          `yaml:"max_budget_usd"`
+	ResourceWeight float64          `yaml:"resource_weight"`
+	MaxWorkers     int              `yaml:"max_workers"`
+	Sandbox        SandboxConfig    `yaml:"sandbox"`
+	Verify         VerifyConfig     `yaml:"verify"`
+	Queue          QueueConfig      `yaml:"queue"`
+	Governance     GovernanceConfig `yaml:"governance"`
+	Deploy         DeployConfig     `yaml:"deploy"`
+
+	// Runtime metadata populated by LoadRepoConfig (not serialized).
+	LocalPath string `yaml:"-"`
+	ConfigSHA string `yaml:"-"`
+}
+
+type SandboxConfig struct {
+	Profile      SandboxProfile `yaml:"profile"`
+	Image        string         `yaml:"image"`
+	CPUs         int            `yaml:"cpus"`
+	Memory       string         `yaml:"memory"`
+	GradleLimits bool           `yaml:"gradle_limits"`
+	ReapHook     string         `yaml:"reap_hook"`
+}
+
+type VerifyConfig struct {
+	Cmd         string `yaml:"cmd"`
+	TimeoutSecs int    `yaml:"timeout_secs"`
+	RetryOnFail int    `yaml:"retry_on_fail"`
+}
+
+type QueueConfig struct {
+	OwnerLabels         []string `yaml:"owner_labels"`
+	StopLabels          []string `yaml:"stop_labels"`
+	NightWindow         string   `yaml:"night_window"`
+	NightIssueCap       int      `yaml:"night_issue_cap"`
+	NightEligibleLabels []string `yaml:"night_eligible_labels"`
+	FollowupDailyCap    int      `yaml:"followup_daily_cap"`
+}
+
+type GovernanceConfig struct {
+	Automerge            AutomergeConfig `yaml:"automerge"`
+	RiskFloor            RiskFloorConfig `yaml:"risk_floor"`
+	MigrationGate        bool            `yaml:"migration_gate"`
+	RebasedGreenShortcut bool            `yaml:"rebased_green_shortcut"`
+}
+
+type AutomergeConfig struct {
+	Low    bool `yaml:"low"`
+	Medium bool `yaml:"medium"`
+	High   bool `yaml:"high"`
+}
+
+type RiskFloorConfig struct {
+	MaxLines            int      `yaml:"max_lines"`
+	ExtraProtectedPaths []string `yaml:"extra_protected_paths"`
+}
+
+type DeployConfig struct {
+	App                  string `yaml:"app"`
+	DevAuto              bool   `yaml:"dev_auto"`
+	ProdRequiresApproval bool   `yaml:"prod_requires_approval"`
+	DeployScript         string `yaml:"deploy_script"`
+}
+
+// EffectiveAutomergeHigh enforces ADR 0010 / C4: high-risk auto-merge is forced
+// OFF in code during Phases 1-2 whenever the secondary agy driver is unavailable.
+func (r *RepoConfig) EffectiveAutomergeHigh(agyEnabled bool) bool {
+	if !agyEnabled {
+		return false
+	}
+	return r.Governance.Automerge.High
+}
+
+// LoadHostConfig parses, applies defaults, expands paths, and validates host.yml.
+func LoadHostConfig(path string) (*HostConfig, error) {
+	data, err := os.ReadFile(expandHome(path))
+	if err != nil {
+		return nil, fmt.Errorf("read host config %s: %w", path, err)
+	}
+	return ParseHostConfig(data)
+}
+
+// ParseHostConfig parses raw YAML bytes into a validated HostConfig.
+func ParseHostConfig(data []byte) (*HostConfig, error) {
+	var cfg HostConfig
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&cfg); err != nil {
+		return nil, fmt.Errorf("parse host config: %w", err)
+	}
+	cfg.applyDefaults()
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
+func (c *HostConfig) applyDefaults() {
+	if c.HostID == "" {
+		if h, err := os.Hostname(); err == nil && h != "" {
+			c.HostID = h
+		} else {
+			c.HostID = "localhost"
+		}
+	}
+	if c.StateDB == "" {
+		c.StateDB = "~/.local/share/swarmd/swarm.db"
+	}
+	if c.SocketPath == "" {
+		c.SocketPath = "~/.local/share/swarmd/swarmd.sock"
+	}
+	if c.WorktreeRoot == "" {
+		c.WorktreeRoot = "/opt/work/.swarm-worktrees"
+	}
+	c.StateDB = expandHome(c.StateDB)
+	c.SocketPath = expandHome(c.SocketPath)
+	c.WorktreeRoot = expandHome(c.WorktreeRoot)
+	if c.RunnerRoot != "" {
+		c.RunnerRoot = expandHome(c.RunnerRoot)
+	}
+	if c.GitHubApp.PrivateKeyPath != "" {
+		c.GitHubApp.PrivateKeyPath = expandHome(c.GitHubApp.PrivateKeyPath)
+	}
+	if c.GitHubApp.BotLogin == "" {
+		c.GitHubApp.BotLogin = "swarm-runner[bot]"
+	}
+	if c.GitHubApp.APIBaseURL == "" {
+		c.GitHubApp.APIBaseURL = "https://api.github.com"
+	}
+	if c.Admission.MaxWeight <= 0 {
+		c.Admission.MaxWeight = 8.0
+	}
+	if c.Admission.MaxLoad1 == "" {
+		c.Admission.MaxLoad1 = "auto"
+	}
+	if c.Admission.MinMemAvailMB <= 0 {
+		c.Admission.MinMemAvailMB = 16384
+	}
+	if c.Admission.SpawnStaggerSecs <= 0 {
+		c.Admission.SpawnStaggerSecs = 45
+	}
+	if c.Desk.SyncIntervalSecs <= 0 {
+		c.Desk.SyncIntervalSecs = 5
+	}
+	if c.Drivers.DefaultCoding == "" {
+		c.Drivers.DefaultCoding = DriverClaude
+	}
+	if c.Drivers.DefaultOps == "" {
+		c.Drivers.DefaultOps = DriverAgy
+	}
+	if c.Drivers.SanityCheck.Driver == "" {
+		c.Drivers.SanityCheck.Driver = DriverClaude
+	}
+	if c.Drivers.SanityCheck.Model == "" {
+		c.Drivers.SanityCheck.Model = "claude-haiku-4-5"
+	}
+	if c.Drivers.SanityCheck.MaxBudgetUSD <= 0 {
+		c.Drivers.SanityCheck.MaxBudgetUSD = 0.05
+	}
+	if c.Drivers.SanityCheck.TimeoutSecs <= 0 {
+		c.Drivers.SanityCheck.TimeoutSecs = 60
+	}
+	if c.Drivers.Review.Primary.Driver == "" {
+		c.Drivers.Review.Primary = ModelSpec{Driver: DriverClaude, Model: "claude-sonnet-5-5"}
+	}
+	for i := range c.Projects {
+		c.Projects[i].Path = expandHome(c.Projects[i].Path)
+	}
+}
+
+// Validate checks host configuration invariants.
+func (c *HostConfig) Validate() error {
+	var errs []string
+	if strings.TrimSpace(c.HostID) == "" {
+		errs = append(errs, "host_id is required")
+	}
+	if c.Admission.MaxWeight <= 0 {
+		errs = append(errs, "admission.max_weight must be > 0")
+	}
+	if c.Admission.NightlyTestWindow != "" && !hhmmRangeRe.MatchString(c.Admission.NightlyTestWindow) {
+		errs = append(errs, fmt.Sprintf("admission.nightly_test_window %q must be HH:MM-HH:MM", c.Admission.NightlyTestWindow))
+	}
+	if err := validateDriver(c.Drivers.DefaultCoding); err != nil {
+		errs = append(errs, "drivers.default_coding: "+err.Error())
+	}
+	if err := validateDriver(c.Drivers.DefaultOps); err != nil {
+		errs = append(errs, "drivers.default_ops: "+err.Error())
+	}
+	if err := validateDriver(c.Drivers.SanityCheck.Driver); err != nil {
+		errs = append(errs, "drivers.sanity_check.driver: "+err.Error())
+	}
+	if c.Desk.Enabled && strings.TrimSpace(c.Desk.URL) == "" {
+		errs = append(errs, "desk.url is required when desk.enabled is true")
+	}
+	seen := make(map[string]struct{}, len(c.Projects))
+	for i, p := range c.Projects {
+		if strings.TrimSpace(p.Path) == "" {
+			errs = append(errs, fmt.Sprintf("projects[%d].path is empty", i))
+			continue
+		}
+		if _, dup := seen[p.Path]; dup {
+			errs = append(errs, fmt.Sprintf("duplicate project path %q", p.Path))
+		}
+		seen[p.Path] = struct{}{}
+	}
+	if len(errs) > 0 {
+		return errors.New("invalid host config: " + strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// LoadRepoConfig loads <repoPath>/.swarm/config.yml and computes its SHA-256.
+func LoadRepoConfig(repoPath string, agyEnabled bool) (*RepoConfig, error) {
+	absPath, err := filepath.Abs(expandHome(repoPath))
+	if err != nil {
+		return nil, fmt.Errorf("resolve repo path %s: %w", repoPath, err)
+	}
+	cfgPath := filepath.Join(absPath, ".swarm", "config.yml")
+	data, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return nil, fmt.Errorf("read repo config %s: %w", cfgPath, err)
+	}
+	cfg, err := ParseRepoConfig(data, agyEnabled)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", cfgPath, err)
+	}
+	cfg.LocalPath = absPath
+	return cfg, nil
+}
+
+// ParseRepoConfig parses raw YAML bytes into a validated RepoConfig.
+// When agyEnabled is false (Phases 1-2, ADR 0010 / C4), automerge.high is
+// forced false and driver: agy is rejected.
+func ParseRepoConfig(data []byte, agyEnabled bool) (*RepoConfig, error) {
+	var cfg RepoConfig
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&cfg); err != nil {
+		return nil, fmt.Errorf("parse repo config: %w", err)
+	}
+	sum := sha256.Sum256(data)
+	cfg.ConfigSHA = hex.EncodeToString(sum[:])
+	cfg.applyDefaults(agyEnabled)
+	if err := cfg.Validate(agyEnabled); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
+func (r *RepoConfig) applyDefaults(agyEnabled bool) {
+	if r.DefaultBranch == "" {
+		r.DefaultBranch = "main"
+	}
+	if r.Driver == "" {
+		r.Driver = DriverClaude
+	}
+	if r.Model == "" && r.Driver == DriverClaude {
+		r.Model = "claude-sonnet-5-5"
+	}
+	if r.MaxBudgetUSD <= 0 {
+		r.MaxBudgetUSD = 5.0
+	}
+	if r.ResourceWeight <= 0 {
+		r.ResourceWeight = 1.0
+	}
+	if r.MaxWorkers <= 0 {
+		r.MaxWorkers = 2
+	}
+	if r.Sandbox.Profile == "" {
+		r.Sandbox.Profile = SandboxNoDooD
+	}
+	if r.Sandbox.Image == "" {
+		r.Sandbox.Image = "llm-swarm-runner:latest"
+	}
+	if r.Sandbox.CPUs <= 0 {
+		r.Sandbox.CPUs = 2
+	}
+	if r.Sandbox.Memory == "" {
+		r.Sandbox.Memory = "4g"
+	}
+	if r.Verify.TimeoutSecs <= 0 {
+		r.Verify.TimeoutSecs = 600
+	}
+	if r.Verify.RetryOnFail < 0 {
+		r.Verify.RetryOnFail = 0
+	}
+	if r.Queue.NightIssueCap <= 0 {
+		r.Queue.NightIssueCap = 10
+	}
+	if r.Queue.FollowupDailyCap <= 0 {
+		r.Queue.FollowupDailyCap = 10
+	}
+	if r.Governance.RiskFloor.MaxLines <= 0 {
+		r.Governance.RiskFloor.MaxLines = 300
+	}
+	// ADR 0010 / C4: force automerge.high OFF in code during Phases 1-2.
+	if !agyEnabled {
+		r.Governance.Automerge.High = false
+	}
+}
+
+// Validate checks repo configuration invariants.
+func (r *RepoConfig) Validate(agyEnabled bool) error {
+	var errs []string
+	if !repoSlugRe.MatchString(r.Repo) {
+		errs = append(errs, fmt.Sprintf("repo %q must be owner/name", r.Repo))
+	}
+	if err := validateDriver(r.Driver); err != nil {
+		errs = append(errs, "driver: "+err.Error())
+	}
+	if r.Driver == DriverAgy && !agyEnabled {
+		errs = append(errs, "driver agy is not enabled until Phase 3 (set drivers.agy_enabled: true once available)")
+	}
+	switch r.Sandbox.Profile {
+	case SandboxStandard, SandboxNoDooD, SandboxNoNet:
+	default:
+		errs = append(errs, fmt.Sprintf("sandbox.profile %q must be one of standard, no-dood, no-net", r.Sandbox.Profile))
+	}
+	if !memoryRe.MatchString(r.Sandbox.Memory) {
+		errs = append(errs, fmt.Sprintf("sandbox.memory %q must look like 4g or 512m", r.Sandbox.Memory))
+	}
+	if r.ResourceWeight <= 0 || r.ResourceWeight > 16 {
+		errs = append(errs, fmt.Sprintf("resource_weight %.2f must be in (0, 16]", r.ResourceWeight))
+	}
+	if r.MaxWorkers < 1 || r.MaxWorkers > 32 {
+		errs = append(errs, fmt.Sprintf("max_workers %d must be in [1, 32]", r.MaxWorkers))
+	}
+	if r.Queue.NightWindow != "" && !hhmmRangeRe.MatchString(r.Queue.NightWindow) {
+		errs = append(errs, fmt.Sprintf("queue.night_window %q must be HH:MM-HH:MM", r.Queue.NightWindow))
+	}
+	if r.Deploy.App != "" && strings.ContainsAny(r.Deploy.App, " \t/\\;|&$") {
+		errs = append(errs, fmt.Sprintf("deploy.app %q contains unsafe characters", r.Deploy.App))
+	}
+	if len(errs) > 0 {
+		return errors.New("invalid repo config: " + strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+func validateDriver(d DriverName) error {
+	switch d {
+	case DriverClaude, DriverAgy:
+		return nil
+	default:
+		return fmt.Errorf("unsupported driver %q (allowed: claude, agy)", d)
+	}
+}
+
+func expandHome(p string) string {
+	if p == "~" {
+		if h, err := os.UserHomeDir(); err == nil {
+			return h
+		}
+		return p
+	}
+	if strings.HasPrefix(p, "~/") {
+		if h, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(h, p[2:])
+		}
+	}
+	return p
+}

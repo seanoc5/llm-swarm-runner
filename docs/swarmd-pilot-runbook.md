@@ -1,0 +1,64 @@
+# `swarmd` Phase 1 Pilot Runbook (`publicdocs-harvest-py` → `SAMlytics`)
+
+Implements [ADR 0010](./adr/0010-swarmd-go-control-plane-and-open-desk.md). All other Bash swarms stay untouched during the pilot.
+
+## 1. One-Time GitHub App Setup (~5 minutes)
+
+Create one personal GitHub App (`sean-swarm-runner`) under GitHub **Settings → Developer settings → GitHub Apps**:
+
+- **Repository permissions:**
+  - `Contents`: Read & Write
+  - `Pull Requests`: Read & Write
+  - `Issues`: Read & Write
+  - `Checks`: Read
+  - `Metadata`: Read
+- **Explicitly OFF (permanently, ADR 0010 / C6):** `Workflows`, `Administration`, org-level permissions.
+- **Install on:** `seanoc5/publicdocs-harvest-py` first (add `SAMlytics` when promoting Pilot #2).
+- **Save private key:**
+  ```bash
+  mkdir -p ~/.config/swarm && chmod 700 ~/.config/swarm
+  # save downloaded .pem as ~/.config/swarm/github-app.pem
+  chmod 600 ~/.config/swarm/github-app.pem
+  ```
+
+## 2. Build & Validate Configs
+
+```bash
+go build -o ~/.local/bin/swarmd ./cmd/swarmd
+go build -o ~/.local/bin/swarm  ./cmd/swarm
+
+# Copy example host.yml, fill in app_id & installation_id, then validate:
+swarmd --config ~/.config/swarm/host.yml --check-config
+```
+
+## 3. Pilot #1 — `publicdocs-harvest-py` (`no-dood`)
+
+1. Commit `deploy/examples/publicdocs-harvest-py.config.yml` as `<repo>/.swarm/config.yml`.
+2. Stop only the legacy watcher for `publicdocs-harvest-py` (`scripts/llm-stop.sh` in that repo).
+3. Seed 3–5 small `night-ok` housekeeping issues for fast end-to-end signal.
+4. Start `swarmd` (foreground or systemd user unit):
+   ```bash
+   swarmd --config ~/.config/swarm/host.yml --ui-addr 127.0.0.1:7777
+   ```
+5. Observe and operate locally:
+   - `swarm status`
+   - `swarm tail publicdocs-harvest-py#<issue> --follow`
+   - `swarm shell publicdocs-harvest-py#<issue>` / `swarm resume publicdocs-harvest-py#<issue>`
+   - `swarm decide <decision-id> merge`
+   - Or open `http://127.0.0.1:7777` for the built-in local reference desk.
+
+## 4. Pilot #2 — `SAMlytics` (`standard`, Testcontainers)
+
+Once 2–3 Pilot #1 runs finish cleanly:
+1. Add `SAMlytics` to the GitHub App installation.
+2. Commit `deploy/examples/SAMlytics.config.yml` as `/opt/work/springboot/SAMlytics/.swarm/config.yml`.
+3. Uncomment `SAMlytics` in `~/.config/swarm/host.yml`, stop its legacy watcher, and restart `swarmd`.
+
+## 5. Instant Rollback (2 commands, zero data loss)
+
+```bash
+systemctl --user stop swarmd   # or Ctrl-C if running in foreground
+cd /opt/work/oconeco/publicdocs-harvest-py && /opt/work/llm-swarm-runner/llm-start.sh
+```
+
+Full repo rollback anchor (if ever needed): git tag `pre-swarmd-rewrite` (`e1a0c92`), branch `legacy/tmux-bash`, Docker image `llm-swarm-runner:pre-swarmd`.

@@ -1,0 +1,42 @@
+# Example ~/.config/swarm/host.yml for minti9 (Phase 1 pilot)
+host_id: minti9
+state_db: ~/.local/share/swarmd/swarm.db
+socket_path: ~/.local/share/swarmd/swarmd.sock
+worktree_root: /mnt/wd1t/worktrees/swarmd
+runner_root: /opt/work/llm-swarm-runner
+
+admission:
+  max_weight: 8.0
+  max_load1: auto
+  min_mem_avail_mb: 16384
+  spawn_stagger_secs: 45
+  nightly_test_window: "02:05-06:00"
+
+github_app:
+  app_id: 123456                  # replace with your GitHub App ID
+  installation_id: 789012         # replace with installation ID
+  private_key_path: ~/.config/swarm/github-app.pem
+  bot_login: "swarm-runner[bot]"
+
+desk:
+  enabled: false                  # Phase 1: local CLI / optional --ui-addr; Phase 2: true
+  url: "https://corpusminder.oconeco.com/api/swarm-desk/v1"
+  token_env: "SWARM_DESK_TOKEN"
+  sync_interval_secs: 5
+
+drivers:
+  default_coding: claude
+  default_ops: agy
+  agy_enabled: false              # Phase 3 unlocks agy + two-family red auto-merge (C4)
+  sanity_check:
+    driver: claude
+    model: claude-haiku-4-5
+    max_budget_usd: 0.05
+    timeout_secs: 60
+  review:
+    primary:   { driver: claude, model: claude-sonnet-5-5 }
+    secondary: { driver: agy,    model: gemini-2.5-pro }
+
+projects:
+  - path: /opt/work/oconeco/publicdocs-harvest-py   # Pilot #1 (no-dood)
+  # - path: /opt/work/springboot/SAMlytics          # Pilot #2 (standard, uncomment after Pilot #1 proves out)
