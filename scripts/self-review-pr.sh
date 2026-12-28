@@ -12,9 +12,9 @@
 # docs/ringer-adoptions.md #2).
 #
 # The review itself is the existing skill prompt
-# (prompts/skill-self-review.md) fed to a fresh Claude or Codex session together
-# with the PR title/body and full diff — zero shared context with whoever
-# wrote the code; that's the point.
+# (prompts/skill-self-review.md) fed to a fresh Claude, Codex, or Antigravity
+# (agy) session together with the PR title/body and full diff — zero shared
+# context with whoever wrote the code; that's the point.
 #
 # Usage:
 #   self-review-pr.sh <PR#> [--post] [--force] [--rerun] [--model <id>] [--actor <name>]
@@ -77,8 +77,14 @@
 #             Every excluded file is named (path, bytes, lines) in the
 #             review prompt and in the printed/posted verdict. Nothing is
 #             truncated: a file is either in the prompt whole or listed.
-#   SELF_REVIEW_CMD selects claude or codex; defaults to WORKER_CMD when
-#             it is codex, otherwise claude for compatibility.
+#   SELF_REVIEW_CMD selects claude, codex, or agy; defaults to WORKER_CMD when
+#             it is codex, otherwise claude for compatibility (so agy swarms
+#             without SELF_REVIEW_CMD keep cross-model claude reviews).
+#   SELF_REVIEW_AGY_INLINE_MAX_BYTES  (default 100000) when SELF_REVIEW_CMD=agy
+#             and the payload exceeds this threshold (below Linux's 128 KB
+#             single-argv limit), the prompt is written to a file inside the
+#             scratch dir and agy is instructed to read it instead of passing
+#             the whole diff on argv.
 #   SELF_REVIEW_UNSET_API_KEY=1  run `claude -p` under `env -u
 #             ANTHROPIC_API_KEY`, so the review uses the claude.ai login
 #             instead of an exhausted/unrelated API key a project .envrc
@@ -180,7 +186,7 @@ fi
 [ -r "$SKILL" ] || { echo "ERROR: skill prompt not readable: $SKILL" >&2; exit 1; }
 command -v gh >/dev/null 2>&1 || { echo "ERROR: gh required" >&2; exit 1; }
 case "$REVIEW_CMD" in
-    claude|codex) ;;
+    claude|codex|agy) ;;
     *) echo "ERROR: unsupported SELF_REVIEW_CMD: $REVIEW_CMD" >&2; exit 1 ;;
 esac
 command -v "$REVIEW_CMD" >/dev/null 2>&1 || { echo "ERROR: $REVIEW_CMD CLI required" >&2; exit 1; }
@@ -482,6 +488,32 @@ if [ "$REVIEW_CMD" = "codex" ]; then
         exit 1
     fi
     REVIEW="$(cat "$REVIEW_FILE")"
+elif [ "$REVIEW_CMD" = "agy" ]; then
+    # Read-only fresh session in a scratch dir so stray output cannot land in a
+    # worktree; the PR head checkout is exposed via --add-dir. `--sandbox`
+    # restricts terminal commands and `--mode plan` keeps the session read-only.
+    # Because `agy --print` takes its prompt as an argv string, payloads above
+    # SELF_REVIEW_AGY_INLINE_MAX_BYTES (default 100000, below Linux's 128 KB
+    # single-argument limit) are written to $SCRATCH/review-prompt.md instead.
+    SCRATCH="$(mktemp -d -t swarm-review-scratch-XXXXXX)"
+    : "${GH_REPO:=$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null || true)}"
+    [ -z "$GH_REPO" ] || export GH_REPO
+    AGY_INLINE_MAX="${SELF_REVIEW_AGY_INLINE_MAX_BYTES:-100000}"
+    if [ "$PAYLOAD_BYTES" -le "$AGY_INLINE_MAX" ]; then
+        AGY_PROMPT="$(review_payload)"
+    else
+        review_payload > "$SCRATCH/review-prompt.md"
+        AGY_PROMPT="Read $SCRATCH/review-prompt.md in full and follow every instruction in it, reading any referenced repository files under ${HEAD_WT:-$REPO_ROOT}. Output only the requested review starting with the verdict token."
+    fi
+    if REVIEW="$(cd "$SCRATCH" && agy "${MODEL_OPTS[@]}" --sandbox --mode plan --add-dir "${HEAD_WT:-$REPO_ROOT}" --output-format text --print "$AGY_PROMPT")"; then
+        :
+    else
+        echo "--- agy --print output (last 20 lines) ---" >&2
+        printf '%s\n' "$REVIEW" | tail -n 20 >&2
+        echo "---" >&2
+        echo "ERROR: agy review invocation failed" >&2
+        exit 1
+    fi
 else
     # ANTHROPIC_API_KEY, when set, outranks the claude.ai login. Optionally
     # drop it for this call (#673).

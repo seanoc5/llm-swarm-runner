@@ -59,7 +59,10 @@ export CLAUDE_STUB_OUTPUT="$TEST_DIR/review-output.txt"
 export GH_PR_JSON_FILE="$TEST_DIR/pr.json"
 export CODEX_ARGS_LOG="$TEST_DIR/codex.args"
 export CODEX_PAYLOAD_LOG="$TEST_DIR/codex.payload"
-unset SELF_REVIEW_CMD SELF_REVIEW_MODEL WORKER_CMD WORKER_MODEL SELF_REVIEW_UNSET_API_KEY ANTHROPIC_API_KEY
+export AGY_ARGS_LOG="$TEST_DIR/agy.args"
+export AGY_PROMPT_LOG="$TEST_DIR/agy.prompt"
+export AGY_FILE_COPY="$TEST_DIR/agy.promptfile"
+unset SELF_REVIEW_CMD SELF_REVIEW_MODEL SELF_REVIEW_AGY_INLINE_MAX_BYTES WORKER_CMD WORKER_MODEL SELF_REVIEW_UNSET_API_KEY ANTHROPIC_API_KEY
 : > "$GH_COMMENTS_FILE"
 
 mkdir -p "$TEST_DIR/bin"
@@ -124,7 +127,15 @@ done
 echo 'APPROVE'
 exit "${CODEX_STUB_EXIT:-0}"
 EOF
-chmod +x "$TEST_DIR/bin/gh" "$TEST_DIR/bin/claude" "$TEST_DIR/bin/codex" "$TEST_DIR/bin/tmux"
+cat > "$TEST_DIR/bin/agy" <<'EOF'
+#!/usr/bin/env bash
+printf '%s | cwd=%s\n' "$*" "$PWD" > "$AGY_ARGS_LOG"
+printf '%s\n' "${!#}" > "$AGY_PROMPT_LOG"
+[ -f "$PWD/review-prompt.md" ] && cp "$PWD/review-prompt.md" "$AGY_FILE_COPY" || rm -f "$AGY_FILE_COPY"
+cat "$CLAUDE_STUB_OUTPUT"
+exit "${AGY_STUB_EXIT:-0}"
+EOF
+chmod +x "$TEST_DIR/bin/gh" "$TEST_DIR/bin/claude" "$TEST_DIR/bin/codex" "$TEST_DIR/bin/agy" "$TEST_DIR/bin/tmux"
 export PATH="$TEST_DIR/bin:$PATH"
 
 # ============================================================================
@@ -209,6 +220,59 @@ grep -q -- '--model explicit-sol' "$CODEX_ARGS_LOG" || red "--model must overrid
 if WORKER_CMD=codex CODEX_STUB_EXIT=9 "$REVIEW" 42 >/dev/null 2>&1; then RC=0; else RC=$?; fi
 [ "$RC" -eq 1 ] || red "failed Codex invocation must fail closed (rc=$RC)"
 green "Codex model selection, stdin payload, final verdict, and failure handling"
+
+heading "Antigravity (agy) reviews run read-only in scratch dir, support large-prompt file fallback, and fail closed"
+printf 'BLOCK: missing edge case\n' > "$CLAUDE_STUB_OUTPUT"
+if SELF_REVIEW_CMD=agy SELF_REVIEW_MODEL=gemini-4-neon-high "$REVIEW" 42 >/dev/null; then RC=0; else RC=$?; fi
+[ "$RC" -eq 2 ] || red "agy BLOCK review expected exit 2, got $RC"
+grep -qF -- '--model gemini-4-neon-high' "$AGY_ARGS_LOG" || red "SELF_REVIEW_MODEL not passed to agy"
+grep -qF -- '--sandbox --mode plan' "$AGY_ARGS_LOG" || red "agy review must run with --sandbox --mode plan"
+grep -qF -- '--add-dir ' "$AGY_ARGS_LOG" || red "agy review missing --add-dir"
+grep -qF -- '--output-format text --print' "$AGY_ARGS_LOG" || red "agy review missing --output-format text --print"
+grep -q 'swarm-review-scratch-' "$AGY_ARGS_LOG" || red "agy review must run from scratch dir"
+grep -q 'Fake PR body' "$AGY_PROMPT_LOG" || red "agy inline prompt missing PR body"
+grep -q 'diff --git' "$AGY_PROMPT_LOG" || red "agy inline prompt missing diff"
+[ ! -f "$AGY_FILE_COPY" ] || red "inline agy prompt should not write review-prompt.md"
+
+if SELF_REVIEW_CMD=agy SELF_REVIEW_MODEL=gemini-4-neon-high "$REVIEW" 42 --model gemini-4-neon-xhigh >/dev/null; then RC=0; else RC=$?; fi
+[ "$RC" -eq 2 ] || red "agy explicit --model override failed (rc=$RC)"
+grep -qF -- '--model gemini-4-neon-xhigh' "$AGY_ARGS_LOG" || red "--model must override SELF_REVIEW_MODEL for agy"
+
+# Cross-model safety: WORKER_CMD=claude WORKER_MODEL=opus must not leak --model opus to agy.
+if SELF_REVIEW_CMD=agy WORKER_CMD=claude WORKER_MODEL=opus "$REVIEW" 42 >/dev/null; then RC=0; else RC=$?; fi
+[ "$RC" -eq 2 ] || red "agy with unset SELF_REVIEW_MODEL failed (rc=$RC)"
+grep -q -- '--model' "$AGY_ARGS_LOG" && red "claude WORKER_MODEL leaked into agy invocation"
+
+# Backward compatibility: WORKER_CMD=agy without SELF_REVIEW_CMD stays on claude (cross-model default).
+: > "$TEST_DIR/claude.args"
+if CLAUDE_ARGS_LOG="$TEST_DIR/claude.args" WORKER_CMD=agy WORKER_MODEL=gemini-4-carbon-medium "$REVIEW" 42 >/dev/null; then RC=0; else RC=$?; fi
+[ "$RC" -eq 2 ] || red "WORKER_CMD=agy default claude review failed (rc=$RC)"
+[ -s "$TEST_DIR/claude.args" ] || red "WORKER_CMD=agy without SELF_REVIEW_CMD should keep claude default"
+
+# Large prompt fallback avoids Linux 128 KB single-argv limit.
+printf 'APPROVE\n' > "$CLAUDE_STUB_OUTPUT"
+if SELF_REVIEW_CMD=agy SELF_REVIEW_AGY_INLINE_MAX_BYTES=10 "$REVIEW" 42 >/dev/null; then RC=0; else RC=$?; fi
+[ "$RC" -eq 0 ] || red "agy file-backed prompt review expected exit 0, got $RC"
+grep -q 'review-prompt.md' "$AGY_PROMPT_LOG" || red "large agy prompt must instruct reading review-prompt.md"
+[ -f "$AGY_FILE_COPY" ] || red "large agy prompt did not write review-prompt.md"
+grep -q 'Fake PR body' "$AGY_FILE_COPY" || red "review-prompt.md missing PR body"
+grep -q 'diff --git' "$AGY_FILE_COPY" || red "review-prompt.md missing diff"
+
+# --post records model= and fresh agy session footer.
+: > "$GH_COMMENTS_FILE"
+: > "$GH_LOG"
+if SELF_REVIEW_CMD=agy SELF_REVIEW_MODEL=gemini-4-neon-high "$REVIEW" 42 --post >/dev/null; then RC=0; else RC=$?; fi
+[ "$RC" -eq 0 ] || red "agy --post review expected exit 0, got $RC"
+grep -q 'model=gemini-4-neon-high' "$GH_LOG" || red "agy --post marker missing model=gemini-4-neon-high"
+grep -q 'fresh agy session' "$GH_LOG" || red "agy --post footer missing fresh agy session"
+
+# Failure surfaces output and exits 1 (fail closed).
+printf 'agy auth expired\n' > "$CLAUDE_STUB_OUTPUT"
+ERR="$(SELF_REVIEW_CMD=agy AGY_STUB_EXIT=9 "$REVIEW" 42 2>&1 >/dev/null)" && RC=0 || RC=$?
+[ "$RC" -eq 1 ] || red "failed agy invocation must fail closed (rc=$RC)"
+printf '%s' "$ERR" | grep -q 'agy auth expired' || red "agy output not echoed on failure"
+printf '%s' "$ERR" | grep -q 'ERROR: agy review invocation failed' || red "agy ERROR line missing"
+green "agy model selection, read-only scratch dir, large-prompt file fallback, --post marker, and failure handling"
 
 heading "claude -p failure surfaces its output and the API-key hint (#673)"
 printf 'API Error: 400 You have reached your specified API usage limits\n' > "$CLAUDE_STUB_OUTPUT"
