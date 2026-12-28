@@ -17,6 +17,7 @@ import (
 
 	"github.com/seanoc5/llm-swarm-runner/internal/config"
 	"github.com/seanoc5/llm-swarm-runner/internal/control"
+	"github.com/seanoc5/llm-swarm-runner/internal/driver"
 	"github.com/seanoc5/llm-swarm-runner/internal/fsm"
 	"github.com/seanoc5/llm-swarm-runner/internal/ghapp"
 	"github.com/seanoc5/llm-swarm-runner/internal/ghsync"
@@ -32,6 +33,7 @@ func main() {
 	checkConfig := flag.Bool("check-config", false, "validate host.yml and all repo .swarm/config.yml files then exit")
 	uiAddr := flag.String("ui-addr", "", "optional loopback address for built-in reference web UI (e.g. 127.0.0.1:7777)")
 	pollInterval := flag.Duration("poll-interval", 30*time.Second, "GitHub sync & FSM tick interval")
+	dispatchWorkers := flag.Bool("dispatch", true, "spawn workers for eligible open issues (set false for sync/observe-only dry runs)")
 	once := flag.Bool("once", false, "run one sync + FSM tick then exit")
 	flag.Parse()
 
@@ -41,12 +43,14 @@ func main() {
 	}
 
 	repoCfgs := make([]*config.RepoConfig, 0, len(hostCfg.Projects))
+	repoByID := make(map[string]*config.RepoConfig, len(hostCfg.Projects))
 	for _, ref := range hostCfg.Projects {
 		rc, err := config.LoadRepoConfig(ref.Path, hostCfg.Drivers.AgyEnabled)
 		if err != nil {
 			log.Fatalf("load repo config for %s: %v", ref.Path, err)
 		}
 		repoCfgs = append(repoCfgs, rc)
+		repoByID[rc.Repo] = rc
 	}
 
 	if *checkConfig {
@@ -81,9 +85,12 @@ func main() {
 	}
 
 	// Build GitHub App minter + sync client if configured.
-	var ghClient *ghsync.Client
+	var (
+		minter   *ghapp.Minter
+		ghClient *ghsync.Client
+	)
 	if hostCfg.GitHubApp.AppID > 0 && hostCfg.GitHubApp.InstallationID > 0 && hostCfg.GitHubApp.PrivateKeyPath != "" {
-		minter, err := ghapp.NewMinter(ghapp.Config{
+		minter, err = ghapp.NewMinter(ghapp.Config{
 			AppID:          hostCfg.GitHubApp.AppID,
 			InstallationID: hostCfg.GitHubApp.InstallationID,
 			PrivateKeyPath: hostCfg.GitHubApp.PrivateKeyPath,
@@ -103,18 +110,29 @@ func main() {
 			runnerRoot = wd
 		}
 	}
+	promptBytes, _ := os.ReadFile(filepath.Join(runnerRoot, "prompts", "swarmd-worker.md"))
+	logDir := filepath.Join(filepath.Dir(hostCfg.StateDB), "logs")
+
+	bridge := &fsm.ScriptGateBridge{RunnerRoot: runnerRoot}
 	engine := &fsm.Engine{
 		Store:      st,
-		Bridge:     &fsm.ScriptGateBridge{RunnerRoot: runnerRoot},
+		Bridge:     bridge,
 		Sanity:     &fsm.ClaudeSanityChecker{Cfg: hostCfg.Drivers.SanityCheck},
 		AgyEnabled: hostCfg.Drivers.AgyEnabled,
 	}
+	sched := &fsm.Scheduler{Cfg: hostCfg.Admission}
+	var ghOps IssueGitHubOps
+	if ghClient != nil {
+		ghOps = ghClient
+	}
+	dispatcher := NewDispatcher(st, sched, driver.NewClaudeDriver(), minter, ghOps, hostCfg.WorktreeRoot, logDir, string(promptBytes))
 
-	ctrl := control.NewServer(hostCfg.HostID, st, nil)
+	cmdExec := NewCommandExecutor(st, repoByID, bridge, ghOps)
+	ctrl := control.NewServer(hostCfg.HostID, st, cmdExec)
 	if _, _, err := ctrl.ListenUnix(ctx, hostCfg.SocketPath); err != nil {
 		log.Fatalf("listen unix socket %s: %v", hostCfg.SocketPath, err)
 	}
-	log.Printf("swarmd listening on unix://%s (%d projects)", hostCfg.SocketPath, len(repoCfgs))
+	log.Printf("swarmd listening on unix://%s (%d projects, dispatch=%v)", hostCfg.SocketPath, len(repoCfgs), *dispatchWorkers)
 
 	if *uiAddr != "" {
 		uiSrv := &http.Server{
@@ -137,6 +155,12 @@ func main() {
 	}
 
 	tick := func() {
+		projects, _ := st.ListProjects(ctx)
+		pausedMap := make(map[string]bool, len(projects))
+		for _, p := range projects {
+			pausedMap[p.ID] = p.Paused
+		}
+
 		for _, rc := range repoCfgs {
 			if ghClient != nil {
 				parts := strings.SplitN(rc.Repo, "/", 2)
@@ -145,15 +169,33 @@ func main() {
 					log.Printf("[%s] sync error: %v", rc.Repo, err)
 					continue
 				}
+				openIssueSet := make(map[int]bool, len(snap.Issues))
 				for _, iss := range snap.Issues {
+					openIssueSet[iss.Number] = true
+					existing, err := st.GetIssue(ctx, rc.Repo, iss.Number)
+					state := "eligible"
+					worktree, branch, container := "", "", ""
+					retries := 0
+					if err == nil {
+						state = existing.State
+						worktree = existing.WorktreePath
+						branch = existing.BranchName
+						container = existing.ContainerID
+						retries = existing.RetryCount
+					}
 					_ = st.UpsertIssue(ctx, store.Issue{
-						ProjectID: rc.Repo,
-						Number:    iss.Number,
-						State:     "discovered",
-						Title:     iss.Title,
-						Labels:    iss.Labels,
+						ProjectID:    rc.Repo,
+						Number:       iss.Number,
+						State:        state,
+						Title:        iss.Title,
+						Labels:       iss.Labels,
+						WorktreePath: worktree,
+						BranchName:   branch,
+						ContainerID:  container,
+						RetryCount:   retries,
 					})
 				}
+
 				for _, rpr := range snap.PullRequests {
 					ciState := "PENDING"
 					if chk, err := ghClient.FetchCheckRuns(ctx, parts[0], parts[1], rpr.HeadSHA, ""); err == nil && !chk.NotModified {
@@ -195,12 +237,32 @@ func main() {
 					}
 				}
 				_ = st.UpdateProjectSync(ctx, rc.Repo, "")
+
+				// Dispatch eligible issues under weighted host caps.
+				if *dispatchWorkers {
+					eligible, _ := st.ListIssues(ctx, rc.Repo, "eligible")
+					closedIssues := make(map[int]bool)
+					allStored, _ := st.ListIssues(ctx, rc.Repo)
+					for _, si := range allStored {
+						if !openIssueSet[si.Number] || si.State == "closed" {
+							closedIssues[si.Number] = true
+						}
+					}
+					for _, iss := range eligible {
+						if launched, reason := dispatcher.TryDispatch(ctx, rc, iss, pausedMap[rc.Repo], closedIssues); launched {
+							log.Printf("[%s#%d] worker dispatched (profile=%s)", rc.Repo, iss.Number, rc.Sandbox.Profile)
+						} else if reason != "" && reason != "already_running" {
+							log.Printf("[%s#%d] deferred: %s", rc.Repo, iss.Number, reason)
+						}
+					}
+				}
 			}
 		}
 	}
 
 	tick()
 	if *once {
+		dispatcher.Wait()
 		return
 	}
 
@@ -209,7 +271,8 @@ func main() {
 	for {
 		select {
 		case <-ctx.Done():
-			log.Printf("swarmd shutting down cleanly")
+			log.Printf("swarmd shutting down cleanly; waiting for active workers")
+			dispatcher.Wait()
 			return
 		case <-ticker.C:
 			tick()
