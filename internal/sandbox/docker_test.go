@@ -10,15 +10,19 @@ import (
 
 func TestBuildDockerRunArgs_ProfileIsolation(t *testing.T) {
 	base := ContainerSpec{
-		Name:           "swarm-test-1",
-		Image:          "llm-swarm-runner:latest",
-		WorktreePath:   "/tmp/wt-1",
-		GitCommonDir:   "/tmp/repo/.git",
-		GitWorktreeDir: "/tmp/repo/.git/worktrees/wt-1",
-		CPUs:           2,
-		Memory:         "4g",
-		GitHubToken:    "ghs_single_repo",
-		Command:        []string{"claude", "-p", "hi"},
+		Name:            "swarm-test-1",
+		Image:           "llm-swarm-runner:latest",
+		WorktreePath:    "/tmp/wt-1",
+		GitCommonDir:    "/tmp/repo/.git",
+		GitWorktreeDir:  "/tmp/repo/.git/worktrees/wt-1",
+		ClaudeDir:       "/home/sean/.claude",
+		ClaudeStateFile: "/home/sean/.claude-sandbox-configs/test.claude.json",
+		NpmGlobalDir:    "/home/sean/.npm-global",
+		CPUs:            2,
+		Memory:          "4g",
+		GitHubToken:     "ghs_single_repo",
+		BotLogin:        "seanoc5-swarm-runner[bot]",
+		Command:         []string{"claude", "-p", "hi"},
 	}
 
 	// 1. no-dood must NEVER mount docker.sock
@@ -32,11 +36,18 @@ func TestBuildDockerRunArgs_ProfileIsolation(t *testing.T) {
 	if strings.Contains(joined, "docker.sock") {
 		t.Fatalf("SECURITY VIOLATION: no-dood mounted docker.sock: %s", joined)
 	}
-	if !strings.Contains(joined, "/tmp/repo/.git:/tmp/repo/.git:ro") {
-		t.Errorf("missing #504 git-common-dir :ro mount in %s", joined)
-	}
-	if !strings.Contains(joined, "/tmp/repo/.git/worktrees/wt-1:/tmp/repo/.git/worktrees/wt-1:rw") {
-		t.Errorf("missing git worktree :rw mount in %s", joined)
+	for _, want := range []string{
+		"/tmp/repo/.git:/tmp/repo/.git:ro",
+		"/tmp/repo/.git/worktrees/wt-1:/tmp/repo/.git/worktrees/wt-1:rw",
+		"/home/sean/.claude:/home/sandbox/.claude:rw",
+		"destination=/home/sandbox/.claude/chrome",
+		"/home/sean/.npm-global:/home/sandbox/.npm-global:ro",
+		"GIT_CONFIG_COUNT=4",
+		"seanoc5-swarm-runner[bot]",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing expected mount/env %q in %s", want, joined)
+		}
 	}
 
 	// 2. no-net must NEVER mount docker.sock AND must set --network none

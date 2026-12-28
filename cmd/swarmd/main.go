@@ -126,6 +126,7 @@ func main() {
 		ghOps = ghClient
 	}
 	dispatcher := NewDispatcher(st, sched, driver.NewClaudeDriver(), minter, ghOps, hostCfg.WorktreeRoot, logDir, string(promptBytes))
+	dispatcher.BotLogin = hostCfg.GitHubApp.BotLogin
 
 	cmdExec := NewCommandExecutor(st, repoByID, bridge, ghOps)
 	ctrl := control.NewServer(hostCfg.HostID, st, cmdExec)

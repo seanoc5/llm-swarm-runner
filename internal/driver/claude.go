@@ -25,12 +25,16 @@ type RunSpec struct {
 	WorktreePath    string
 	GitCommonDir    string
 	GitWorktreeDir  string
+	ClaudeDir       string
+	ClaudeHooksDir  string
 	ClaudeStateFile string
+	NpmGlobalDir    string
 	SandboxProfile  config.SandboxProfile
 	Image           string
 	CPUs            int
 	Memory          string
 	GitHubToken     string
+	BotLogin        string
 	Prompt          string
 	Model           string
 	Timeout         time.Duration
@@ -112,10 +116,14 @@ func defaultDockerCommand(ctx context.Context, spec RunSpec, innerArgs []string)
 		WorktreePath:    spec.WorktreePath,
 		GitCommonDir:    spec.GitCommonDir,
 		GitWorktreeDir:  spec.GitWorktreeDir,
+		ClaudeDir:       spec.ClaudeDir,
+		ClaudeHooksDir:  spec.ClaudeHooksDir,
 		ClaudeStateFile: spec.ClaudeStateFile,
+		NpmGlobalDir:    spec.NpmGlobalDir,
 		CPUs:            spec.CPUs,
 		Memory:          spec.Memory,
 		GitHubToken:     spec.GitHubToken,
+		BotLogin:        spec.BotLogin,
 		Command:         innerArgs,
 	})
 	if err != nil {

@@ -23,10 +23,14 @@ type ContainerSpec struct {
 	WorktreePath    string
 	GitCommonDir    string // main repo .git dir; mounted :ro for lockdown (#504)
 	GitWorktreeDir  string // .git/worktrees/<name>; mounted :rw for commits
-	ClaudeStateFile string // per-container isolated .claude.json copy
+	ClaudeDir       string // host ~/.claude -> /home/sandbox/.claude:rw
+	ClaudeHooksDir  string // host ~/.claude/hooks -> host path :ro (#837)
+	ClaudeStateFile string // per-container isolated .claude.json -> /home/sandbox/.claude.json:rw (#286)
+	NpmGlobalDir    string // host ~/.npm-global -> /home/sandbox/.npm-global:ro (#742, claude binary)
 	CPUs            int
 	Memory          string
 	GitHubToken     string // short-lived single-repo App token (never host GH_TOKEN)
+	BotLogin        string // e.g. seanoc5-swarm-runner[bot]
 	ExtraEnv        map[string]string
 	Command         []string
 }
@@ -87,15 +91,45 @@ func BuildDockerRunArgs(spec ContainerSpec) ([]string, error) {
 		args = append(args, "-v", spec.GitWorktreeDir+":"+spec.GitWorktreeDir+":rw")
 	}
 
-	// Per-container isolated Claude state file.
+	// Claude Code runtime & auth mounts matching llm-swarm-runner:latest (/home/sandbox).
+	if spec.ClaudeDir != "" {
+		args = append(args,
+			"-v", spec.ClaudeDir+":/home/sandbox/.claude:rw",
+			// Shadow chrome native-host dir with tmpfs (#518) so container never clobbers host bridge.
+			"--mount", "type=tmpfs,destination=/home/sandbox/.claude/chrome,tmpfs-mode=1777",
+		)
+	}
+	if spec.ClaudeHooksDir != "" && spec.ClaudeHooksDir != "/home/sandbox/.claude/hooks" {
+		args = append(args, "-v", spec.ClaudeHooksDir+":"+spec.ClaudeHooksDir+":ro")
+	}
 	if spec.ClaudeStateFile != "" {
-		args = append(args, "-v", spec.ClaudeStateFile+":/home/worker/.claude.json:rw")
+		args = append(args, "-v", spec.ClaudeStateFile+":/home/sandbox/.claude.json:rw")
+	}
+	if spec.NpmGlobalDir != "" {
+		args = append(args, "-v", spec.NpmGlobalDir+":/home/sandbox/.npm-global:ro")
 	}
 
 	// Disable SSH git remotes inside containers; force HTTPS with single-repo App token.
 	args = append(args, "-e", "GIT_SSH_COMMAND=false", "-e", "GIT_TERMINAL_PROMPT=0")
 	if spec.GitHubToken != "" {
-		args = append(args, "-e", "GH_TOKEN="+spec.GitHubToken, "-e", "GITHUB_TOKEN="+spec.GitHubToken)
+		botName := spec.BotLogin
+		if botName == "" {
+			botName = "swarm-runner[bot]"
+		}
+		httpsURL := "https://x-access-token:" + spec.GitHubToken + "@github.com/"
+		args = append(args,
+			"-e", "GH_TOKEN="+spec.GitHubToken,
+			"-e", "GITHUB_TOKEN="+spec.GitHubToken,
+			"-e", "GIT_CONFIG_COUNT=4",
+			"-e", "GIT_CONFIG_KEY_0=url."+httpsURL+".insteadOf",
+			"-e", "GIT_CONFIG_VALUE_0=git@github.com:",
+			"-e", "GIT_CONFIG_KEY_1=url."+httpsURL+".insteadOf",
+			"-e", "GIT_CONFIG_VALUE_1=https://github.com/",
+			"-e", "GIT_CONFIG_KEY_2=user.name",
+			"-e", "GIT_CONFIG_VALUE_2="+botName,
+			"-e", "GIT_CONFIG_KEY_3=user.email",
+			"-e", "GIT_CONFIG_VALUE_3="+botName+"@users.noreply.github.com",
+		)
 	}
 	for k, v := range spec.ExtraEnv {
 		args = append(args, "-e", k+"="+v)

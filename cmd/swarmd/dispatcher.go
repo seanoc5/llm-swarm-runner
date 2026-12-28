@@ -40,6 +40,7 @@ type Dispatcher struct {
 	WorktreeRoot   string
 	LogDir         string
 	PromptTemplate string
+	BotLogin       string
 	VerifyRunner   verify.CmdRunner // optional override for tests
 	Now            func() time.Time
 
@@ -239,22 +240,40 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 	}
 	_ = d.Store.InsertRun(ctx, runRow)
 
+	// Prepare host Claude runtime mounts matching llm-swarm-runner:latest (/home/sandbox).
+	homeDir, _ := os.UserHomeDir()
+	claudeDir := filepath.Join(homeDir, ".claude")
+	claudeHooksDir := ""
+	if st, err := os.Stat(filepath.Join(claudeDir, "hooks")); err == nil && st.IsDir() {
+		claudeHooksDir = filepath.Join(claudeDir, "hooks")
+	}
+	npmGlobalDir := ""
+	if st, err := os.Stat(filepath.Join(homeDir, ".npm-global")); err == nil && st.IsDir() {
+		npmGlobalDir = filepath.Join(homeDir, ".npm-global")
+	}
+	claudeStateFile := seedClaudeStateFile(homeDir, containerName)
+
 	prompt := fmt.Sprintf("%s\n\n---\nAssigned Issue #%d (%s): %s\n", d.PromptTemplate, iss.Number, rc.Repo, iss.Title)
 	drvRes := d.Driver.Run(ctx, driver.RunSpec{
-		RunID:          runID,
-		ContainerName:  containerName,
-		WorktreePath:   wtPath,
-		GitCommonDir:   commonDir,
-		GitWorktreeDir: gitDir,
-		SandboxProfile: rc.Sandbox.Profile,
-		Image:          rc.Sandbox.Image,
-		CPUs:           rc.Sandbox.CPUs,
-		Memory:         rc.Sandbox.Memory,
-		GitHubToken:    tok,
-		Prompt:         prompt,
-		Model:          rc.Model,
-		MaxBudgetUSD:   rc.MaxBudgetUSD,
-		StreamLogPath:  logPath,
+		RunID:           runID,
+		ContainerName:   containerName,
+		WorktreePath:    wtPath,
+		GitCommonDir:    commonDir,
+		GitWorktreeDir:  gitDir,
+		ClaudeDir:       claudeDir,
+		ClaudeHooksDir:  claudeHooksDir,
+		ClaudeStateFile: claudeStateFile,
+		NpmGlobalDir:    npmGlobalDir,
+		SandboxProfile:  rc.Sandbox.Profile,
+		Image:           rc.Sandbox.Image,
+		CPUs:            rc.Sandbox.CPUs,
+		Memory:          rc.Sandbox.Memory,
+		GitHubToken:     tok,
+		BotLogin:        d.BotLogin,
+		Prompt:          prompt,
+		Model:           rc.Model,
+		MaxBudgetUSD:    rc.MaxBudgetUSD,
+		StreamLogPath:   logPath,
 	}, nil)
 
 	// C6: Export any .github/workflows/* edits to operator patch before pushing/verifying.
@@ -423,6 +442,23 @@ func NewCommandExecutor(
 			return fmt.Errorf("unsupported command_type %q", opt.CommandType)
 		}
 	}
+}
+
+func seedClaudeStateFile(homeDir, containerName string) string {
+	if homeDir == "" || containerName == "" {
+		return ""
+	}
+	dir := filepath.Join(homeDir, ".claude-sandbox-configs")
+	_ = os.MkdirAll(dir, 0o700)
+	dst := filepath.Join(dir, "swarmd-"+containerName+".claude.json")
+	if _, err := os.Stat(dst); os.IsNotExist(err) {
+		if srcBytes, err := os.ReadFile(filepath.Join(homeDir, ".claude.json")); err == nil && len(srcBytes) > 0 {
+			_ = os.WriteFile(dst, srcBytes, 0o600)
+		} else {
+			_ = os.WriteFile(dst, []byte("{}\n"), 0o600)
+		}
+	}
+	return dst
 }
 
 func inWindow(now time.Time, window string) bool {
