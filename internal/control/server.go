@@ -145,12 +145,12 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	issues, err := s.Store.ListIssues(ctx, "")
+	issues, err := s.Store.ListOpenIssues(ctx, "")
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	prs, err := s.Store.ListPullRequests(ctx, "")
+	prs, err := s.Store.ListOpenPullRequests(ctx, "")
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

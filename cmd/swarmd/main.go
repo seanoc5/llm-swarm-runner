@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -32,7 +31,7 @@ func main() {
 	cfgPath := flag.String("config", defaultCfg, "path to host.yml")
 	checkConfig := flag.Bool("check-config", false, "validate host.yml and all repo .swarm/config.yml files then exit")
 	uiAddr := flag.String("ui-addr", "", "optional loopback address for built-in reference web UI (e.g. 127.0.0.1:7777)")
-	pollInterval := flag.Duration("poll-interval", 30*time.Second, "GitHub sync & FSM tick interval")
+	pollInterval := flag.Duration("poll-interval", 60*time.Second, "GitHub sync & FSM tick interval")
 	dispatchWorkers := flag.Bool("dispatch", true, "spawn workers for eligible open issues (set false for sync/observe-only dry runs)")
 	once := flag.Bool("once", false, "run one sync + FSM tick then exit")
 	flag.Parse()
@@ -195,80 +194,11 @@ func main() {
 
 		for _, rc := range repoCfgs {
 			if ghClient != nil {
-				parts := strings.SplitN(rc.Repo, "/", 2)
-				snap, err := ghClient.FetchRepoSnapshot(ctx, parts[0], parts[1])
+				openIssueSet, err := syncProject(ctx, st, ghClient, engine, rc)
 				if err != nil {
 					log.Printf("[%s] sync error: %v", rc.Repo, err)
 					continue
 				}
-				openIssueSet := make(map[int]bool, len(snap.Issues))
-				for _, iss := range snap.Issues {
-					openIssueSet[iss.Number] = true
-					existing, err := st.GetIssue(ctx, rc.Repo, iss.Number)
-					state := "eligible"
-					worktree, branch, container := "", "", ""
-					retries := 0
-					if err == nil {
-						state = existing.State
-						worktree = existing.WorktreePath
-						branch = existing.BranchName
-						container = existing.ContainerID
-						retries = existing.RetryCount
-					}
-					_ = st.UpsertIssue(ctx, store.Issue{
-						ProjectID:    rc.Repo,
-						Number:       iss.Number,
-						State:        state,
-						Title:        iss.Title,
-						Labels:       iss.Labels,
-						WorktreePath: worktree,
-						BranchName:   branch,
-						ContainerID:  container,
-						RetryCount:   retries,
-					})
-				}
-
-				for _, rpr := range snap.PullRequests {
-					ciState := "PENDING"
-					if chk, err := ghClient.FetchCheckRuns(ctx, parts[0], parts[1], rpr.HeadSHA, ""); err == nil && !chk.NotModified {
-						ciState = chk.CIState
-					}
-					existing, err := st.GetPullRequest(ctx, rc.Repo, rpr.Number)
-					fsmState := "ci_wait"
-					holdReason := ""
-					riskClaimed := ""
-					riskEffective := ""
-					var riskReasons []string
-					if err == nil {
-						fsmState = existing.FSMState
-						holdReason = existing.HoldReason
-						riskClaimed = existing.RiskClaimed
-						riskEffective = existing.RiskEffective
-						riskReasons = existing.RiskReasons
-					}
-					if rpr.IsDraft {
-						fsmState = "draft"
-					}
-					prRow := store.PullRequest{
-						ProjectID:     rc.Repo,
-						Number:        rpr.Number,
-						HeadSHA:       rpr.HeadSHA,
-						BaseBranch:    rpr.BaseBranch,
-						IsDraft:       rpr.IsDraft,
-						Mergeable:     rpr.Mergeable,
-						CIState:       ciState,
-						RiskClaimed:   riskClaimed,
-						RiskEffective: riskEffective,
-						RiskReasons:   riskReasons,
-						HoldReason:    holdReason,
-						FSMState:      fsmState,
-					}
-					_ = st.UpsertPullRequest(ctx, prRow)
-					if _, stepErr := engine.StepPR(ctx, rc, prRow, ""); stepErr != nil {
-						log.Printf("[%s#%d] FSM step error: %v", rc.Repo, rpr.Number, stepErr)
-					}
-				}
-				_ = st.UpdateProjectSync(ctx, rc.Repo, "")
 
 				// Dispatch eligible issues under weighted host caps.
 				if *dispatchWorkers {

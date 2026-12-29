@@ -64,6 +64,7 @@ type SpawnCandidate struct {
 	MaxWorkers     int
 	DependsOn      []int
 	Paused         bool
+	Manual         bool // human-initiated (`swarm run` / UI Run): bypasses automated stagger and nightly_test_window
 }
 
 // Scheduler enforces weighted multi-repo admission caps and host health bounds.
@@ -88,13 +89,15 @@ func (s *Scheduler) CanAdmit(now time.Time, cand SpawnCandidate, state Admission
 	if state.ActiveWeight+cand.ResourceWeight > s.Cfg.MaxWeight {
 		return false, fmt.Sprintf("host_max_weight:%.1f+%.1f>%.1f", state.ActiveWeight, cand.ResourceWeight, s.Cfg.MaxWeight)
 	}
-	if s.Cfg.SpawnStaggerSecs > 0 && !state.LastSpawnAt.IsZero() {
-		if now.Sub(state.LastSpawnAt) < time.Duration(s.Cfg.SpawnStaggerSecs)*time.Second {
-			return false, "spawn_stagger"
+	if !cand.Manual {
+		if s.Cfg.SpawnStaggerSecs > 0 && !state.LastSpawnAt.IsZero() {
+			if now.Sub(state.LastSpawnAt) < time.Duration(s.Cfg.SpawnStaggerSecs)*time.Second {
+				return false, "spawn_stagger"
+			}
 		}
-	}
-	if s.Cfg.NightlyTestWindow != "" && inHHMMWindow(now, s.Cfg.NightlyTestWindow) {
-		return false, "nightly_test_window"
+		if s.Cfg.NightlyTestWindow != "" && inHHMMWindow(now, s.Cfg.NightlyTestWindow) {
+			return false, "nightly_test_window"
+		}
 	}
 
 	probe := s.Probe

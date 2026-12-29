@@ -73,6 +73,8 @@ CREATE TABLE IF NOT EXISTS pull_requests (
     is_draft        INTEGER NOT NULL DEFAULT 0,
     mergeable       TEXT NOT NULL DEFAULT 'UNKNOWN',
     ci_state        TEXT NOT NULL DEFAULT 'PENDING',
+    check_runs_etag TEXT NOT NULL DEFAULT '',
+    rollup_state    TEXT NOT NULL DEFAULT '',
     risk_claimed    TEXT NOT NULL DEFAULT '',
     risk_effective  TEXT NOT NULL DEFAULT '',
     risk_reasons    TEXT NOT NULL DEFAULT '[]',
@@ -169,7 +171,45 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate sqlite schema: %w", err)
 	}
+	if err := migratePullRequestColumns(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate pull_requests columns: %w", err)
+	}
 	return &Store{db: db}, nil
+}
+
+func migratePullRequestColumns(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(pull_requests)`)
+	if err != nil {
+		return err
+	}
+	cols := make(map[string]bool)
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		cols[name] = true
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if !cols["check_runs_etag"] {
+		if _, err := db.Exec(`ALTER TABLE pull_requests ADD COLUMN check_runs_etag TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	if !cols["rollup_state"] {
+		if _, err := db.Exec(`ALTER TABLE pull_requests ADD COLUMN rollup_state TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Close closes the underlying database.
@@ -261,6 +301,8 @@ type PullRequest struct {
 	IsDraft       bool     `json:"is_draft"`
 	Mergeable     string   `json:"mergeable"`
 	CIState       string   `json:"ci_state"`
+	CheckRunsETag string   `json:"check_runs_etag,omitempty"`
+	RollupState   string   `json:"rollup_state,omitempty"`
 	RiskClaimed   string   `json:"risk_claimed"`
 	RiskEffective string   `json:"risk_effective"`
 	RiskReasons   []string `json:"risk_reasons"`
@@ -549,8 +591,8 @@ func (s *Store) UpsertPullRequest(ctx context.Context, pr PullRequest) error {
 	reasonsJSON, _ := json.Marshal(nonNilStrings(pr.RiskReasons))
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO pull_requests(project_id, number, issue_number, head_sha, base_branch, is_draft, mergeable,
-			ci_state, risk_claimed, risk_effective, risk_reasons, hold_reason, fsm_state, desk_worded_sha, updated_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ci_state, check_runs_etag, rollup_state, risk_claimed, risk_effective, risk_reasons, hold_reason, fsm_state, desk_worded_sha, updated_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(project_id, number) DO UPDATE SET
 			issue_number = CASE WHEN excluded.issue_number != 0 THEN excluded.issue_number ELSE pull_requests.issue_number END,
 			head_sha = excluded.head_sha,
@@ -558,6 +600,8 @@ func (s *Store) UpsertPullRequest(ctx context.Context, pr PullRequest) error {
 			is_draft = excluded.is_draft,
 			mergeable = excluded.mergeable,
 			ci_state = excluded.ci_state,
+			check_runs_etag = excluded.check_runs_etag,
+			rollup_state = excluded.rollup_state,
 			risk_claimed = CASE WHEN excluded.risk_claimed != '' THEN excluded.risk_claimed ELSE pull_requests.risk_claimed END,
 			risk_effective = CASE WHEN excluded.risk_effective != '' THEN excluded.risk_effective ELSE pull_requests.risk_effective END,
 			risk_reasons = CASE WHEN excluded.risk_reasons != '[]' THEN excluded.risk_reasons ELSE pull_requests.risk_reasons END,
@@ -566,7 +610,7 @@ func (s *Store) UpsertPullRequest(ctx context.Context, pr PullRequest) error {
 			desk_worded_sha = CASE WHEN excluded.desk_worded_sha != '' THEN excluded.desk_worded_sha ELSE pull_requests.desk_worded_sha END,
 			updated_at = excluded.updated_at
 	`, pr.ProjectID, pr.Number, pr.IssueNumber, pr.HeadSHA, pr.BaseBranch, draft, pr.Mergeable,
-		pr.CIState, pr.RiskClaimed, pr.RiskEffective, string(reasonsJSON), pr.HoldReason,
+		pr.CIState, pr.CheckRunsETag, pr.RollupState, pr.RiskClaimed, pr.RiskEffective, string(reasonsJSON), pr.HoldReason,
 		pr.FSMState, pr.DeskWordedSHA, pr.UpdatedAt)
 	return err
 }
@@ -574,14 +618,14 @@ func (s *Store) UpsertPullRequest(ctx context.Context, pr PullRequest) error {
 func (s *Store) GetPullRequest(ctx context.Context, projectID string, number int) (*PullRequest, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT project_id, number, issue_number, head_sha, base_branch, is_draft, mergeable,
-			ci_state, risk_claimed, risk_effective, risk_reasons, hold_reason, fsm_state, desk_worded_sha, updated_at
+			ci_state, check_runs_etag, rollup_state, risk_claimed, risk_effective, risk_reasons, hold_reason, fsm_state, desk_worded_sha, updated_at
 		FROM pull_requests WHERE project_id = ? AND number = ?`, projectID, number)
 	return scanPR(row)
 }
 
 func (s *Store) ListPullRequests(ctx context.Context, projectID string) ([]PullRequest, error) {
 	q := `SELECT project_id, number, issue_number, head_sha, base_branch, is_draft, mergeable,
-		ci_state, risk_claimed, risk_effective, risk_reasons, hold_reason, fsm_state, desk_worded_sha, updated_at
+		ci_state, check_runs_etag, rollup_state, risk_claimed, risk_effective, risk_reasons, hold_reason, fsm_state, desk_worded_sha, updated_at
 		FROM pull_requests`
 	var args []any
 	if projectID != "" {
@@ -605,12 +649,79 @@ func (s *Store) ListPullRequests(ctx context.Context, projectID string) ([]PullR
 	return out, rows.Err()
 }
 
+func (s *Store) ListOpenPullRequests(ctx context.Context, projectID string) ([]PullRequest, error) {
+	q := `SELECT project_id, number, issue_number, head_sha, base_branch, is_draft, mergeable,
+		ci_state, check_runs_etag, rollup_state, risk_claimed, risk_effective, risk_reasons, hold_reason, fsm_state, desk_worded_sha, updated_at
+		FROM pull_requests WHERE fsm_state NOT IN ('closed', 'merged')`
+	var args []any
+	if projectID != "" {
+		q += " AND project_id = ?"
+		args = append(args, projectID)
+	}
+	q += " ORDER BY project_id, number"
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PullRequest
+	for rows.Next() {
+		pr, err := scanPR(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *pr)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) MarkPullRequestClosed(ctx context.Context, projectID string, number int) error {
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE pull_requests SET fsm_state = 'closed', updated_at = ?
+		WHERE project_id = ? AND number = ? AND fsm_state NOT IN ('closed', 'merged')
+	`, nowRFC3339(), projectID, number)
+	return err
+}
+
+func (s *Store) MarkIssueClosed(ctx context.Context, projectID string, number int) error {
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE issues SET state = 'closed', updated_at = ?
+		WHERE project_id = ? AND number = ? AND state != 'closed'
+	`, nowRFC3339(), projectID, number)
+	return err
+}
+
+func (s *Store) ListOpenIssues(ctx context.Context, projectID string) ([]Issue, error) {
+	q := `SELECT project_id, number, state, title, labels_json, depends_on_json, worktree_path, branch_name, container_id, retry_count, updated_at
+		FROM issues WHERE state != 'closed'`
+	var args []any
+	if projectID != "" {
+		q += " AND project_id = ?"
+		args = append(args, projectID)
+	}
+	q += " ORDER BY project_id, number"
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Issue
+	for rows.Next() {
+		iss, err := scanIssue(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *iss)
+	}
+	return out, rows.Err()
+}
+
 func scanPR(sc scanner) (*PullRequest, error) {
 	var pr PullRequest
 	var draft int
 	var reasonsStr string
 	if err := sc.Scan(&pr.ProjectID, &pr.Number, &pr.IssueNumber, &pr.HeadSHA, &pr.BaseBranch, &draft,
-		&pr.Mergeable, &pr.CIState, &pr.RiskClaimed, &pr.RiskEffective, &reasonsStr, &pr.HoldReason,
+		&pr.Mergeable, &pr.CIState, &pr.CheckRunsETag, &pr.RollupState, &pr.RiskClaimed, &pr.RiskEffective, &reasonsStr, &pr.HoldReason,
 		&pr.FSMState, &pr.DeskWordedSHA, &pr.UpdatedAt); err != nil {
 		return nil, err
 	}
@@ -687,6 +798,33 @@ func (s *Store) ResolveDecision(ctx context.Context, id, status, resolutionJSON 
 		return fmt.Errorf("decision %s is not open or does not exist", id)
 	}
 	return nil
+}
+
+// ExpireDecisionsForRef marks open decisions for a specific ref (e.g. closed PR) as expired.
+func (s *Store) ExpireDecisionsForRef(ctx context.Context, projectID, refType, refID, reason string) (int64, error) {
+	resJSON, _ := json.Marshal(map[string]string{"reason": reason})
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE decisions SET status = 'expired', resolution_json = ?, updated_at = ?
+		WHERE project_id = ? AND ref_type = ? AND ref_id = ? AND status = 'open'
+	`, string(resJSON), nowRFC3339(), projectID, refType, refID)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// ExpireDecisionsNotMatchingSHA expires open SHA-pinned decisions for a ref whose head moved on.
+func (s *Store) ExpireDecisionsNotMatchingSHA(ctx context.Context, projectID, refType, refID, currentSHA string) (int64, error) {
+	resJSON, _ := json.Marshal(map[string]string{"reason": "head_sha_superseded", "new_sha": currentSHA})
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE decisions SET status = 'expired', resolution_json = ?, updated_at = ?
+		WHERE project_id = ? AND ref_type = ? AND ref_id = ? AND status = 'open'
+		  AND pinned_sha != '' AND pinned_sha != ?
+	`, string(resJSON), nowRFC3339(), projectID, refType, refID, currentSHA)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 func scanDecision(sc scanner) (*Decision, error) {
