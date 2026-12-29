@@ -273,6 +273,9 @@ swarm_own_worktree_dirs() {
 
     for wt in "${!seen[@]}"; do
         if [ "$mode" = "all" ]; then
+            # issue #1168: swarm-mirror-* are sibling-repo mirrors made by
+            # sibling-mirrors.sh in ANOTHER repo's tree, never a worker worktree.
+            case "$(basename "$wt")" in swarm-mirror-*) continue ;; esac
             echo "$wt"
         else
             case "$(basename "$wt")" in
