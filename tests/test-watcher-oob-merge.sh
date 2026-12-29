@@ -89,15 +89,18 @@ reset
     row 503 master "$OLD" worker-bot true        # worker-merge.sh audit comment
     row 504 feature/stack "$OLD" someone false   # not the default branch
     row 505 master 2999-01-01T00:00:00Z agent2 false  # too young to judge
+    # Unknown merger and merge commit arrive as "-" placeholders: columns must not shift.
+    printf '506\thttps://example.test/pr/506\tmaster\tabcdef0123456789\t-\t%s\t-\tfalse\tTitle 506\n' "$OLD"
 } > "$PR_FIXTURE"
 printf '2026-12-29T00:00:00Z  merge.done      pr=501 issue=none mode=operator\n' > "$EVENTS_LOG"
 start_watcher
 sleep 4   # several ticks over the same static fixture
 stop_watcher
 
-[ "$(notes | grep -c .)" = "1" ] || red "expected exactly one oob_merge note over several ticks, got $(notes | grep -c .). Log:
+[ "$(notes | grep -c .)" = "2" ] || red "expected one oob_merge note each for PR 502 and 506 over several ticks, got $(notes | grep -c .). Log:
 $(cat "$TEST_DIR/watch.log")"
-N="$(notes)"
+grep -lq 'PR #506 merged outside the swarm.s merge scripts by unknown' $(notes) || red "PR 506 (unknown merger) did not alert correctly"
+N="$(grep -l 'PR #502 ' $(notes))"
 grep -q 'PR #502 merged outside' "$N" || red "note does not name PR #502: $(cat "$N")"
 grep -q 'some-agent' "$N" && grep -q 'abcdef012345' "$N" || red "note lacks mergedBy/head sha"
 grep -q 'gh pr view 502' "$N" && grep -q 'gh pr revert 502' "$N" || red "note lacks inspect/revert commands"
@@ -109,8 +112,8 @@ grep -q 'oob_merge.detected pr=502 by=some-agent' "$EVENTS_LOG" || red "missing 
 green "events.log records the detection"
 if [ -f "$PROJECT_DIR/.swarm/needs-you.jsonl" ]; then
     grep -q '502' "$PROJECT_DIR/.swarm/needs-you.jsonl" || red "needs-you item does not mention PR 502"
-    [ "$(grep -c . "$PROJECT_DIR/.swarm/needs-you.jsonl")" = "1" ] || red "expected one needs-you item"
-    green "one Needs-you item was filed"
+    [ "$(grep -c . "$PROJECT_DIR/.swarm/needs-you.jsonl")" = "2" ] || red "expected two needs-you items"
+    green "one Needs-you item per outside merge was filed"
 else
     red "no needs-you.jsonl written. Events:
 $(cat "$EVENTS_LOG")"

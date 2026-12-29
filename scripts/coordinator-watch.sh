@@ -5939,7 +5939,7 @@ oob_merge_alert_pass() {
     rows="$(cd "$PROJECT_DIR" && gh pr list --state merged --limit 100 \
             --search "merged:>=$since" \
             --json number,title,url,baseRefName,headRefOid,mergeCommit,mergedAt,mergedBy,comments \
-            --jq '.[] | [.number, .url, (.baseRefName // ""), (.headRefOid // ""), ((.mergeCommit.oid) // ""), (.mergedAt // ""), ((.mergedBy.login) // ""), (([.comments[]?.body] | any(test("<!-- SWARM_WORKER_MERGE:"))) | tostring), ((.title // "") | gsub("[\\t\\n\\r]"; " "))] | @tsv' 2>/dev/null)" || {
+            --jq '.[] | [.number, (.url // "-"), (.baseRefName // "-"), (.headRefOid // "-"), ((.mergeCommit.oid) // "-"), (.mergedAt // "-"), ((.mergedBy.login) // "-"), (([.comments[]?.body] | any(test("<!-- SWARM_WORKER_MERGE:"))) | tostring), ((.title // "-") | gsub("[\\t\\n\\r]"; " "))] | @tsv' 2>/dev/null)" || {
         log_event oob_merge.error "reason=gh_pr_list_failed"
         return 0
     }
@@ -5949,8 +5949,11 @@ oob_merge_alert_pass() {
     local default_branch
     default_branch="$(oob_default_branch)"
     local num url base head merge_sha merged_at by worker title
+    # Every field is non-empty ("-" placeholder): read collapses adjacent tabs.
     while IFS=$'\t' read -r num url base head merge_sha merged_at by worker title; do
         [ -n "$num" ] || continue
+        [ "$by" != "-" ] || by=""
+        [ "$merge_sha" != "-" ] || merge_sha=""
         [ -z "${OOB_MERGE_ALERTED[$num]:-}" ] || continue
         # Only the default branch matters; with it unknown, judge every base.
         [ -z "$default_branch" ] || [ "$base" = "$default_branch" ] || continue
