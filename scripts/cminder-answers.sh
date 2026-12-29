@@ -43,8 +43,10 @@
 # Desk actions (issue #1196, #1066 R3): corpusminder desk buttons post answers whose first line
 # is `action: merge|dispatch|rethink <digits[a-z]?>` (optional blank line + note body). For an
 # Admin/Owner with no viaApiClientId, the cminder_answer item prepends a structured action
-# header with gate instructions (swarm-merge.sh gates still apply; a merge click approves at any
-# rating, issue #1202). Untrusted answers stay cminder_info; unknown verbs or targets fall back to
+# header with gate instructions (swarm-merge.sh gates still apply). A merge press from the desk
+# carries `head=<40-hex sha>` (the commit the operator saw): that is approval at any rating for
+# that commit only (issue #1202), shown as a `Head:` header line; without it the press is no approval.
+# Untrusted answers stay cminder_info; unknown verbs, targets or a malformed head fall back to
 # ordinary answer text.
 #
 # Status echo (issue #1131): the stream also carries item status changes, as
@@ -107,7 +109,7 @@ trap 'rm -rf "$lock"' EXIT
 # deliver <event-json>: one answer into this swarm's inbox. 0 = written (or never placeable), 1 = write failed.
 deliver() {
     local ev="$1" item_id author role via via_id text label title kind ts f tmp quoted body who
-    local opt="" opts_all="" first k opt_note act_verb="" act_target="" act_note="" act_gate="" act_hdr="" note_line=""
+    local opt="" opts_all="" first k opt_note act_verb="" act_target="" act_note="" act_gate="" act_hdr="" note_line="" act_head="" head_line=""
     item_id="$(jq -r '.itemId // empty' <<<"$ev")"
     author="$(jq -r '.authorUserId // empty' <<<"$ev")"
     role="$(jq -r '.authorForumRole // empty | strings' <<<"$ev" 2>/dev/null)"
@@ -129,9 +131,11 @@ deliver() {
     ts="$(date -u +%Y%m%dT%H%M%SZ)"
     if [ -z "$via" ] && { [ "$role" = FORUM_ADMIN ] || [ "$role" = FORUM_OWNER ]; }; then
         kind=cminder_answer
-        if [[ "$first" =~ ^action:[[:space:]]+(merge|dispatch|rethink)[[:space:]]+([0-9]+[a-z]?)$ ]]; then
+        if [[ "$first" =~ ^action:[[:space:]]+(merge|dispatch|rethink)[[:space:]]+([0-9]+[a-z]?)$ ]] ||
+           [[ "$first" =~ ^action:[[:space:]]+(merge)[[:space:]]+([0-9]+[a-z]?)[[:space:]]+head=([0-9a-f]{40})$ ]]; then
             act_verb="${BASH_REMATCH[1]}"
             act_target="${BASH_REMATCH[2]}"
+            act_head="${BASH_REMATCH[3]:-}"
             if [[ "$text" == *$'\n'* ]]; then
                 act_note="$(printf '%s\n' "${text#*$'\n'}" | tr -d '\r' | awk '
                     /^[[:space:]]*$/ { if (seen) blank = blank "\n"; next }
@@ -140,7 +144,11 @@ deliver() {
             fi
             case "$act_verb" in
                 merge)
-                    act_gate="Verify all scripts/swarm-merge.sh gates before merging (no desk button ever bypasses swarm-merge.sh). The click is the operator's approval at any rating if newer than the PR head; it pins no head, so merge with --expect-head." ;;
+                    if [ -n "$act_head" ]; then
+                        act_gate="This click is the operator's approval at any rating, for commit $act_head only (the head the operator saw). Run scripts/swarm-merge.sh $act_target --expect-head $act_head; all its gates still apply (no desk button bypasses it). If it refuses because the head moved, the approval is void: tell the operator and never retry with the new sha."
+                    else
+                        act_gate="This click names no PR head, so it is NOT an approval: a push after the click could put code in front of the merge that the operator never saw. Ask the operator to type 'merge $act_target'."
+                    fi ;;
                 dispatch)
                     act_gate="Provision or requeue $act_target via scripts/provision-worker.sh or scripts/requeue.sh." ;;
                 rethink)
@@ -151,8 +159,9 @@ deliver() {
             else
                 note_line="$(printf 'Note: %s' "${act_note:-(none)}")"
             fi
-            act_hdr="$(printf 'CORPUSMINDER DESK ACTION\nAction: %s\nTarget: %s\n%s\nGate instruction: %s' \
-                "$act_verb" "$act_target" "$note_line" "$act_gate")"$'\n\n'
+            [ -z "$act_head" ] || head_line="Head: $act_head"$'\n'
+            act_hdr="$(printf 'CORPUSMINDER DESK ACTION\nAction: %s\nTarget: %s\n%s%s\nGate instruction: %s' \
+                "$act_verb" "$act_target" "$head_line" "$note_line" "$act_gate")"$'\n\n'
         fi
         opt_note=""
         if [ -n "$opt" ]; then
