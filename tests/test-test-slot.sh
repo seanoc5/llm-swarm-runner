@@ -5,6 +5,7 @@
 # (exit 75, command not run), a freed slot is reusable, usage errors exit 2.
 set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib/clean-env.sh"  # #1130
+unset TEST_SLOT_HELD  # suite may itself run inside test-slot.sh (#1217)
 
 green()   { printf '\033[32m✓ %s\033[0m\n' "$*"; }
 red()     { printf '\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
