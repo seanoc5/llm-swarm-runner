@@ -166,6 +166,7 @@ require_value() {
     fi
 }
 
+AFTER_DASHDASH=0
 YOLO=0
 PROJECT_ARG=""
 INIT=0
@@ -190,11 +191,23 @@ while [[ $# -gt 0 ]]; do
         --target-available=*)   export TARGET_AVAILABLE="${1#*=}"; shift ;;
         --owner-labels)         require_value "$1" "${2:-}"; export OWNER_LABELS="$2"; shift 2 ;;
         --owner-labels=*)       export OWNER_LABELS="${1#*=}"; shift ;;
-        --)                     shift; break ;;
+        --)                     shift; AFTER_DASHDASH=1; break ;;
         -*)                     echo "ERROR: unknown flag: $1 (try --help)" >&2; exit 1 ;;
         *)                      break ;;   # positional PROMPT starts here
     esac
 done
+
+# A target flag after the positional PROMPT would be silently taken as prompt
+# text and the swarm would start in $PWD (issue #1214: the wrong-folder mistake).
+if [ "$AFTER_DASHDASH" != "1" ]; then
+    for _a in "$@"; do
+        case "$_a" in
+            -C|--project|--project=*|--init)
+                echo "llm-start.sh: $_a must come before the prompt (flags after the prompt are not parsed); put it first, or use -- before a prompt that starts with a dash" >&2
+                exit 2 ;;
+        esac
+    done
+fi
 
 # --- Target directory validation (issue #1214) -------------------------------
 # Runs before any side effect (.swarm/ creation, tmux, env loading). The

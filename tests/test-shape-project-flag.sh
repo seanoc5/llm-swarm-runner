@@ -63,6 +63,10 @@ for form in "-C $TMP/swarmrepo" "--project $TMP/swarmrepo" "--project=$TMP/swarm
 done
 [ -d "$TMP/repo/.swarm" ] && pass "--init bootstrapped .swarm" || fail "--init did not create .swarm"
 grep -q 'swarm-swarmrepo' "$STUB_TMUX_LOG" && pass "-C resolved basename for socket" || fail "socket not derived from -C dir"
+expect_rc "-C after the prompt is refused"        2 "$START" "do work" -C "$TMP/swarmrepo"
+grep -q "must come before the prompt" "$TMP/err" && pass "message names the ordering rule" || fail "ordering message missing"
+expect_rc "--project=D after the prompt is refused" 2 "$START" "do work" --project="$TMP/swarmrepo"
+expect_rc "--init after the prompt is refused"  2 "$START" -C "$TMP/swarmrepo" "do work" --init
 
 echo "=== llm-stop.sh ==="
 : > "$STUB_TMUX_LOG"
