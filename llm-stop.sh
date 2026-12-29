@@ -60,7 +60,7 @@ while [ $# -gt 0 ]; do
         --dry-run)      DRY_RUN=1 ;;
         -h|--help)      usage; exit 0 ;;
         -C|--project)
-            if [ -z "${2:-}" ]; then echo "llm-stop.sh: $1 requires a directory" >&2; exit 2; fi
+            if [ -z "${2:-}" ] || [[ "${2:-}" == -* ]]; then echo "llm-stop.sh: $1 requires a directory" >&2; exit 2; fi
             if [ -n "$FLAG_DIR" ]; then echo "llm-stop.sh: project directory given more than once" >&2; exit 2; fi
             FLAG_DIR="$2"; shift ;;
         --project=*)

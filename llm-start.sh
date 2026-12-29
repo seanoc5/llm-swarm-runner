@@ -172,7 +172,7 @@ INIT=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -h|--help)              usage; exit 0 ;;
-        -C|--project)           if [ -z "${2:-}" ]; then echo "ERROR: $1 requires a directory" >&2; exit 2; fi
+        -C|--project)           if [ -z "${2:-}" ] || [[ "${2:-}" == -* ]]; then echo "ERROR: $1 requires a directory" >&2; exit 2; fi
                                 PROJECT_ARG="$2"; shift 2 ;;
         --project=*)            PROJECT_ARG="${1#*=}"
                                 if [ -z "$PROJECT_ARG" ]; then echo "ERROR: --project requires a directory" >&2; exit 2; fi

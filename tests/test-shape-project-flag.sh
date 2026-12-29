@@ -42,6 +42,7 @@ expect_rc "git root without .swarm"     2 "$START" -C "$TMP/repo"
 grep -q -- '--init' "$TMP/err" && pass "hint mentions --init" || fail "no --init hint"
 expect_rc "--project= form, missing"    2 "$START" --project="$TMP/nope"
 expect_rc "-C without value"            2 "$START" -C
+expect_rc "-C followed by a flag"       2 "$START" -C --init
 [ ! -e "$TMP/repo/.swarm" ] && [ ! -e "$TMP/plain/.swarm" ] && pass "no .swarm created" || fail ".swarm created on refusal"
 [ ! -s "$STUB_TMUX_LOG" ] && pass "tmux untouched on refusal" || fail "tmux called: $(cat "$STUB_TMUX_LOG")"
 (cd "$TMP/plain" && expect_rc "implicit \$PWD non-git" 2 "$START")
