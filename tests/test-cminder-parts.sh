@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# test-cminder-parts.sh — issue #1195: scripts/cminder-parts.sh parses a PR body into
+# parts and PUTs them to corpusminder's github-parts endpoint. curl is a stub on PATH
+# (no network). Covers: Decide table / Follow-up / checklist parsing, fenced-code
+# skip, 60-part cap, owner stripping in the URL path, opt-in skip, empty body,
+# HTTP error tolerance, and the API key staying out of curl's argv.
+set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/clean-env.sh"
+green() { printf '\033[32m✓ %s\033[0m\n' "$*"; }
+red()   { printf '\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
+check() { [ "$2" = "$3" ] && green "$1" || red "$1 (expected [$2] got [$3])"; }
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CP="$ROOT/scripts/cminder-parts.sh"
+T="$(mktemp -d -t cminder-parts-XXXXXX)"
+trap 'rm -rf "$T"' EXIT
+
+mkdir -p "$T/sandbox" "$T/bin" "$T/home" "$T/proj"
+: > "$T/sandbox/.env.example"
+export LLM_SWARM_DIR="$T/sandbox" HOME="$T/home"
+unset NEEDS_YOU_BACKEND CMINDER_URL CMINDER_API_KEY CMINDER_FORUM_ID CMINDER_PARTS_PREFIX WORKSPACE
+
+cat > "$T/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+body=""; prev=""
+for a in "$@"; do [ "$prev" = "--data-binary" ] && body="${a#@}"; prev="$a"; done
+printf '%s\n' "$*" >> "$CALLS"
+[ -n "$body" ] && { cat "$body" >> "$BODIES"; echo >> "$BODIES"; }
+case "$(cat "$STATUS_FILE")" in fail) printf 500 ;; *) printf 200 ;; esac
+exit 0
+STUB
+chmod +x "$T/bin/curl"
+# gh must never be reached when everything is passed explicitly.
+printf '#!/usr/bin/env bash\necho gh >> "$GH_LOG"; exit 1\n' > "$T/bin/gh"; chmod +x "$T/bin/gh"
+export GH_LOG="$T/gh.log" PATH="$T/bin:$PATH" CALLS="$T/calls.log" BODIES="$T/bodies.log" STATUS_FILE="$T/status"
+echo ok > "$STATUS_FILE"
+calls() { [ -f "$CALLS" ] && wc -l < "$CALLS" | tr -d ' ' || echo 0; }
+reset() { rm -f "$CALLS" "$BODIES"; echo ok > "$STATUS_FILE"; }
+
+cat > "$T/body.md" <<'BODY'
+<!-- BLIND_MERGE_RISK: low -->
+**Bottom line:** Did a thing.
+
+#### Decide: how to ship
+| Option | What | Pro/Con |
+|---|---|---|
+| **A** | Ship now | fast; risky |
+| B | Wait | `safe`; slow |
+
+✅ Recommend A.
+
+<details><summary>Appendix</summary>
+
+## Follow-up suggestions
+
+1. **Stale cache** — it bites. **Do:** clear it
+   in `cache.sh`.
+2. **Pick a color** — **Decide:** red or blue.
+
+## Test plan
+- [ ] Ran unit tests
+- [x] CI covers lint
+
+```
+- [ ] not a real item
+```
+
+## Review focus
+- [ ] ignored outside checks sections
+</details>
+BODY
+export NEEDS_YOU_BACKEND=corpusminder CMINDER_URL=http://cm.test CMINDER_API_KEY=sekrit-key-123 CMINDER_FORUM_ID=42
+run() { "$CP" sync 77 --project "$T/proj" --title "My PR" --url "https://github.com/acme/widgets/pull/77" "$@"; }
+
+# ── parsing + request shape ──────────────────────────────────────────────────
+reset; run --body-file "$T/body.md" --prefix abc
+check "one PUT" 1 "$(calls)"
+grep -q -- '-X PUT' "$CALLS" && green "uses PUT" || red "uses PUT"
+grep -q 'http://cm.test/api/v1/forums/42/github-parts/widgets/77$' "$CALLS" && green "repo derived from URL, no owner" || red "endpoint: $(cat "$CALLS")"
+grep -q 'sekrit' "$CALLS" && red "api key leaked into curl argv" || green "api key not in argv"
+b="$(cat "$BODIES")"
+check "prefix/title/url" 'abc|My PR|https://github.com/acme/widgets/pull/77' "$(jq -r '[.prefix,.title,.url]|join("|")' <<<"$b")"
+check "part count" 6 "$(jq '.parts|length' <<<"$b")"
+check "decision rows" 2 "$(jq '[.parts[]|select(.partKind=="decision")]|length' <<<"$b")"
+check "decision text" 'A — Ship now — fast; risky' "$(jq -r '[.parts[]|select(.partKind=="decision")][0].text' <<<"$b")"
+check "markdown stripped" 'B — Wait — safe; slow' "$(jq -r '[.parts[]|select(.partKind=="decision")][1].text' <<<"$b")"
+check "follow-up joins wrapped lines" 'Stale cache — it bites. Do: clear it in cache.sh.' "$(jq -r '[.parts[]|select(.partKind=="follow-up")][0].text' <<<"$b")"
+check "follow-up count" 2 "$(jq '[.parts[]|select(.partKind=="follow-up")]|length' <<<"$b")"
+check "checks (fence + other sections skipped)" 'Ran unit tests|CI covers lint' "$(jq -r '[.parts[]|select(.partKind=="check")|.text]|join("|")' <<<"$b")"
+check "no letter field" 0 "$(jq '[.parts[]|select(has("letter"))]|length' <<<"$b")"
+
+# ── --repo owner stripping, bad prefix dropped ───────────────────────────────
+reset; run --body-file "$T/body.md" --repo other/thing --prefix BAD1
+grep -q 'github-parts/thing/77$' "$CALLS" && green "owner/repo -> repo" || red "owner strip: $(cat "$CALLS")"
+check "invalid prefix becomes empty" '' "$(jq -r '.prefix' "$BODIES")"
+
+# ── 60-part cap ──────────────────────────────────────────────────────────────
+{ echo '## Test plan'; for i in $(seq 1 75); do echo "- [ ] check $i"; done; } > "$T/big.md"
+reset; run --body-file "$T/big.md"
+check "capped at 60" 60 "$(jq '.parts|length' "$BODIES")"
+
+# ── skips: no parts, opt-in off, missing env ─────────────────────────────────
+printf 'Just prose.\n- [ ] not under a heading\n' > "$T/none.md"
+reset; run --body-file "$T/none.md"; check "no parts: no call" 0 "$(calls)"
+reset; NEEDS_YOU_BACKEND=file run --body-file "$T/body.md"; check "backend=file: no call" 0 "$(calls)"
+for v in CMINDER_URL CMINDER_API_KEY CMINDER_FORUM_ID; do
+    reset; env -u "$v" "$CP" sync 77 --project "$T/proj" --body-file "$T/body.md" --repo r; rc=$?
+    check "$v unset: exit 0" 0 "$rc"; check "$v unset: no call" 0 "$(calls)"
+done
+
+# ── error tolerance ──────────────────────────────────────────────────────────
+reset; echo fail > "$STATUS_FILE"
+run --body-file "$T/body.md" 2>"$T/err"; rc=$?
+check "HTTP 500: exit 0" 0 "$rc"
+grep -q 'HTTP 500' "$T/err" && green "HTTP 500 warned" || red "HTTP 500 warned"
+reset; run --body-file "$T/missing.md" 2>/dev/null; check "missing body file: exit 0" 0 "$?"
+"$CP" bogus 2>/dev/null && red "bad usage should exit 2" || check "bad usage exit 2" 2 "$?"
+[ ! -e "$GH_LOG" ] && green "gh never called" || red "gh was called"
+echo "all passed"
