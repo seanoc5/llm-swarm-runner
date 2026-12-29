@@ -345,11 +345,68 @@ const indexHTML = `<!doctype html>
     }
     .status-banner.visible { display: block; }
 
-    .grid {
+    .filter-bar {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 10px 14px;
+      margin-bottom: 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+    .filter-label {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--ink-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .filter-input {
+      flex: 1 1 240px;
+      min-width: 180px;
+      padding: 5px 9px;
+      font: 13px/1.35 inherit;
+      background: var(--surface-2);
+      color: var(--ink);
+      border: 1px solid var(--line);
+      border-radius: 5px;
+    }
+    .filter-select {
+      padding: 5px 8px;
+      font: 13px/1.35 inherit;
+      background: var(--surface-2);
+      color: var(--ink);
+      border: 1px solid var(--line);
+      border-radius: 5px;
+      cursor: pointer;
+    }
+    .filter-summary {
+      margin-left: auto;
+      font-size: 12px;
+      color: var(--ink-muted);
+    }
+
+    .desk-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+      grid-template-columns: minmax(0, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+    .desk-col {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
       gap: 16px;
     }
+    .desk-col .card { margin-bottom: 0; }
+    @media (min-width: 1100px) {
+      .desk-grid {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      }
+    }
+
     .card {
       background: var(--surface);
       border: 1px solid var(--line);
@@ -357,7 +414,6 @@ const indexHTML = `<!doctype html>
       padding: 14px;
       margin-bottom: 16px;
     }
-    .grid .card { margin-bottom: 0; }
     .card h2 {
       margin: 0 0 10px;
       font-size: 13.5px;
@@ -529,36 +585,51 @@ const indexHTML = `<!doctype html>
   <main>
     <div id="conn-banner" class="status-banner" role="alert"></div>
 
-    <section class="card" aria-labelledby="h-decisions">
-      <h2 id="h-decisions">Needs you (<span id="decisions-count">0</span>)</h2>
-      <div id="decisions"><div class="empty">Loading…</div></div>
-    </section>
-
-    <section class="card" aria-labelledby="h-prs">
-      <h2 id="h-prs">Pull Requests</h2>
-      <div id="prs"><div class="empty">Loading…</div></div>
-    </section>
-
-    <section class="card" aria-labelledby="h-issues">
-      <h2 id="h-issues">Issues <span class="sub-inline">Click Run for human-initiated worker</span></h2>
-      <div id="issues"><div class="empty">Loading…</div></div>
-    </section>
-
-    <div class="grid" style="margin-bottom:16px">
-      <section class="card" aria-labelledby="h-runs">
-        <h2 id="h-runs">Recent Worker Runs</h2>
-        <div id="runs"><div class="empty">Loading…</div></div>
-      </section>
-      <section class="card" aria-labelledby="h-log">
-        <h2 id="h-log">Run Log <span id="log-title" class="sub-inline"></span></h2>
-        <pre id="log-box" class="log">Click "Tail" on any worker run to inspect its NDJSON events.</pre>
-      </section>
+    <div class="filter-bar" role="search" aria-label="Filter tickets and runs">
+      <label for="filter-query" class="filter-label">Filter</label>
+      <input type="search" id="filter-query" class="filter-input" placeholder="Search #number, title, or label… (press /)" autocomplete="off">
+      <select id="filter-project" class="filter-select" aria-label="Filter by project" hidden>
+        <option value="">All projects</option>
+      </select>
+      <button type="button" id="filter-clear" class="btn" style="margin:0" hidden>Clear</button>
+      <span id="filter-summary" class="filter-summary"></span>
     </div>
 
-    <section class="card" aria-labelledby="h-projects">
-      <h2 id="h-projects">Projects</h2>
-      <div id="projects"><div class="empty">Loading…</div></div>
-    </section>
+    <div class="desk-grid">
+      <div class="desk-col">
+        <section class="card" aria-labelledby="h-decisions">
+          <h2 id="h-decisions">Needs you (<span id="decisions-count">0</span>)</h2>
+          <div id="decisions"><div class="empty">Loading…</div></div>
+        </section>
+
+        <section class="card" aria-labelledby="h-issues">
+          <h2 id="h-issues">Issues (<span id="issues-count">0</span>) <span class="sub-inline">Click Run for human-initiated worker</span></h2>
+          <div id="issues"><div class="empty">Loading…</div></div>
+        </section>
+      </div>
+
+      <div class="desk-col">
+        <section class="card" aria-labelledby="h-prs">
+          <h2 id="h-prs">Pull Requests (<span id="prs-count">0</span>)</h2>
+          <div id="prs"><div class="empty">Loading…</div></div>
+        </section>
+
+        <section class="card" aria-labelledby="h-runs">
+          <h2 id="h-runs">Recent Worker Runs</h2>
+          <div id="runs"><div class="empty">Loading…</div></div>
+        </section>
+
+        <section class="card" aria-labelledby="h-log">
+          <h2 id="h-log">Run Log <span id="log-title" class="sub-inline"></span></h2>
+          <pre id="log-box" class="log">Click "Tail" on any worker run to inspect its NDJSON events.</pre>
+        </section>
+
+        <section class="card" aria-labelledby="h-projects">
+          <h2 id="h-projects">Projects</h2>
+          <div id="projects"><div class="empty">Loading…</div></div>
+        </section>
+      </div>
+    </div>
   </main>
 
 <script>
@@ -576,6 +647,10 @@ let lastUpdatedAt = null;
 let lastLightTheme = 'charcoal';
 let selectedRun = null; // { project, issue }
 let latestRuns = [];
+let lastSnapshot = null;
+let filterQuery = '';
+let filterProject = '';
+try { filterProject = localStorage.getItem('swarmd.projectFilter') || ''; } catch (_) {}
 
 // ---- Theme controls (OconEco palettes, persisted in localStorage) ----
 function applyTheme(id) {
@@ -695,7 +770,7 @@ function renderDecisions(decisions, projectCount) {
   if (countEl) countEl.textContent = String(list.length);
 
   if (list.length === 0) {
-    swapHTML('decisions', '<div class="empty">Nothing waiting on you.</div>');
+    swapHTML('decisions', '<div class="empty">' + (hasActiveFilter() ? 'No decisions match filter.' : 'Nothing waiting on you.') + '</div>');
     return;
   }
 
@@ -775,8 +850,10 @@ function renderDecisions(decisions, projectCount) {
 
 function renderPRs(prs, projectCount) {
   const list = prs || [];
+  const countEl = document.getElementById('prs-count');
+  if (countEl) countEl.textContent = String(list.length);
   if (list.length === 0) {
-    swapHTML('prs', '<div class="empty">No tracked pull requests.</div>');
+    swapHTML('prs', '<div class="empty">' + (hasActiveFilter() ? 'No pull requests match filter.' : 'No tracked pull requests.') + '</div>');
     return;
   }
   const rows = list.map(pr => {
@@ -805,8 +882,10 @@ function renderPRs(prs, projectCount) {
 
 function renderIssues(issues, projectCount) {
   const list = issues || [];
+  const countEl = document.getElementById('issues-count');
+  if (countEl) countEl.textContent = String(list.length);
   if (list.length === 0) {
-    swapHTML('issues', '<div class="empty">No open issues synced.</div>');
+    swapHTML('issues', '<div class="empty">' + (hasActiveFilter() ? 'No issues match filter.' : 'No open issues synced.') + '</div>');
     return;
   }
   const rows = list.map(x => {
@@ -875,7 +954,7 @@ function renderRuns(runs, projectCount) {
   const list = runs || [];
   latestRuns = list;
   if (list.length === 0) {
-    swapHTML('runs', '<div class="empty">No runs yet.</div>');
+    swapHTML('runs', '<div class="empty">' + (hasActiveFilter() ? 'No runs match filter.' : 'No runs yet.') + '</div>');
     return;
   }
   const rows = list.map(run => {
@@ -1041,6 +1120,153 @@ function setDisconnected(detail) {
   if (statusEl) statusEl.textContent = lastUpdatedAt ? ('Disconnected (last ' + fmtClock(lastUpdatedAt) + ')') : 'Disconnected';
 }
 
+// ---- SAYT + Project filter ----
+function hasActiveFilter() {
+  return filterQuery.trim() !== '' || filterProject !== '';
+}
+
+function queryTokens() {
+  return filterQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+function matchesFilter(projectID, parts) {
+  if (filterProject && projectID !== filterProject) return false;
+  const toks = queryTokens();
+  if (toks.length === 0) return true;
+  const hay = parts.filter(Boolean).join(' ').toLowerCase();
+  return toks.every(tok => {
+    if (hay.includes(tok)) return true;
+    if (tok.startsWith('#') && tok.length > 1 && hay.includes(tok.slice(1))) return true;
+    return false;
+  });
+}
+
+function syncProjectSelect(projects) {
+  const sel = document.getElementById('filter-project');
+  if (!sel) return;
+  const list = projects || [];
+  if (list.length <= 1) {
+    sel.hidden = true;
+    if (filterProject) {
+      filterProject = '';
+      try { localStorage.removeItem('swarmd.projectFilter'); } catch (_) {}
+    }
+    return;
+  }
+  sel.hidden = false;
+  const ids = list.map(p => p.id);
+  const key = ids.join('|');
+  if (sel.dataset.optionsKey !== key) {
+    sel.innerHTML = '<option value="">All projects (' + ids.length + ')</option>' +
+      ids.map(id => '<option value="' + esc(id) + '">' + esc(id) + '</option>').join('');
+    sel.dataset.optionsKey = key;
+  }
+  if (filterProject && !ids.includes(filterProject)) {
+    filterProject = '';
+    try { localStorage.removeItem('swarmd.projectFilter'); } catch (_) {}
+  }
+  if (sel.value !== filterProject) sel.value = filterProject;
+}
+
+function renderSnapshot(d) {
+  if (!d) return;
+  const projects = d.projects || [];
+  syncProjectSelect(projects);
+  const projectCount = filterProject ? 1 : projects.length;
+  lastProjectCount = projectCount;
+
+  const allDecs = d.open_decisions || [];
+  const allPRs = d.pull_requests || [];
+  const allIssues = d.issues || [];
+  const allRuns = d.recent_runs || [];
+
+  const filteredDecs = allDecs.filter(x => {
+    const f = safeJSON(x.facts_json);
+    return matchesFilter(x.project_id, [
+      x.project_id, '#' + x.ref_id, x.ref_id, x.kind, f.title, f.question, f.target, f.reason
+    ]);
+  });
+  const filteredPRs = allPRs.filter(pr => matchesFilter(pr.project_id, [
+    pr.project_id, '#' + pr.number, String(pr.number), pr.fsm_state, pr.ci_state, pr.head_sha, pr.hold_reason
+  ]));
+  const filteredIssues = allIssues.filter(x => matchesFilter(x.project_id, [
+    x.project_id, '#' + x.number, String(x.number), x.title, x.state, (x.labels || []).join(' ')
+  ]));
+  const filteredRuns = allRuns.filter(run => {
+    const res = safeJSON(run.result_json);
+    return matchesFilter(run.project_id, [
+      run.project_id, '#' + run.issue_number, String(run.issue_number), run.driver, run.status, res.outcome
+    ]);
+  });
+
+  renderDecisions(filteredDecs, projectCount);
+  renderPRs(filteredPRs, projectCount);
+  renderIssues(filteredIssues, projectCount);
+  renderRuns(filteredRuns, projectCount);
+  renderProjects(projects);
+
+  const clearBtn = document.getElementById('filter-clear');
+  if (clearBtn) clearBtn.hidden = !hasActiveFilter();
+  const sumEl = document.getElementById('filter-summary');
+  if (sumEl) {
+    if (hasActiveFilter()) {
+      sumEl.textContent = 'Showing ' + filteredIssues.length + '/' + allIssues.length + ' issues · ' +
+        filteredPRs.length + '/' + allPRs.length + ' PRs · ' +
+        filteredDecs.length + '/' + allDecs.length + ' decisions';
+    } else {
+      sumEl.textContent = allIssues.length + ' issues · ' + allPRs.length + ' PRs · ' + allDecs.length + ' decisions';
+    }
+  }
+}
+
+(function initFilterControls() {
+  const qEl = document.getElementById('filter-query');
+  const pEl = document.getElementById('filter-project');
+  const cEl = document.getElementById('filter-clear');
+  if (qEl) {
+    qEl.addEventListener('input', () => {
+      filterQuery = qEl.value;
+      renderSnapshot(lastSnapshot);
+    });
+    qEl.addEventListener('keydown', ev => {
+      if (ev.key === 'Escape' && qEl.value) {
+        qEl.value = '';
+        filterQuery = '';
+        renderSnapshot(lastSnapshot);
+      }
+    });
+  }
+  if (pEl) {
+    pEl.addEventListener('change', () => {
+      filterProject = pEl.value;
+      try {
+        if (filterProject) localStorage.setItem('swarmd.projectFilter', filterProject);
+        else localStorage.removeItem('swarmd.projectFilter');
+      } catch (_) {}
+      renderSnapshot(lastSnapshot);
+    });
+  }
+  if (cEl) {
+    cEl.addEventListener('click', () => {
+      filterQuery = '';
+      filterProject = '';
+      if (qEl) qEl.value = '';
+      if (pEl) pEl.value = '';
+      try { localStorage.removeItem('swarmd.projectFilter'); } catch (_) {}
+      renderSnapshot(lastSnapshot);
+    });
+  }
+  document.addEventListener('keydown', ev => {
+    if (ev.key !== '/' || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    if (qEl) {
+      ev.preventDefault();
+      qEl.focus();
+    }
+  });
+})();
+
 async function refresh() {
   try {
     const r = await fetch('/v1/status', { cache: 'no-store' });
@@ -1049,14 +1275,8 @@ async function refresh() {
       return;
     }
     const d = await r.json();
-    const projectCount = (d.projects || []).length;
-    lastProjectCount = projectCount;
-
-    renderDecisions(d.open_decisions, projectCount);
-    renderPRs(d.pull_requests, projectCount);
-    renderIssues(d.issues, projectCount);
-    renderRuns(d.recent_runs, projectCount);
-    renderProjects(d.projects);
+    lastSnapshot = d;
+    renderSnapshot(d);
     setConnected(new Date());
 
     // Keep the selected run log fresh while that run is actively running.
