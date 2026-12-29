@@ -1092,6 +1092,8 @@ for w in "${KILL_LIST[@]}"; do
                 echo "  ⏸ deferred: in-flight check-on-done claim or reap grace for unsaved work (see above; retry next reap pass)"
             elif [ "$kw_rc" -eq 76 ]; then
                 echo "  ✗ refused: non-empty inbox/outbox (retry next reap pass, or drop --refuse-nonempty-inbox to salvage+reap)"
+            elif [ "$kw_rc" -eq 77 ]; then
+                echo "  ✗ refused: git cannot read the worktree and it is not provably safe to remove (reason printed above; issue #1215)"
             elif [ "$kw_rc" -ne 0 ]; then
                 echo "  WARN: kill-worktree.sh exited non-zero (continuing)"
             fi
