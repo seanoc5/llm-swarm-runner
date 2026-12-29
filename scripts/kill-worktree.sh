@@ -500,28 +500,48 @@ save_unreadable_edits() {
         return 1
     fi
     rm -f "$list"
-    # Edits inside a submodule git cannot open are invisible to the diff above
-    # (--ignore-submodules=all). Warn by name; refuse only when such a directory
-    # holds files besides its own .git gitfile, so the common harmless case
-    # (a gitfile pointing at a path that no longer exists) still reaps.
-    local gl sm blocked=""
-    if ! gl="$(git -C "$wt" ls-files -s 2>/dev/null | awk '$1 == "160000" { sub(/^[^\t]*\t/, ""); print }')"; then
+    # Edits inside a submodule are invisible to the diff above
+    # (--ignore-submodules=all) and are not saved here, so the reap refuses
+    # unless every submodule is proven to hold nothing unsaved.
+    local recs="$base.submodules" rec sm blocked=""
+    if ! git -C "$wt" ls-files -s -z > "$recs" 2>/dev/null; then
         echo "  - submodule paths could not be listed (git cannot read this worktree)"
+        rm -f "$recs"
         return 1
     fi
-    while IFS= read -r sm; do
-        [ -n "$sm" ] || continue
-        git -C "$wt/$sm" rev-parse --git-dir >/dev/null 2>&1 && continue
-        echo "  ⚠ submodule $sm could not be checked for edits (its git data is unreadable)"
-        if [ -n "$(find "$wt/$sm" -mindepth 1 -path "$wt/$sm/.git" -prune -o -type f -print -quit 2>/dev/null)" ]; then
-            blocked="${blocked:+$blocked }$sm"
-        fi
-    done <<< "$gl"
+    while IFS= read -r -d '' rec; do
+        [ "${rec%% *}" = "160000" ] || continue
+        sm="${rec#*$'\t'}"
+        submodule_proven_clean "$wt" "$sm" && continue
+        echo "  ⚠ submodule $sm could not be proven free of unsaved edits"
+        blocked="${blocked:+$blocked, }$sm"
+    done < "$recs"
+    rm -f "$recs"
     if [ -n "$blocked" ]; then
-        echo "  - unchecked submodule(s) hold files that may be unsaved edits: $blocked"
+        echo "  - unproven submodule(s) may hold unsaved edits: $blocked"
         return 1
     fi
     return 0
+}
+
+# issue #1215: succeeds only when submodule $2 of worktree $1 provably holds
+# nothing unsaved: its directory is missing or (find succeeding) holds nothing
+# but its own .git; or git opens it as its own repository, its status is
+# clean, and HEAD is on one of its remotes. Any failing command is "not proven".
+submodule_proven_clean() {
+    local dir="$1/$2" listing top head
+    if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then return 0; fi
+    if listing="$(find "$dir" -mindepth 1 -path "$dir/.git" -prune -o -print -quit 2>/dev/null)" \
+        && [ -z "$listing" ]; then
+        return 0
+    fi
+    top="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || return 1
+    [ "$top" = "$(cd "$dir" 2>/dev/null && pwd -P)" ] || return 1
+    listing="$(git -C "$dir" status --porcelain --untracked-files=all 2>/dev/null)" || return 1
+    [ -z "$listing" ] || return 1
+    head="$(git -C "$dir" rev-parse --verify HEAD 2>/dev/null)" || return 1
+    listing="$(git -C "$dir" for-each-ref --contains "$head" --format='%(refname)' refs/remotes 2>/dev/null)" || return 1
+    [ -n "$listing" ]
 }
 
 # Identity of the unsaved state, so a deferred worktree nobody touched

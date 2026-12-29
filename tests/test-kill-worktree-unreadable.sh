@@ -15,6 +15,10 @@
 #   Case 10: untracked files cannot be listed           -> --grace refuses, --now removes.
 #   Case 11: untracked file over the size cap           -> --grace refuses (names size+cap), --now removes.
 #   Case 12: unreadable submodule dir holds files       -> --grace refuses + warns, --now removes.
+#   Case 13: healthy dirty submodule beside a broken one -> --grace refuses naming it.
+#   Case 14: healthy clean submodule beside a broken one -> reaps.
+#   Case 15: find fails                                  -> --grace refuses.
+#   Case 16: non-ASCII submodule path holding a file     -> --grace refuses.
 set -euo pipefail
 red() { printf '\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 green() { printf '\033[32m✓ %s\033[0m\n' "$*"; }
@@ -53,6 +57,8 @@ setup() { # $1 = case name; sets PROJ, WT
     echo hi > "$PROJ/README.md"; git -C "$PROJ" add README.md
     git -C "$PROJ" commit -q -m init
     git -C "$PROJ" update-index --add --cacheinfo "160000,$(git -C "$PROJ" rev-parse HEAD),sub"
+    git -C "$PROJ" update-index --add --cacheinfo "160000,$(git -C "$PROJ" rev-parse HEAD),sub2"
+    git -C "$PROJ" update-index --add --cacheinfo "160000,$(git -C "$PROJ" rev-parse HEAD),süb"
     git -C "$PROJ" commit -q -m "add submodule gitlink"
     WT="$TEST_DIR/$1/${WT_PARENT:+$WT_PARENT/}wt-issue-1215"
     mkdir -p "$(dirname "$WT")"
@@ -170,7 +176,41 @@ setup subfiles
 echo "work" > "$WT/sub/edited.txt"
 run --grace
 { [ "$RC" -eq 77 ] && [ -f "$WT/sub/edited.txt" ]; } || red "case12: submodule dir with files must refuse under --grace (rc=$RC): $(cat "$TEST_DIR/run.log")"
-grep -q 'submodule sub could not be checked' "$TEST_DIR/run.log" || red "case12: warning must name the submodule: $(cat "$TEST_DIR/run.log")"
+grep -q 'submodule sub could not be proven' "$TEST_DIR/run.log" || red "case12: warning must name the submodule: $(cat "$TEST_DIR/run.log")"
 run --now
 { [ "$RC" -eq 0 ] && [ ! -d "$WT" ]; } || red "case12: --now must remove anyway (rc=$RC): $(cat "$TEST_DIR/run.log")"
 green "case 12: unchecked submodule holding files refuses under --grace, --now removes"
+
+# A healthy submodule (sub2: a clone whose HEAD is on its remote) beside the broken one.
+mkorigin() {
+    rm -rf "$TEST_DIR/origin"; git init -q -b master "$TEST_DIR/origin"
+    git -C "$TEST_DIR/origin" -c user.email=t@e -c user.name=T commit -q --allow-empty -m o
+}
+mkorigin
+setup healthydirty
+git clone -q "$TEST_DIR/origin" "$WT/sub2"
+echo "work" > "$WT/sub2/edit.txt"
+run --grace
+{ [ "$RC" -eq 77 ] && [ -f "$WT/sub2/edit.txt" ]; } || red "case13: healthy dirty submodule must refuse (rc=$RC): $(cat "$TEST_DIR/run.log")"
+grep -q 'unproven submodule(s).*sub2' "$TEST_DIR/run.log" || red "case13: refusal must name sub2: $(cat "$TEST_DIR/run.log")"
+green "case 13: an edit in a healthy submodule beside a broken one refuses, naming it"
+
+setup healthyclean
+git clone -q "$TEST_DIR/origin" "$WT/sub2"
+run --grace
+{ [ "$RC" -eq 0 ] && [ ! -d "$WT" ]; } || red "case14: clean healthy submodule must reap (rc=$RC): $(cat "$TEST_DIR/run.log")"
+green "case 14: a clean healthy submodule beside a broken one still reaps"
+
+setup findfail
+printf '#!/usr/bin/env bash\nexit 1\n' > "$TEST_DIR/shim/find"; chmod +x "$TEST_DIR/shim/find"
+run --grace
+rm -f "$TEST_DIR/shim/find"
+{ [ "$RC" -eq 77 ] && [ -d "$WT" ]; } || red "case15: a find failure must refuse (rc=$RC): $(cat "$TEST_DIR/run.log")"
+green "case 15: a find failure refuses"
+
+setup nonascii
+echo "work" > "$WT/süb/edited.txt"
+run --grace
+{ [ "$RC" -eq 77 ] && [ -f "$WT/süb/edited.txt" ]; } || red "case16: non-ASCII submodule with a file must refuse (rc=$RC): $(cat "$TEST_DIR/run.log")"
+grep -q 'süb' "$TEST_DIR/run.log" || red "case16: refusal must name the path: $(cat "$TEST_DIR/run.log")"
+green "case 16: a non-ASCII submodule path holding a file refuses"
