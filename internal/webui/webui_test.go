@@ -69,6 +69,11 @@ func TestWebUI_ServesDashboardAndControlAPI(t *testing.T) {
 		`runOutcomePill`,
 		`id="theme-select"`,
 		`id="theme-toggle"`,
+		`id="filter-query"`,
+		`id="filter-project"`,
+		`id="filter-clear"`,
+		`class="desk-grid"`,
+		`@media (min-width: 1100px)`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("expected %q in rendered dashboard HTML", want)
