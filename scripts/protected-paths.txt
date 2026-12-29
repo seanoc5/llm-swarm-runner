@@ -23,6 +23,7 @@ path: ^prompts/(coordinator|coordinator-work|coordinator-shared|coordinator-chat
 path: ^prompts/skill-self-review(-followup)?\.md$
 path: (^|/)\.swarm-policy\.md$
 path: (^|/)\.swarm/protected-paths\.txt$
+path: (^|/)\.swarm/post-merge\.sh$
 
 # --- secrets and auth ---------------------------------------------------------
 path: (^|/)\.env($|\.)
