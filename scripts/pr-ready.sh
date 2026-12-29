@@ -384,7 +384,7 @@ refuse() {
     local reason="$1" code="$2" sha ts text who next lbl other_lbl
     # issue #612: one auto label per refusal kind (see _hold-label.sh).
     case "$reason" in
-        review-block) lbl="$HOLD_LABEL_REVIEW"; other_lbl="$HOLD_LABEL_CI" ;;
+        review-block|review-not-run) lbl="$HOLD_LABEL_REVIEW"; other_lbl="$HOLD_LABEL_CI" ;;
         *)            lbl="$HOLD_LABEL_CI";     other_lbl="$HOLD_LABEL_REVIEW" ;;
     esac
     # issue #616: self-review may have run for minutes; a hold placed since
@@ -402,6 +402,8 @@ refuse() {
         case "$reason" in
             review-block) text="self-review returned BLOCK (or failed) at $ts."
                           next="$who — fix the finding, push, re-run pr-ready.sh $PR — waiting on nothing" ;;
+            review-not-run) text="the self-review did not run at $ts (GitHub refused the PR's diff as too large and the local fallback failed). There is no finding to fix."
+                          next="coordinator — run the review from a checkout that can fetch the PR (scripts/self-review-pr.sh $PR --post --force --actor coordinator), then ready the PR — waiting on that review" ;;
             ci-pending)   text="CI was still running at $ts."
                           next="coordinator (watcher, automatic) — re-runs pr-ready.sh $PR — waiting on CI to finish on ${sha:0:7}" ;;
             ci-unknown)   text="CI status couldn't be read at $ts."
@@ -747,6 +749,14 @@ case "$REVIEW_KIND" in
                     echo "pr-ready: REFUSED — self-review returned BLOCK on PR #$PR." >&2
                     echo "          Fix the finding and re-push, then re-run pr-ready.sh." >&2
                     refuse review-block 2
+                    ;;
+                5)
+                    # issue #1221: the review never ran (GitHub 406 on a
+                    # >300-file diff, local fallback failed). No finding exists,
+                    # so do not tell the worker to fix one.
+                    echo "pr-ready: REFUSED — the review did not run on PR #$PR: GitHub refused its diff (too many files) and the local git-diff fallback failed." >&2
+                    echo "          There is no finding to fix; the coordinator needs to run the review (see the PR's Held banner)." >&2
+                    refuse review-not-run 2
                     ;;
                 *)
                     # self-review-pr.sh's own exit 4 (skipped,
