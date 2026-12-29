@@ -718,16 +718,28 @@ function ghLink(projectID, kind, num, label) {
   return '<a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(label) + '</a>';
 }
 
+// ---- Unsaved decision-note drafts, keyed by decision id ----
+// Filtering or a refresh can remove a decision's card from the DOM; the draft
+// outlives the card and is restored when the card returns. Cleared on resolve.
+const noteDrafts = Object.create(null);
+function setNoteDraft(id, value) {
+  if (value) noteDrafts[id] = value; else delete noteDrafts[id];
+}
+document.addEventListener('input', ev => {
+  const t = ev.target;
+  if (t && t.dataset && t.dataset.noteFor !== undefined) setNoteDraft(t.dataset.noteFor, t.value);
+});
+
 // ---- Safe DOM swap (preserves focus, selection, and in-progress notes) ----
 function swapHTML(id, html) {
   if (lastHTML[id] === html) return;
   const el = document.getElementById(id);
   if (!el) return;
 
-  // Save in-progress note inputs inside this container
-  const savedNotes = Object.create(null);
+  // Capture in-progress note inputs into the draft store (keyed by decision id)
+  // so they survive this swap, and any later swap that drops the card entirely.
   el.querySelectorAll('input[data-note-for]').forEach(inp => {
-    if (inp.value) savedNotes[inp.dataset.noteFor] = inp.value;
+    setNoteDraft(inp.dataset.noteFor, inp.value);
   });
 
   // Save active focus if inside this container
@@ -745,9 +757,9 @@ function swapHTML(id, html) {
   el.innerHTML = html;
   lastHTML[id] = html;
 
-  // Restore notes
+  // Restore notes from drafts (also covers a card that was hidden by a filter)
   el.querySelectorAll('input[data-note-for]').forEach(inp => {
-    const v = savedNotes[inp.dataset.noteFor];
+    const v = noteDrafts[inp.dataset.noteFor];
     if (v !== undefined) inp.value = v;
   });
 
@@ -1030,6 +1042,8 @@ async function resolveDecision(btn) {
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) { alert('Refused: ' + (data.error || r.status)); return; }
+    delete noteDrafts[id];
+    if (noteInput) noteInput.value = '';
     await refresh();
   } catch (err) {
     alert('Request failed: ' + err.message);
@@ -1179,6 +1193,10 @@ function renderSnapshot(d) {
   const allPRs = d.pull_requests || [];
   const allIssues = d.issues || [];
   const allRuns = d.recent_runs || [];
+
+  // Drop drafts for decisions that no longer exist (resolved elsewhere).
+  const liveDecIDs = new Set(allDecs.map(x => String(x.id)));
+  Object.keys(noteDrafts).forEach(k => { if (!liveDecIDs.has(k)) delete noteDrafts[k]; });
 
   const filteredDecs = allDecs.filter(x => {
     const f = safeJSON(x.facts_json);

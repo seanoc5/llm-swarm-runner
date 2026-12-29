@@ -87,3 +87,28 @@ func TestWebUI_ServesDashboardAndControlAPI(t *testing.T) {
 		t.Fatalf("GET /v1/status got %d: %s", rec2.Code, rec2.Body.String())
 	}
 }
+
+// Issue #1258: unsaved decision notes must live in a draft store keyed by
+// decision id, so filtering (which removes the card) cannot erase them.
+func TestWebUI_KeepsNoteDraftsAcrossFilterAndRefresh(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "swarm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	h := NewHandler(control.NewServer("minti9", st, nil))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	body := rec.Body.String()
+	for _, want := range []string{
+		"const noteDrafts = Object.create(null);",
+		"document.addEventListener('input'",
+		"const v = noteDrafts[inp.dataset.noteFor];",
+		"delete noteDrafts[id];",
+		"liveDecIDs",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("dashboard script missing note-draft marker %q", want)
+		}
+	}
+}
