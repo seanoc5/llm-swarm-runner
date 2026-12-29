@@ -5,6 +5,7 @@
 # (exit 75, command not run), a freed slot is reusable, usage errors exit 2.
 set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib/clean-env.sh"  # #1130
+unset TEST_SLOT_HELD  # suite may itself run inside test-slot.sh (#1217)
 
 green()   { printf '\033[32m✓ %s\033[0m\n' "$*"; }
 red()     { printf '\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
@@ -62,3 +63,11 @@ case "$out" in *"$T/escape"*) red "project TEST_SLOT_DIR leaked: $out" ;; esac
 case "$out" in *"count=99"*) red "project TEST_SLOT_COUNT leaked: $out" ;; esac
 case "$out" in *"host-only keys are ignored"*) ;; *) red "no warning: $out" ;; esac
 green "project .swarm/.env cannot move the shared cap"
+
+# #1217: a nested call inside a held slot runs directly (no second slot, no deadlock).
+out=$("$SLOT" --slots 1 --wait 3 -- "$SLOT" --slots 1 --wait 3 -- echo nested-ok 2>/dev/null); rc=$?
+[ "$rc" -eq 0 ] && [ "$out" = "nested-ok" ] || red "nested call with 1 slot should complete (rc=$rc out=$out)"
+# The marker must not leak past the outer call.
+"$SLOT" --slots 1 -- true 2>/dev/null
+[ -z "${TEST_SLOT_HELD:-}" ] || red "TEST_SLOT_HELD leaked into caller"
+green "nested call reuses the held slot"

@@ -742,6 +742,25 @@ if [ -n "${SANDBOX_BUILD_CACHE:-}" ]; then
     fi
 fi
 
+# Shared host-wide build/test slot lock directory (#1217). scripts/test-slot.sh
+# uses flock(1) on $TEST_SLOT_DIR/slot-1..N to cap concurrent heavy builds
+# across workers and host CI (ci/build-slot.sh). Bind-mount $TEST_SLOT_DIR
+# read-write at the same path and forward TEST_SLOT_* so in-container calls
+# to test-slot.sh coordinate directly with the host pool. Unset (default):
+# no mount, no env vars — byte-identical docker run args to before.
+TEST_SLOT_OPTS=()
+if [ -n "${TEST_SLOT_DIR:-}" ]; then
+    if mkdir -p "$TEST_SLOT_DIR" 2>/dev/null && [ -w "$TEST_SLOT_DIR" ]; then
+        MOUNTS+=(-v "$TEST_SLOT_DIR:$TEST_SLOT_DIR")
+        TEST_SLOT_OPTS=(-e "TEST_SLOT_DIR=$TEST_SLOT_DIR")
+        [ -n "${TEST_SLOT_COUNT:-}" ] && TEST_SLOT_OPTS+=(-e "TEST_SLOT_COUNT=$TEST_SLOT_COUNT")
+        [ -n "${TEST_SLOT_WAIT:-}" ] && TEST_SLOT_OPTS+=(-e "TEST_SLOT_WAIT=$TEST_SLOT_WAIT")
+    else
+        echo "WARNING: TEST_SLOT_DIR='$TEST_SLOT_DIR' is not a" \
+             "writable directory for uid $(id -u) — skipping shared build-slot mount." >&2
+    fi
+fi
+
 # Build-output tmpfs (2026-10-02). Gradle's build/ is pure churn: class
 # files, test results, boot jars, all rebuilt on demand. Ten workers writing
 # it at once saturated the host's single NVMe (96% util, 4 s write waits,
@@ -1132,6 +1151,7 @@ exec docker run "${INTERACTIVE_FLAGS[@]}" --rm --init \
     "${DEP_CACHE_OPTS[@]}" \
     "${BUILD_CACHE_OPTS[@]}" \
     "${DEP_PROXY_OPTS[@]}" \
+    "${TEST_SLOT_OPTS[@]}" \
     "${GRADLE_LIMIT_OPTS[@]}" \
     "${SANDBOX_DOCS_ENV_OPTS[@]}" \
     "${GIT_WORKTREE_ENV_OPTS[@]}" \

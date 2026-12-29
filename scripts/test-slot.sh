@@ -25,6 +25,10 @@
 #                     It must be the SAME directory for every worker on the host:
 #                     under sandbox containers that means a path on a shared mount.
 #   TEST_SLOT_DISABLE=1  run the command directly, no slot (escape hatch)
+#   TEST_SLOT_HELD    set (exported) by the call that holds a slot; a nested
+#                     call sees it and runs the command directly, so wrapping
+#                     twice (project test command + worker wrapper) takes one
+#                     slot, not two (#1217).
 #
 # Exit: command's status; 75 no slot in time; 2 usage error.
 
@@ -52,7 +56,7 @@ done
 case "$slots" in ''|*[!0-9]*|0) echo "test-slot.sh: --slots must be a positive integer" >&2; exit 2 ;; esac
 case "$wait_secs" in ''|*[!0-9]*) echo "test-slot.sh: --wait must be a non-negative integer" >&2; exit 2 ;; esac
 
-if [ "${TEST_SLOT_DISABLE:-0}" = "1" ]; then
+if [ "${TEST_SLOT_DISABLE:-0}" = "1" ] || [ -n "${TEST_SLOT_HELD:-}" ]; then
     exec "$@"
 fi
 command -v flock >/dev/null 2>&1 || { echo "test-slot.sh: flock not found, running without a slot" >&2; exec "$@"; }
@@ -70,7 +74,7 @@ while :; do
         exec 8>"$slot_dir/slot-$i" || break 2
         if flock -n 8; then
             echo "test-slot.sh: got slot $i/$slots ($slot_dir)" >&2
-            "$@" 8>&-
+            TEST_SLOT_HELD="$i" "$@" 8>&-
             exit $?
         fi
         exec 8>&-
