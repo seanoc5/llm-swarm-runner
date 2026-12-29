@@ -96,19 +96,26 @@ func NewClient(tokens ghapp.TokenProvider, apiBaseURL string, httpClient *http.C
 	}
 }
 
+// Snapshot pagination bounds tuned to keep GitHub GraphQL cost at 1 pt/repo
+// (measured live: 50 issues * 10 labels + 30 PRs * (10 labels + 5 closing + 1 commit) = cost 1).
+const (
+	SnapshotIssueLimit = 50
+	SnapshotPRLimit    = 30
+)
+
 const repoSnapshotQuery = `
 query($owner: String!, $repo: String!) {
   repository(owner: $owner, name: $repo) {
-    issues(first: 100, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) {
+    issues(first: 50, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) {
       nodes {
         number
         title
         body
         state
-        labels(first: 20) { nodes { name } }
+        labels(first: 10) { nodes { name } }
       }
     }
-    pullRequests(first: 50, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) {
+    pullRequests(first: 30, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) {
       nodes {
         number
         title
@@ -119,8 +126,8 @@ query($owner: String!, $repo: String!) {
         mergeable
         reviewDecision
         author { login __typename }
-        labels(first: 20) { nodes { name } }
-        closingIssuesReferences(first: 10) { nodes { number } }
+        labels(first: 10) { nodes { name } }
+        closingIssuesReferences(first: 5) { nodes { number } }
         commits(last: 1) {
           nodes {
             commit {

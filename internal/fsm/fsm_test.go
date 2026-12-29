@@ -216,3 +216,34 @@ func TestScheduler_WeightedAdmissionAndDAGDependencies(t *testing.T) {
 		t.Fatalf("expected waiting_dependency:#99, got (%v, %q)", ok, reason)
 	}
 }
+
+func TestScheduler_ManualBypassesNightlyWindowAndStagger(t *testing.T) {
+	sched := &Scheduler{
+		Cfg: config.AdmissionConfig{
+			MaxWeight:         4.0,
+			MaxLoad1:          "20",
+			MinMemAvailMB:     8192,
+			SpawnStaggerSecs:  60,
+			NightlyTestWindow: "02:05-06:00",
+		},
+		Probe: func() (HostMetrics, error) {
+			return HostMetrics{Load1: 1.0, MemAvailMB: 32000, NumCPU: 16}, nil
+		},
+	}
+	now := time.Date(2026, 12, 29, 3, 15, 0, 0, time.Local)
+	state := AdmissionState{
+		ActiveWeight:     0,
+		ActivePerProject: map[string]int{},
+		LastSpawnAt:      now.Add(-5 * time.Second), // within 60s stagger
+	}
+
+	// Automated dispatch blocked by stagger/nightly window
+	if ok, reason := sched.CanAdmit(now, SpawnCandidate{ProjectID: "repo-a", IssueNumber: 73, ResourceWeight: 0.5, MaxWorkers: 2}, state); ok || reason == "" {
+		t.Fatalf("expected automated dispatch to be blocked, got (%v, %q)", ok, reason)
+	}
+
+	// Manual human-initiated run (`swarm run` / UI Run) bypasses both stagger and nightly_test_window
+	if ok, reason := sched.CanAdmit(now, SpawnCandidate{ProjectID: "repo-a", IssueNumber: 73, ResourceWeight: 0.5, MaxWorkers: 2, Manual: true}, state); !ok {
+		t.Fatalf("expected manual run admitted during nightly window/stagger, got rejected: %s", reason)
+	}
+}

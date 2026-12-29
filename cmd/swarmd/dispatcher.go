@@ -79,7 +79,7 @@ func NewDispatcher(
 		PromptTemplate:     promptTemplate,
 		AuthMode:           "hybrid",
 		MaxOAuthConcurrent: 2,
-		Now:                func() time.Time { return time.Now().UTC() },
+		Now:                func() time.Time { return time.Now() },
 		activeByRepo:       make(map[string]int),
 		runningKeys:        make(map[string]bool),
 	}
@@ -236,6 +236,7 @@ func (d *Dispatcher) dispatch(
 		MaxWorkers:     rc.MaxWorkers,
 		DependsOn:      iss.DependsOn,
 		Paused:         paused,
+		Manual:         manual,
 	}, state)
 	if !ok {
 		d.mu.Unlock()
