@@ -13640,6 +13640,15 @@ idle_set_has_new() {
 # dispatch_pause_lifted note and rings. Dispatches refused with
 # cap.refused reason=dispatch_paused otherwise waited for the next human
 # turn — overnight, until morning.
+dispatch_pause_lifted_note() {
+    local note="Nightly dispatch pause lifted; $1 worker slot(s) free. Dispatch ready AVAILABLE / night-ok issues now (act, then report)."
+    if [ "${WATCH_DISPATCH_RETRY_TTL_SECS:-0}" -gt 0 ]; then
+        note="$note Dispatches refused with dispatch_paused were queued and the watcher retries them itself (.swarm/dispatch-retry); do not re-dispatch those by hand."
+    else
+        note="$note Dispatch retries are off (WATCH_DISPATCH_RETRY_TTL_SECS=0), so nothing was queued: re-dispatch any issues refused with dispatch_paused yourself."
+    fi
+    printf '%s' "$note"
+}
 dispatch_pause_wake_pass() {
     [ "$WATCH_DISPATCH_PAUSE_WAKE" = "1" ] || return 0
     if dispatch_pause_active; then
@@ -13660,7 +13669,7 @@ dispatch_pause_wake_pass() {
     log_event capacity.pause_lifted "slots=$slots"
     if [ "$DRY_RUN" = "1" ]; then
         echo "[DRY] would write coord-inbox entry: trigger=dispatch_pause_lifted slots=$slots"
-    elif coord_inbox_write dispatch_pause_lifted "Nightly dispatch pause lifted; $slots worker slot(s) free. Dispatch ready AVAILABLE / night-ok issues now (act, then report). Dispatches refused with dispatch_paused were queued and the watcher retries them itself (.swarm/dispatch-retry); do not re-dispatch those by hand."; then
+    elif coord_inbox_write dispatch_pause_lifted "$(dispatch_pause_lifted_note "$slots")"; then
         log_event coord.inbox.write "trigger=dispatch_pause_lifted slots=$slots"
         # This note already says "dispatch now"; don't stack an idle_capacity
         # note on it in the same tick.
@@ -13727,7 +13736,7 @@ host_load_wake_pass() {
 # it; exit 3 for the same short wait keeps it; any other outcome drops it and is
 # logged (the issue is visible to idle_capacity again, since a refusal discards
 # its fresh worktree). Markers expire after WATCH_DISPATCH_RETRY_TTL_SECS, and
-# host_load retries are spaced WATCH_DISPATCH_RETRY_LOAD_GAP_SECS apart.
+# host_load, host_max_workers and host_mem retries are spaced WATCH_DISPATCH_RETRY_LOAD_GAP_SECS apart.
 # Silent while parked or paused (markers kept for when that lifts; during a
 # pause every marker is restamped, whatever its reason, so the TTL starts at the lift, #1213).
 # A marker is also restamped, not expired, while no worker slot is free: a big backlog
@@ -13769,7 +13778,10 @@ dispatch_retry_pass() {
         if [ $((now - ts)) -ge "$WATCH_DISPATCH_RETRY_TTL_SECS" ]; then
             rm -f "$f"; log_event dispatch.retry_expired "issue=$issue reason=$reason"; continue
         fi
-        if [ "$reason" = host_load ] && [ $((now - last)) -lt "$WATCH_DISPATCH_RETRY_LOAD_GAP_SECS" ]; then continue; fi
+        case "$reason" in
+            host_load|host_max_workers|host_mem)
+                [ $((now - last)) -lt "$WATCH_DISPATCH_RETRY_LOAD_GAP_SECS" ] && continue ;;
+        esac
         if [ "$DRY_RUN" = "1" ]; then echo "[DRY] would retry queued dispatch of issue #$issue ($reason)"; continue; fi
         printf '%s %s %s\n' "$ts" "$reason" "$now" > "$f" 2>/dev/null || true
         rc=0
@@ -13781,6 +13793,11 @@ dispatch_retry_pass() {
                     # still waiting: the marker stays and its reason follows the latest refusal
                     *"cap.refused reason=host_load"*) printf '%s host_load %s\n' "$ts" "$now" > "$f" 2>/dev/null || true ;;
                     *"cap.refused reason=spawn_stagger"*) printf '%s spawn_stagger %s\n' "$ts" "$now" > "$f" 2>/dev/null || true ;;
+                    # host-wide caps (#1213): a pause lifting lets every swarm retry at once; keep the
+                    # marker, restamp it like a full slot cap (the wait must not eat the TTL), and space
+                    # retries with the load gap.
+                    *"cap.refused reason=host_max_workers"*) printf '%s host_max_workers %s\n' "$now" "$now" > "$f" 2>/dev/null || true ;;
+                    *"cap.refused reason=host_mem"*) printf '%s host_mem %s\n' "$now" "$now" > "$f" 2>/dev/null || true ;;
                     *"cap.refused reason=dispatch_paused"*) printf '%s dispatch_paused\n' "$now" > "$f" 2>/dev/null || true ;;
                     *) rm -f "$f"; log_event dispatch.retry_dropped "issue=$issue reason=cap_other" ;;
                 esac ;;

@@ -81,6 +81,14 @@ run_pass
 check "...and the next tick waits" "0" "$(calls)"
 reset; marker 77 spawn_stagger; RC=3; OUT="cap.refused reason=max_workers"; run_pass
 check "a different cap (exit 3): marker dropped, idle_capacity takes over" "no" "$(has 77)"
+for r in host_max_workers host_mem; do
+    reset; marker 77 dispatch_paused "$(( $(date +%s) - 900 ))"; RC=3; OUT="cap.refused reason=$r"; run_pass
+    check "$r refusal on retry: marker kept with new reason, TTL restamped" "yes:$r:0" "$(has 77):$(cut -d' ' -f2 "$DISPATCH_RETRY_DIR/77"):$(( $(date +%s) - $(cut -d' ' -f1 "$DISPATCH_RETRY_DIR/77") > 5 ))"
+    run_pass
+    check "$r: next tick waits for the load gap" "0:yes" "$(calls):$(has 77)"
+    echo "$(date +%s) $r $(( $(date +%s) - 400 ))" > "$DISPATCH_RETRY_DIR/77"; RC=0; run_pass
+    check "$r: after the gap it is retried and starts" "1:no" "$(calls):$(has 77)"
+done
 reset; marker 77 spawn_stagger; RC=2; run_pass
 check "setup failure (exit 2): marker dropped and logged" "no:1" "$(has 77):$(grep -c 'dispatch.retry_dropped issue=77 reason=exit_2' "$EV")"
 reset; marker 77 spawn_stagger "$(( $(date +%s) - 1300 ))"; run_pass
@@ -119,4 +127,13 @@ reset; marker 77 spawn_stagger; marker 78 spawn_stagger; run_pass
 check "two queued issues: both retried" "2" "$(calls)"
 WATCH_DISPATCH_RETRY_TTL_SECS=0; reset; marker 77 spawn_stagger; run_pass
 check "TTL=0: off" "0" "$(calls)"
+# pause-lifted note wording follows the retry setting
+eval "$(sed -n '/^dispatch_pause_lifted_note() {/,/^}/p' "$ROOT/scripts/coordinator-watch.sh")"
+WATCH_DISPATCH_RETRY_TTL_SECS=1200
+case "$(dispatch_pause_lifted_note 3)" in *"do not re-dispatch those by hand"*) got=yes;; *) got=no;; esac
+check "retries on: note says do not re-dispatch" "yes" "$got"
+WATCH_DISPATCH_RETRY_TTL_SECS=0
+n="$(dispatch_pause_lifted_note 3)"
+case "$n" in *"do not re-dispatch"*) got=no;; *"re-dispatch any issues refused with dispatch_paused yourself"*) got=yes;; *) got=no;; esac
+check "retries off (TTL=0): note tells the coordinator to re-dispatch itself" "yes" "$got"
 green "all dispatch-retry checks passed"
