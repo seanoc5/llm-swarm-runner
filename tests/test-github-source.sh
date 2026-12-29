@@ -134,6 +134,9 @@ grep -q "Issue #55 closed: iss" "$ACTIVITY" || red "mirror-closed issue not anno
 grep -q "kind=ISSUE&state=CLOSED&limit=100&updatedSince=2026-12-29T00:00:00Z" "$CURL_LOG" || red "updatedSince not sent: $(cat "$CURL_LOG")"
 grep -q "repo=seanoc5/test-repo" "$CURL_LOG" || red "repo not derived/lower-cased from origin: $(cat "$CURL_LOG")"
 green "activity poll reads merged PRs + closed issues from the mirror with updatedSince"
+# the mirror's lastOkAt is 18:00:00Z (lagging wall clock): the cursor must not pass it
+# (minus the 30s overlap), or a merge the mirror syncs late would be skipped for good
+check "mirror lag caps the activity cursor at lastOkAt - overlap" "2026-12-29T17:59:30Z" "$LAST_ACTIVITY_POLL_TS"
 grep -q "github_source.hit" "$EVENTS_LOG" || red "no github_source.hit event"
 green "github_source.hit is logged"
 grep -q "secret-key" "$CURL_LOG" && red "API key leaked into curl argv"

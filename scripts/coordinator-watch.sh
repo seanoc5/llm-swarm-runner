@@ -5815,7 +5815,7 @@ activity_poll_pass() {
     local now_epoch new_cursor
     now_epoch=$(date +%s)
 
-    local merged_prs closed_issues from_mirror=0
+    local merged_prs closed_issues from_mirror=0 mirror_cap=""
     # issue #1210: GITHUB_SOURCE=cminder asks the mirror for refs updated since
     # the cursor (0 gh calls). Both reads must succeed and closeSkipped must be
     # false (a skipped close pass can miss a merge for good); otherwise this
@@ -5831,6 +5831,16 @@ activity_poll_pass() {
                 merged_prs="$(jq -r '.refs[] | "\(.number)\t\(.title)\t\(.branch // "")"' <<< "$m_pr" 2>/dev/null)" || merged_prs=""
                 closed_issues="$(jq -r '.refs[] | "\(.number)\t\(.title)"' <<< "$m_is" 2>/dev/null)" || closed_issues=""
                 from_mirror=1
+                # The mirror can lag GitHub by up to GITHUB_CMINDER_MAX_STALE_SECS: a merge
+                # GitHub has but the mirror has not synced yet carries an update time
+                # older than a wall-clock cursor, so it would never be returned. Cap
+                # the next cursor at the older sync time (minus the overlap).
+                local ok_epoch sync_ok
+                for sync_ok in "$(jq -r '.sync.lastOkAt // ""' <<< "$m_pr")" "$(jq -r '.sync.lastOkAt // ""' <<< "$m_is")"; do
+                    ok_epoch="$(date -d "$sync_ok" +%s 2>/dev/null)" || ok_epoch=""
+                    [ -n "$ok_epoch" ] || continue
+                    if [ -z "$mirror_cap" ] || [ "$ok_epoch" -lt "$mirror_cap" ]; then mirror_cap="$ok_epoch"; fi
+                done
             fi
         fi
     fi
@@ -5865,6 +5875,11 @@ activity_poll_pass() {
     # Never move backwards — a since that already exceeds the overlapped
     # cursor (WATCH_ACTIVITY_POLL_SECS < ACTIVITY_POLL_OVERLAP_SECS) would
     # otherwise re-query a window this tick already covered.
+    if [ "$from_mirror" = "1" ] && [ -n "$mirror_cap" ]; then
+        local cap_cursor
+        cap_cursor="$(date -u -d "@$((mirror_cap - ACTIVITY_POLL_OVERLAP_SECS))" +'%Y-%m-%dT%H:%M:%SZ')"
+        [[ "$cap_cursor" > "$new_cursor" ]] || new_cursor="$cap_cursor"
+    fi
     [[ "$new_cursor" > "$since" ]] || new_cursor="$since"
 
     if [ -z "$merged_prs" ] && [ -z "$closed_issues" ]; then
