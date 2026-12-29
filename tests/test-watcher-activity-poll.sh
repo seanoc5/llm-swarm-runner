@@ -137,6 +137,7 @@ start_watcher() {
         WATCH_BG_VIOLATION_SWEEP_SECS=0 \
         WATCH_PR_STATUS_SWEEP_SECS=0 \
         WATCH_CHECK_ON_DONE=0 \
+        WATCH_OOB_MERGE_ALERT=0 \
         WATCH_ACTIVITY_POLL_SECS="$poll_secs" \
         DRY_RUN=0 ONCE=0 POLL_SECS=1 DEBOUNCE_SECS=0 \
         "$WATCH" "$PROJECT_DIR" > "$logfile" 2>&1 &
