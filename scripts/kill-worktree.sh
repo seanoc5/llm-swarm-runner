@@ -903,10 +903,10 @@ if [ -d "$WT" ]; then
     LATE_RETRIED=0
     # A single --force first; the double force (which also overrides a
     # `git worktree lock`) is only a fallback for an unreadable, UNLOCKED worktree.
+    WT_LOCKED="$(git worktree list --porcelain 2>/dev/null | awk -v d="$WT" '$1=="worktree"{m=($2==d)} m&&$1=="locked"{print "locked"}')" || WT_LOCKED=""
     if git worktree remove --force "$WT"; then
         REMOVE_OK=1
-    elif [ "${UNREADABLE_REMOVE:-0}" = "1" ] \
-        && ! git worktree list --porcelain | awk -v d="$WT" '$1=="worktree"{m=($2==d)} m&&$1=="locked"{f=1} END{exit !f}' \
+    elif [ "${UNREADABLE_REMOVE:-0}" = "1" ] && [ -z "$WT_LOCKED" ] \
         && git worktree remove --force --force "$WT"; then
         REMOVE_OK=1
     elif [ -d "$WT/.swarm" ] && [ "$(cd "$WT" && pwd -P)" != "$(cd "$PROJECT_DIR" && pwd -P)" ]; then
