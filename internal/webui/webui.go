@@ -724,6 +724,15 @@ function fullRef(projectID, num) {
   return projectID + '#' + num;
 }
 
+// Filter haystack entries for one PR/issue reference: the label as displayed (slug#N, slug#iss-N),
+// the full owner/repo#N, and the bare number / iss-N forms.
+function refHay(projectID, kind, num) {
+  if (num === undefined || num === null || num === '' || String(num) === '0') return [];
+  const out = [refLabel(projectID, kind, num), fullRef(projectID, num), '#' + num, String(num)];
+  if (kind !== 'pr') out.push('iss-' + num);
+  return out;
+}
+
 function ghLink(projectID, kind, num, label) {
   if (!projectID || !num || String(num) === '0') return '';
   const seg = (kind === 'pr') ? 'pull' : 'issues';
@@ -1217,19 +1226,19 @@ function renderSnapshot(d) {
   const filteredDecs = allDecs.filter(x => {
     const f = safeJSON(x.facts_json);
     return matchesFilter(x.project_id, [
-      x.project_id, slugOf(x.project_id), '#' + x.ref_id, x.ref_id, x.kind, f.title, f.question, f.target, f.reason
+      x.project_id, slugOf(x.project_id), ...refHay(x.project_id, x.ref_type === 'pr' ? 'pr' : 'issue', x.ref_id), x.kind, f.title, f.question, f.target, f.reason
     ]);
   });
   const filteredPRs = allPRs.filter(pr => matchesFilter(pr.project_id, [
-    pr.project_id, slugOf(pr.project_id), '#' + pr.number, String(pr.number), pr.fsm_state, pr.ci_state, pr.head_sha, pr.hold_reason
+    pr.project_id, slugOf(pr.project_id), ...refHay(pr.project_id, 'pr', pr.number), pr.fsm_state, pr.ci_state, pr.head_sha, pr.hold_reason
   ]));
   const filteredIssues = allIssues.filter(x => matchesFilter(x.project_id, [
-    x.project_id, slugOf(x.project_id), '#' + x.number, 'iss-' + x.number, String(x.number), x.title, x.state, (x.labels || []).join(' ')
+    x.project_id, slugOf(x.project_id), ...refHay(x.project_id, 'issue', x.number), x.title, x.state, (x.labels || []).join(' ')
   ]));
   const filteredRuns = allRuns.filter(run => {
     const res = safeJSON(run.result_json);
     return matchesFilter(run.project_id, [
-      run.project_id, slugOf(run.project_id), '#' + run.issue_number, 'iss-' + run.issue_number, String(run.issue_number), run.driver, run.status, res.outcome
+      run.project_id, slugOf(run.project_id), ...refHay(run.project_id, 'issue', run.issue_number), run.driver, run.status, res.outcome
     ]);
   });
 

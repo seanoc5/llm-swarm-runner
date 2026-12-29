@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -134,7 +135,7 @@ func TestWebUI_CompactRefsContract(t *testing.T) {
 		`refLabel(x.project_id, 'issue', x.number)`,
 		`refLabel(run.project_id, 'issue', run.issue_number)`,
 		`a.ref-issue`,
-		`x.project_id, slugOf(x.project_id), '#' + x.number, 'iss-' + x.number`,
+		`...refHay(x.project_id, 'issue', x.number)`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("dashboard missing %q", want)
@@ -142,5 +143,89 @@ func TestWebUI_CompactRefsContract(t *testing.T) {
 	}
 	if strings.Contains(body, "shortRepo(") {
 		t.Errorf("shortRepo should be gone; slugs replace it")
+	}
+}
+
+// Runs the real shipped filter functions in node (when available) on sample rows, so typing a
+// label exactly as the page shows it (pdocs#79, pdocs#iss-72, iss-72, owner/repo#N) finds the row
+// in all four lists. Falls back to a source assertion without node.
+func TestWebUI_FilterFindsDisplayedLabels(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "swarm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	h := NewHandler(control.NewServer("h", st, nil))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	body := rec.Body.String()
+
+	node, lookErr := exec.LookPath("node")
+	if lookErr != nil {
+		for _, want := range []string{
+			`function refHay(`,
+			`...refHay(x.project_id, x.ref_type === 'pr' ? 'pr' : 'issue', x.ref_id)`,
+			`...refHay(pr.project_id, 'pr', pr.number)`,
+			`...refHay(x.project_id, 'issue', x.number)`,
+			`...refHay(run.project_id, 'issue', run.issue_number)`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("dashboard missing %q", want)
+			}
+		}
+		return
+	}
+
+	grab := func(sig string) string {
+		i := strings.Index(body, sig)
+		if i < 0 {
+			t.Fatalf("script lacks %q", sig)
+		}
+		depth, j := 0, strings.Index(body[i:], "{")+i
+		for k := j; k < len(body); k++ {
+			switch body[k] {
+			case '{':
+				depth++
+			case '}':
+				depth--
+				if depth == 0 {
+					return body[i : k+1]
+				}
+			}
+		}
+		t.Fatalf("unbalanced %q", sig)
+		return ""
+	}
+	var src strings.Builder
+	src.WriteString("let projectSlugs = {'o/pdocs-x': 'pdocs'}; let filterProject = ''; let filterQuery = '';\n")
+	for _, sig := range []string{"function slugOf(", "function refLabel(", "function fullRef(", "function refHay(", "function queryTokens(", "function matchesFilter("} {
+		src.WriteString(grab(sig) + "\n")
+	}
+	src.WriteString(`
+const P = 'o/pdocs-x';
+const rows = {
+  decIssue: () => matchesFilter(P, [P, slugOf(P), ...refHay(P, 'issue', 72), 'k']),
+  decPR:    () => matchesFilter(P, [P, slugOf(P), ...refHay(P, 'pr', 79), 'k']),
+  pr:       () => matchesFilter(P, [P, slugOf(P), ...refHay(P, 'pr', 79), 'open']),
+  issue:    () => matchesFilter(P, [P, slugOf(P), ...refHay(P, 'issue', 72), 't']),
+  run:      () => matchesFilter(P, [P, slugOf(P), ...refHay(P, 'issue', 72), 'claude']),
+};
+const cases = [
+  ['pdocs#79', ['decPR', 'pr']], ['pdocs#iss-72', ['decIssue', 'issue', 'run']],
+  ['iss-72', ['decIssue', 'issue', 'run']], ['o/pdocs-x#72', ['decIssue', 'issue', 'run']],
+  ['#79', ['decPR', 'pr']], ['pdocs#80', []],
+];
+const bad = [];
+for (const [q, want] of cases) {
+  filterQuery = q;
+  for (const [name, fn] of Object.entries(rows)) {
+    if (fn() !== want.includes(name)) bad.push(q + ' / ' + name + ' expected ' + want.includes(name));
+  }
+}
+console.log(bad.join('\n')); process.exit(bad.length ? 1 : 0);
+`)
+	out, err := exec.Command(node, "-e", src.String()).CombinedOutput()
+	if err != nil {
+		t.Fatalf("filter mismatches:\n%s", out)
 	}
 }

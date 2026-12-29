@@ -2,6 +2,7 @@
 # Tier 2 isolation (standard): Gradle + Testcontainers requires Docker socket (accident prevention only).
 repo: seanoc5/SAMlytics
 default_branch: main
+# slug: sam                         # optional compact display slug for the dashboard (max 12 chars)
 driver: claude
 model: claude-sonnet-5-5
 max_budget_usd: 5.0

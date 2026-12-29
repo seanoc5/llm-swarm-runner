@@ -37,6 +37,10 @@ drivers:
     primary:   { driver: claude, model: claude-sonnet-5-5 }
     secondary: { driver: agy,    model: gemini-2.5-pro }
 
+# Optional: GitHub owner whose repos are "home" repos; their auto-slug uses the bare repo name.
+# default_owner: seanoc5
+
 projects:
   - path: /opt/work/oconeco/publicdocs-harvest-py   # Pilot #1 (no-dood)
+    # slug: pdocs                                   # optional display slug (host wins over repo config)
   # - path: /opt/work/springboot/SAMlytics          # Pilot #2 (standard, uncomment after Pilot #1 proves out)
