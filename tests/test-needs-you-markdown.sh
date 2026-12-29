@@ -51,4 +51,7 @@ set +e; add --title both --background x --background-file "$T/bg.md" >/dev/null 
 check "both flags refused" 1 "$([ "$ec" != 0 ] && echo 1 || echo 0)"
 set +e; add --title nofile --background-file "$T/missing" >/dev/null 2>&1; ec=$?; set -e
 check "missing file refused" 1 "$([ "$ec" != 0 ] && echo 1 || echo 0)"
+help_out="$("$NY" --help)"
+check "--help includes echo-status docs" 1 "$(printf '%s\n' "$help_out" | grep -q 'echo-status (local only)' && echo 1 || echo 0)"
+check "--help stops before the code" 0 "$(printf '%s\n' "$help_out" | grep -c 'set -euo pipefail')"
 echo "all needs-you markdown tests passed"
