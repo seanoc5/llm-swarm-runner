@@ -21,13 +21,26 @@ unset NEEDS_YOU_BACKEND CMINDER_URL CMINDER_API_KEY CMINDER_WORKSPACE_ID HOST_ST
 cat > "$T/bin/curl" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CALLS"
+# GET /api/items/<id> (the ownership check, issue #1212): ours by default, i.e. the swarm and the
+# label of the local entry with that cm_id; ITEMMODE=other|404|fail|html makes it something else.
+if [[ "$*" == *"/api/items/"* && "$*" != *"answers/stream"* ]]; then
+    id="$(grep -oE '/api/items/[0-9]+' <<<"$*" | grep -oE '[0-9]+$')"
+    case "${ITEMMODE:-ours}" in
+        404)   echo "curl: (22) The requested URL returned error: 404" >&2; exit 22 ;;
+        fail)  echo "curl: (22) The requested URL returned error: 503" >&2; exit 22 ;;
+        html)  echo "<html>login</html>"; exit 0 ;;
+        other) echo "{\"id\":$id,\"label\":\"Their item\",\"fields\":{\"swarm\":\"fand-etl\",\"item\":\"4548a\"}}"; exit 0 ;;
+        *)     lbl="$(jq -r --argjson id "$id" 'select(.cm_id == $id) | .label' "$PROJ/.swarm/needs-you.jsonl" | tail -n 1)"
+               echo "{\"id\":$id,\"label\":\"x\",\"fields\":{\"swarm\":\"swarm-proj\",\"item\":\"$lbl\"}}"; exit 0 ;;
+    esac
+fi
 cat "$SSE"
 STUB
 chmod +x "$T/bin/curl"
 export PATH="$T/bin:$PATH" CALLS="$T/calls.log" SSE="$T/sse.txt"
 : > "$CALLS"; : > "$SSE"
 
-P="$T/swarm-proj"; mkdir -p "$P/.swarm"
+P="$T/swarm-proj"; mkdir -p "$P/.swarm"; export PROJ="$P"
 printf '%s\n' '{"label":"A1","kind":"decision","title":"Approve PR 9","do":"x `y`","cm_id":42,"done":false}' > "$P/.swarm/needs-you.jsonl"
 IN="$P/.swarm/coord-inbox"
 ev() { printf 'id: %s\nevent: answer\ndata: %s\n\n' "$1" "$2"; }
@@ -217,6 +230,29 @@ for idx in 4 5 6 7 8; do
   check "malformed verb/target (${idx}) falls back to ordinary answer without desk action header" "0|1" \
     "$(grep -c 'CORPUSMINDER DESK ACTION' "${ans_files[$idx]}" || true)|$(grep -c '^Operator answer from corpusminder' "${ans_files[$idx]}")"
 done
+
+# issue #1212: an entry's cm_id can be left over from another server; an answer or status for an item
+# that is not ours is ignored (logged), and one that cannot be checked is retried, not consumed.
+rm -rf "$IN"; printf '%s\n' '{"label":"A1","kind":"decision","title":"Stale","do":"x `y`","cm_id":42,"done":false}' > "$P/.swarm/needs-you.jsonl"
+last0="$(cat "$P/.swarm/cminder-last-event-id")"
+{ ev 300 '{"id":300,"itemId":42,"swarm":"swarm-proj","answer":"yes, merge it","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'
+  sev 301 '{"id":301,"itemId":42,"swarm":"swarm-proj","status":"DONE","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'; } > "$SSE"
+for mode in other 404; do
+    rm -rf "$IN"; echo "$last0" > "$P/.swarm/cminder-last-event-id"
+    ITEMMODE=$mode poll
+    check "item $mode: the answer is not delivered, not even as information" "0" "$(ls "$IN" 2>/dev/null | wc -l)"
+    check "item $mode: the status change leaves our entry open" "open" "$(st A1)"
+    check "item $mode: the events are consumed (the resume id moves on)" "301" "$(cat "$P/.swarm/cminder-last-event-id")"
+done
+check "each ignored event is logged with what the item really is (answer + status)" "2" "$(ITEMMODE=other poll; grep -c 'ignored: item 42 is not ours ("Their item" (swarm fand-etl' "$T/err")"
+for mode in fail html; do
+    rm -rf "$IN"; echo "$last0" > "$P/.swarm/cminder-last-event-id"
+    ITEMMODE=$mode poll
+    check "item $mode (cannot be checked): nothing delivered, the resume id stays for a retry" "0|$last0" "$(ls "$IN" 2>/dev/null | wc -l)|$(cat "$P/.swarm/cminder-last-event-id")"
+done
+rm -rf "$IN"; echo "$last0" > "$P/.swarm/cminder-last-event-id"
+poll
+check "ours: the answer is delivered and the status closes the entry" "1|closed:operator says it is handled" "$(count cminder_answer)|$(st A1)"
 
 # issue #1097: the API key must never appear in curl's argv (visible in ps / systemctl status)
 check "calls were made" "1" "$([ -s "$CALLS" ] && echo 1 || echo 0)"

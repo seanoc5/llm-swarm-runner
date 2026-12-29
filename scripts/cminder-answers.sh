@@ -56,6 +56,11 @@
 # saying so. Anyone else's status change, or one for an entry already closed here (our own
 # `done` completing the item), changes nothing. Only an answer makes the swarm act.
 #
+# Ownership (issue #1212): an entry's cm_id may be left over from another server, where that number is
+# someone else's item. Before an answer or status change is acted on, the item is read back (GET
+# /api/items/<id>); unless fields.swarm is this swarm and fields.item is the entry's label it is logged
+# and ignored. If the item cannot be read (network, 5xx) the event is not consumed: the next poll retries.
+#
 # Knobs: WATCH_CMINDER_EVENTS_SECS (30, 0 = off), CMINDER_ANSWERS_POLL_SECS (5).
 set -uo pipefail
 
@@ -79,6 +84,8 @@ project="$(cd "$project" && pwd)" || die "no such project $project"
 
 # shellcheck source=scripts/_cminder-auth.sh
 . "$SELF_DIR/_cminder-auth.sh"
+# shellcheck source=scripts/_cminder-item.sh
+. "$SELF_DIR/_cminder-item.sh"
 # shellcheck source=scripts/_load-env.sh
 . "$SELF_DIR/_load-env.sh" "$project"
 
@@ -104,10 +111,24 @@ fi
 echo "$$" > "$lock/pid"
 trap 'rm -rf "$lock"' EXIT
 
+# item_is_ours <item-id> <label>: 0 = deliver it, 1 = ignore it (not ours; the poll moves on),
+# 2 = could not tell (the caller returns failure so the next poll replays it). Issue #1212: an entry's
+# cm_id can be left over from another server, where that number is someone else's item, so an answer
+# or status for it is believed only when the item reads back as this swarm's item with this label.
+item_is_ours() {
+    cm_item_check "$1" "$2" "$swarm_name" && return 0
+    if [ "$cm_item_state" = unreadable ]; then
+        log "item $1 (entry $2) could not be checked ($cm_item_desc); the next poll retries"
+        return 2
+    fi
+    log "ignored: item $1 is not ours ($cm_item_desc), but entry $2 here links to it; run needs-you.sh verify $2 to file it again"
+    return 1
+}
+
 # deliver <event-json>: one answer into this swarm's inbox. 0 = written (or never placeable), 1 = write failed.
 deliver() {
     local ev="$1" item_id author role via via_id text label title kind ts f tmp quoted body who
-    local opt="" opts_all="" first k opt_note act_verb="" act_target="" act_note="" act_gate="" act_hdr="" note_line=""
+    local ok opt="" opts_all="" first k opt_note act_verb="" act_target="" act_note="" act_gate="" act_hdr="" note_line=""
     item_id="$(jq -r '.itemId // empty' <<<"$ev")"
     author="$(jq -r '.authorUserId // empty' <<<"$ev")"
     role="$(jq -r '.authorForumRole // empty | strings' <<<"$ev" 2>/dev/null)"
@@ -125,6 +146,10 @@ deliver() {
         for k in ${opts_all//,/}; do
             if [[ "$first" == "$k" || "$first" =~ ^([a-z0-9._-]*#)?[0-9]+[[:space:]]+"$k"$ ]]; then opt="$k"; break; fi
         done
+        if [ -n "$label" ]; then
+            item_is_ours "$item_id" "$label" && ok=0 || ok=$?
+            case "$ok" in 0) ;; 1) return 0 ;; *) return 1 ;; esac
+        fi
     fi
     ts="$(date -u +%Y%m%dT%H%M%SZ)"
     if [ -z "$via" ] && { [ "$role" = FORUM_ADMIN ] || [ "$role" = FORUM_OWNER ]; }; then
@@ -203,6 +228,9 @@ deliver_status() {
     open_item "$item_id" || { log "status $st for item ${item_id:-?}: no open entry here, ignored"; return 0; }
     label="$(jq -r --argjson id "$item_id" 'select(.cm_id == $id and (.done | not)) | .label' "$swarm_dir/needs-you.jsonl" 2>/dev/null | tail -n 1)"
     title="$(jq -r --argjson id "$item_id" 'select(.cm_id == $id and (.done | not)) | .title' "$swarm_dir/needs-you.jsonl" 2>/dev/null | tail -n 1)"
+    local ok
+    item_is_ours "$item_id" "$label" && ok=0 || ok=$?
+    case "$ok" in 0) ;; 1) return 0 ;; *) return 1 ;; esac
     if [ "$via" = 0 ] && { [ "$role" = FORUM_ADMIN ] || [ "$role" = FORUM_OWNER ]; }; then
         if "${NEEDS_YOU_SH:-$SELF_DIR/needs-you.sh}" echo-status "$label" "$st" --project "$project" >/dev/null 2>>"$swarm_dir/cminder-answers.log"; then
             case "$st" in

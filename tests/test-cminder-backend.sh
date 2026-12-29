@@ -45,8 +45,10 @@ case "$*" in
     *"/complete"*)    echo '{"id":42,"status":"DONE"}' ;;
     *"/comments"*)    echo "curl: (22) The requested URL returned error: 404" >&2; exit 22 ;;  # no such endpoint (#1212)
     *"-X PATCH"*)     jq -c --slurpfile o "$CALLS.item" '{id: 42, fields: (.fields // $o[0].fields), notes: (.notes // $o[0].notes)}' <<<"$body" | tee "$CALLS.item.new"; mv "$CALLS.item.new" "$CALLS.item" ;;
-    *"-X GET"*)       [ "${GETFAIL:-0}" = 1 ] && exit 22; [ "${BADFIELDS:-0}" = 1 ] && { jq -c '.fields = "garbled"' "$CALLS.item"; exit 0; }; cat "$CALLS.item" ;;
-    *"/api/items"*)   jq -c '{id: 42, fields: .fields, notes: null}' <<<"$body" > "$CALLS.item"; echo '{"id":42}' ;;
+    *"-X GET"*)       [ "${GET404:-0}" = 1 ] && { echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; }
+                      [ "${GETOTHER:-0}" = 1 ] && { echo '{"id":42,"label":"Their item","fields":{"swarm":"fand-etl","item":"4548a","problem":"theirs"},"notes":"theirs"}'; exit 0; }
+                      [ "${GETFAIL:-0}" = 1 ] && { echo "curl: (22) The requested URL returned error: 503" >&2; exit 22; }; [ "${BADFIELDS:-0}" = 1 ] && { jq -c '.fields = "garbled"' "$CALLS.item"; exit 0; }; cat "$CALLS.item" ;;
+    *"/api/items"*)   jq -c '{id: 42, fields: .fields, notes: null}' <<<"$body" > "$CALLS.item"; echo "{\"id\":${NEWID:-42}}" ;;
 esac
 EOF
 chmod +x "$T/bin/curl"
@@ -157,17 +159,64 @@ GETFAIL=1 "$NY" done N1 --resolution "kept" --project "$G" 2>"$T/err"
 check "GET failure: no PATCH is sent" "0" "$(grep -c PATCH "$CALLS" || true)"
 check "GET failure: the existing notes are unchanged" "old notes" "$(jq -r .notes "$CALLS.item")"
 check "GET failure: the fields on the server are untouched" "Keep fields|Say \`keep\`" "$(jq -r '.fields | [.problem, .do] | join("|")' "$CALLS.item")"
-check "GET failure: warns that the outcome was not recorded" "1" "$(grep -c 'NOT recorded' "$T/err")"
-# GET works but fields are unreadable: notes-only PATCH appends to the old notes
+check "GET failure: warns that nothing was sent" "1" "$(grep -c 'could not read corpusminder item 42.*Sent nothing' "$T/err")"
+# GET works but fields are unreadable: ownership cannot be shown, so nothing is written (issue #1212)
 G2="$T/g2"; mkdir -p "$G2/.swarm"
 "$NY" add --check-source operator --background "$BG" --project "$G2" --title "Bad fields" --do 'Say `bad`' >/dev/null
 jq -c '.notes = "old notes"' "$CALLS.item" > "$CALLS.item.new" && mv "$CALLS.item.new" "$CALLS.item"
 : > "$CALLS"
 BADFIELDS=1 "$NY" done N1 --resolution "kept2" --project "$G2" 2>"$T/err"
-check "unreadable fields: only a notes PATCH is sent" "notes" "$(grep PATCH "$CALLS" | cut -f2 | jq -r 'keys | join(",")')"
-check "unreadable fields: old notes are kept" "1" "$(jq -r .notes "$CALLS.item" | grep -c '^old notes')"
-check "unreadable fields: the closing block is appended" "1" "$(jq -r .notes "$CALLS.item" | grep -c 'Resolution: kept2')"
-check "unreadable fields: fields on the server untouched" "Bad fields" "$(jq -r '.fields.problem' "$CALLS.item")"
+check "unreadable fields: no write and no complete" "0" "$(grep -cE 'PATCH|/complete' "$CALLS" || true)"
+check "unreadable fields: the item on the server is untouched" "old notes|Bad fields" "$(jq -r '[.notes, .fields.problem] | join("|")' "$CALLS.item")"
+
+# ── issue #1212: never write to an item that is not ours ─────────────────────
+# A leftover cm_id from the old server names another project's item here. done must send no PATCH and
+# no /complete, still close the local entry, and warn once (naming the item and what it really is).
+mkitem() { local d="$T/$1"; mkdir -p "$d/.swarm"; "$NY" add --check-source operator --background "$BG" --project "$d" --title "Stale link" --kind decision --do 'Say `merge PR 12`' --url https://github.com/o/r/pull/12 >/dev/null; : > "$CALLS"; }
+for mode in GETOTHER GET404 GETFAIL; do
+    mkitem "own-$mode"; d="$T/own-$mode"
+    env "$mode=1" "$NY" done r12a --resolution "merged" --followup https://github.com/o/r/issues/99 --project "$d" 2>"$T/err"
+    check "$mode: no PATCH and no /complete is sent" "0" "$(grep -cE 'PATCH|/complete' "$CALLS" || true)"
+    check "$mode: the local entry is closed as usual" "true" "$(jq -r .done "$d/.swarm/needs-you.jsonl")"
+    check "$mode: exactly one warning line" "1" "$(wc -l < "$T/err")"
+    check "$mode: the warning names the item id" "1" "$(grep -c 'item 42' "$T/err")"
+    check "$mode: the warning carries the resolution and the follow-up (to add by hand)" "1|1" "$(grep -c 'resolution: merged' "$T/err")|$(grep -c 'follow-ups: https://github.com/o/r/issues/99' "$T/err")"
+done
+mkitem own-other; GETOTHER=1 "$NY" done r12a --project "$T/own-other" 2>"$T/err"
+check "not ours: the warning says what the item really is" "1" "$(grep -c 'fand-etl, item 4548a' "$T/err")"
+check "not ours with no outcome: still no /complete" "0" "$(grep -c '/complete' "$CALLS" || true)"
+mkitem own-404; GET404=1 "$NY" done r12a --project "$T/own-404" 2>"$T/err"
+check "404: the warning says the item does not exist" "1" "$(grep -c 'does not exist' "$T/err")"
+# ours: unchanged behaviour (PATCH with fields kept, then /complete)
+mkitem own-yes
+"$NY" done r12a --resolution "merged" --followup https://github.com/o/r/issues/99 --project "$T/own-yes" 2>"$T/err"
+check "ours: one PATCH and one /complete" "1|1" "$(grep -c PATCH "$CALLS")|$(grep -c '/complete' "$CALLS")"
+check "ours: no warning" "0" "$(wc -l < "$T/err")"
+
+# verify refiles a dead link, but only for 404 or not-ours (never on a network error)
+mkitem vf-404; d="$T/vf-404"
+GET404=1 NEWID=77 "$NY" verify r12a --project "$d" 2>"$T/err"
+check "verify on 404 files the entry again" "1" "$(grep -c 'POST .*cm.test/api/items\s' "$CALLS" || true)"
+check "...and stores the new id" "77" "$(jq -r .cm_id "$d/.swarm/needs-you.jsonl")"
+check "...and says so" "1" "$(grep -c 'filed it again as item 77' "$T/err")"
+check "...without touching the old item" "0" "$(grep -cE 'PATCH|/complete' "$CALLS" || true)"
+mkitem vf-other; d="$T/vf-other"
+GETOTHER=1 NEWID=78 "$NY" verify r12a --project "$d" 2>"$T/err"
+check "verify on a not-ours item refiles and stores the new id" "78" "$(jq -r .cm_id "$d/.swarm/needs-you.jsonl")"
+check "...the refile body is our swarm and label" "vf-other|r12a" "$(grep -P 'POST .*cm.test/api/items\t' "$CALLS" | tail -1 | cut -f2 | jq -r '.fields | [.swarm, .item] | join("|")')"
+for mode in GETFAIL BADREPLY; do
+    mkitem "vf-$mode"; d="$T/vf-$mode"
+    if [ "$mode" = BADREPLY ]; then
+        # a 200 that is not an item (a login page) says nothing about ownership either
+        mv "$T/bin/curl" "$T/bin/curl.real"
+        { echo '#!/usr/bin/env bash'; echo 'case "$*" in *"-X GET"*) echo "<html>login</html>"; exit 0 ;; esac'; echo 'exec "$(dirname "$0")/curl.real" "$@"'; } > "$T/bin/curl"; chmod +x "$T/bin/curl"
+    fi
+    env GETFAIL=1 NEWID=79 "$NY" verify r12a --project "$d" 2>"$T/err" || true
+    [ "$mode" != BADREPLY ] || mv "$T/bin/curl.real" "$T/bin/curl"
+    check "verify on a $mode error does not refile" "42|0" "$(jq -r .cm_id "$d/.swarm/needs-you.jsonl")|$(grep -c 'POST .*cm.test/api/items\s' "$CALLS" || true)"
+done
+mkitem vf-ours; "$NY" verify r12a --project "$T/vf-ours" 2>"$T/err"
+check "verify on our own item makes no POST" "0" "$(grep -c 'POST' "$CALLS" || true)"
 FAIL=1 "$NY" add --check-source operator --background "$BG" --project "$C" --title "Outage item" --do 'run `x`' >/dev/null 2>"$T/err" && ec=0 || ec=$?
 check "an outage does not fail add" "0" "$ec"
 check "...it warns" "1" "$(grep -c 'corpusminder filing failed' "$T/err")"
