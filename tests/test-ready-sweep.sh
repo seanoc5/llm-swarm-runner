@@ -319,4 +319,16 @@ grep -qx '#31 ci-pending: readied' "$TEST_DIR/out.log" || red "987 shape (ci-pen
 grep -qx '#32 ci-hold-green: readied' "$TEST_DIR/out.log" || red "988 shape (lone label, no banner): $(cat "$TEST_DIR/out.log")"
 green "a ci-pending bannered PR and a bannerless lone swarm-hold:ci PR, both green, are each retried once in a single sweep"
 
+heading "Test 16 (issue #1187): old SUCCESS + newer QUEUED rerun (zero completedAt) of one check is not green, in ci-hold-green and parked-green"
+Q='[{"name":"unit","status":"COMPLETED","conclusion":"SUCCESS","completedAt":"2026-01-01T00:00:00Z"},{"name":"unit","status":"QUEUED","conclusion":"","completedAt":"0001-01-01T00:00:00Z"}]'
+cat > "$FIXTURE" <<JSON
+[{"number": 81, "isDraft": false, "labels": $CI, "body": "body", "headRefOid": "a81", "headRefName": "fix/issue-81", "statusCheckRollup": $Q},
+ {"number": 82, "isDraft": true, "labels": [], "body": "body", "headRefOid": "a82", "headRefName": "fix/issue-82", "statusCheckRollup": $Q}]
+JSON
+rm -rf "$TEST_DIR/state"; echo '{}' > "$STATES"; : > "$READY_LOG"
+run_sweep || red "expected exit 0: $(cat "$TEST_DIR/out.log")"
+[ ! -s "$READY_LOG" ] || red "queued rerun must not read green; pr-ready ran on: $(tr '\n' ' ' < "$READY_LOG")"
+! grep -q "parked-green" "$TEST_DIR/out.log" || red "queued rerun must not be parked-green: $(cat "$TEST_DIR/out.log")"
+green "an unfinished rerun outranks an older SUCCESS: neither ci-hold-green nor parked-green fires"
+
 green "ALL TESTS PASSED"
