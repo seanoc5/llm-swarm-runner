@@ -238,7 +238,7 @@ if [ "$PR_DIFF_RC" != 0 ]; then
 fi
 if [ "$PR_DIFF_SOURCE" = local ]; then
     echo "self-review: GitHub refused PR #$PR's diff (too many files); built it locally with git diff" >&2
-    DIFF_NOTE="GitHub refuses diffs this large (HTTP 406), so 'gh pr diff' will fail for you too. The diff below was built locally with 'git diff <base>...<head>'. To read more of a file use 'git show $HEAD_SHA:<path>' or 'git log', or read the files in the checkout named under CHECKOUT."
+    DIFF_NOTE="GitHub refuses diffs this large (HTTP 406), so 'gh pr diff' will fail for you too. The diff below was built locally with 'git diff <base>...<head>'. To see more context, read the files in the checkout named under CHECKOUT."
 fi
 
 # --- leave oversized / excluded files out of the diff (issue #789) ----------

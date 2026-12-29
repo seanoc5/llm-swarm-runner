@@ -61,7 +61,7 @@ grep -q "verdict: APPROVE" <<<"$out" || red "1: no verdict printed"
 grep -q "built it locally" <<<"$out" || red "1: fallback not announced"
 grep -q "^+changed line" "$T/claude-prompt.txt" || red "1: reviewer prompt lacks the locally built diff"
 grep -q "^diff --git a/b.txt b/b.txt" "$T/claude-prompt.txt" || red "1: reviewer prompt lacks the new file's diff"
-grep -q "git show" "$T/claude-prompt.txt" || red "1: prompt does not point the reviewer at git show"
+grep -q "DIFF SOURCE" "$T/claude-prompt.txt" || red "1: prompt lacks the DIFF SOURCE note"
 green "1: 406 -> local git diff -> APPROVE verdict, diff reached the reviewer"
 
 # --- 2: fallback fails too -> exit 5 and 'did not run' wording ------------
