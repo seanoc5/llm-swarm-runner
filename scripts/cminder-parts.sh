@@ -9,9 +9,17 @@
 # Extracts from the PR body, in order:
 #   - "Decide" table rows (a #### / ### heading starting "Decide")   -> partKind decision
 #   - bullet/numbered items under "## Follow-up suggestions"          -> partKind follow-up
-#   - "- [ ]" / "- [x]" items under "## Test plan" / "## Acceptance*" -> partKind check
+#   - unticked "- [ ]" items under "## Test plan" / "## Acceptance*"  -> partKind check
+#     Ticked "- [x]" items are NOT sent (a part has no "done" state, so a sent tick would
+#     show on the desk as an open to-do). The PUT body is the full list: when a box is
+#     ticked later the next sync leaves it out and corpusminder supersedes it.
+#     (This deliberately replaces the issue's "- [ ] / - [x]" line.)
+#   - a bullet indented 2+ spaces under an open follow-up item belongs to that item's text.
 # and upserts them with
 #   PUT $CMINDER_URL/api/v1/forums/$CMINDER_FORUM_ID/github-parts/<repo>/<number>
+# If the body has no parts left, the script GETs the same path and, only when at least one
+# part is still active there, PUTs an empty parts list so corpusminder supersedes them; a
+# 404/failed GET or nothing active means no call (a PR that never had parts gets no item).
 # <repo> is the repository name WITHOUT the owner. No letter is sent: corpusminder
 # matches active parts by text and keeps their letters stable.
 #
@@ -19,6 +27,8 @@
 # NEEDS_YOU_BACKEND=corpusminder and CMINDER_URL / CMINDER_API_KEY / CMINDER_FORUM_ID
 # are set; also exits 0 when the body has no parts or the PUT fails (warning on stderr).
 # Without --body-file/--title/--url/--repo the values come from `gh pr view`.
+# A worker container has no corpusminder settings, so a ready run inside a container skips
+# the sync; the host's ready sweep (pr-ready.sh once CI is green) is what sends it.
 # Knobs: CMINDER_PARTS_TIMEOUT_SECS (5), CMINDER_PARTS_PREFIX (default prefix).
 # Exit 2 only for usage errors.
 set -uo pipefail
@@ -87,7 +97,8 @@ parse_parts() {
     awk -v maxtext="$MAX_TEXT" '
     function clean(s) {
         gsub(/\r/, "", s)
-        gsub(/<[^>]*>/, "", s)
+        gsub(/<!--[^>]*-->/, "", s)
+        gsub(/<\/?(details|summary|sub|br|a|b|i|code|p)([ \t\/][^>]*)?>/, "", s)
         gsub(/\*\*|__|`/, "", s)
         gsub(/[ \t]+/, " ", s)
         sub(/^ /, "", s); sub(/ $/, "", s)
@@ -96,7 +107,10 @@ parse_parts() {
     }
     function emit(kind, s) { s = clean(s); if (s != "") print kind "\t" s }
     function flush_item() { if (item != "") emit("follow-up", item); item = "" }
-    BEGIN { sec = ""; item = ""; fence = 0; hdr = 0 }
+    BEGIN { sec = ""; item = ""; fence = 0; hdr = 0; cmt = 0; base = 0 }
+    function indent_of(l,   t) { t = l; sub(/[^ \t].*$/, "", t); gsub(/\t/, "    ", t); return length(t) }
+    cmt { if ($0 ~ /-->/) { sub(/^.*-->/, ""); cmt = 0 } else next }
+    /<!--/ && !/-->/ { sub(/<!--.*$/, ""); cmt = 1 }
     /^[ \t]*(```|~~~)/ { fence = !fence; next }
     fence { next }
     /^#{1,6}[ \t]/ {
@@ -122,15 +136,17 @@ parse_parts() {
     }
     sec == "followup" {
         if ($0 ~ /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+/) {
-            flush_item(); line = $0
-            sub(/^[ \t]*([-*+]|[0-9]+[.)])[ \t]+/, "", line); item = line
+            ind = indent_of($0); line = $0
+            sub(/^[ \t]*([-*+]|[0-9]+[.)])[ \t]+/, "", line)
+            if (item != "" && ind >= base + 2) { item = item " " line }   # nested bullet
+            else { flush_item(); item = line; base = ind }
         } else if ($0 ~ /^[ \t]*$/) { flush_item() }
         else if (item != "") { item = item " " $0 }
         next
     }
-    sec == "check" && /^[ \t]*[-*+][ \t]+\[[ xX]\]/ {
+    sec == "check" && /^[ \t]*[-*+][ \t]+\[ \]/ {
         line = $0
-        sub(/^[ \t]*[-*+][ \t]+\[[ xX]\][ \t]*/, "", line)
+        sub(/^[ \t]*[-*+][ \t]+\[ \][ \t]*/, "", line)
         emit("check", line)
         next
     }
@@ -141,14 +157,24 @@ parse_parts() {
 parts_json="$(parse_parts \
     | jq -R -s -c --argjson max "$MAX_PARTS" 'split("\n") | map(select(length > 0) | split("\t") | {text: (.[1:] | join("\t")), partKind: .[0]}) | map(select(.text != "")) | .[:$max]')" \
     || { warn "could not build parts"; exit 0; }
-[ -n "$parts_json" ] && [ "$(jq 'length' <<<"$parts_json")" -gt 0 ] || exit 0
+[ -n "$parts_json" ] || exit 0
 
 tmp="$(mktemp -t cminder-parts-XXXXXX)" || exit 0
-trap 'rm -f "$tmp"' EXIT
+view="$(mktemp -t cminder-parts-view-XXXXXX)" || exit 0
+trap 'rm -f "$tmp" "$view"' EXIT
+endpoint="${CMINDER_URL%/}/api/v1/forums/$CMINDER_FORUM_ID/github-parts/$repo/$pr"
+
+if [ "$(jq 'length' <<<"$parts_json")" -eq 0 ]; then
+    # No parts left: only clear what corpusminder still shows as active.
+    gcode="$(curl -sS -o "$view" -w '%{http_code}' --max-time "${CMINDER_PARTS_TIMEOUT_SECS:-5}" \
+        -K <(cminder_auth_config) "$endpoint" 2>/dev/null)" || gcode="000"
+    case "$gcode" in 2??) ;; *) exit 0 ;; esac
+    n_active="$(jq '[.parts[]? | select(.state == "active")] | length' "$view" 2>/dev/null || true)"
+    [ "${n_active:-0}" -gt 0 ] || exit 0
+fi
 jq -n -c --arg prefix "$prefix" --arg title "$title" --arg url "$url" --argjson parts "$parts_json" \
     '{prefix: $prefix, title: $title, url: $url, parts: $parts}' > "$tmp" || { warn "could not build body"; exit 0; }
 
-endpoint="${CMINDER_URL%/}/api/v1/forums/$CMINDER_FORUM_ID/github-parts/$repo/$pr"
 code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time "${CMINDER_PARTS_TIMEOUT_SECS:-5}" \
     -X PUT -H 'Content-Type: application/json' -K <(cminder_auth_config) \
     --data-binary "@$tmp" "$endpoint" 2>/dev/null)" || code="000"
