@@ -449,6 +449,44 @@ EOF
 printf 'docs/foo.md\n' > "$FILES"
 run unknown "the flow/scalar on: form with workflow_run also fails toward unknown"
 
+heading "Test 22c: tag-only push plus workflow_run -> unknown (issue #1207)"
+cat > "$WF" <<'EOF2'
+name: tag-push-and-workflow-run
+on:
+  push:
+    tags: ['v*']
+  workflow_run:
+    workflows: ['CI']
+    types: [completed]
+EOF2
+printf 'src/main.py\n' > "$FILES"
+run unknown "a no-trigger push entry must not clear a sibling workflow_run"
+
+heading "Test 22d: non-matching branch-filtered push plus workflow_run -> unknown (issue #1207)"
+cat > "$WF" <<'EOF2'
+name: branch-push-and-workflow-run
+on:
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: ['CI']
+    types: [completed]
+EOF2
+run unknown "a branch-filtered push that misses the head branch must not clear workflow_run"
+
+heading "Test 22e: path-excluded pull_request plus workflow_run -> unknown (issue #1207)"
+cat > "$WF" <<'EOF2'
+name: excluded-pr-and-workflow-run
+on:
+  pull_request:
+    paths: ['src/**']
+  workflow_run:
+    workflows: ['CI']
+    types: [completed]
+EOF2
+printf 'docs/foo.md\n' > "$FILES"
+run unknown "a confidently excluded pull_request must not clear workflow_run"
+
 # ─── Tests 23-23g: issue #670 — pull_request branches/branches-ignore vs the PR's BASE branch ───
 #
 # A stacked PR (base = another PR's branch) never gets a run when every
@@ -509,6 +547,54 @@ on:
       - '!fix/**'
 EOF
 run unknown "negation in a branch filter is not guessed at" feature/change fix/issue-1823
+
+# ─────────────── Test 24: tag-only push workflows never attach to a PR (issue #1207) ───────────────
+
+heading "Test 24a: tag-only push + workflow_dispatch -> no-trigger"
+cat > "$WF" <<'EOF'
+name: publish-remote-crawler
+on:
+  push:
+    tags:
+      - 'remote-crawler-v*'
+  workflow_dispatch:
+EOF
+printf 'docs/readme.md\n' > "$FILES"
+run no-trigger "a tag-only push trigger can never attach a run to a PR's branch head"
+
+heading "Test 24b: path-filtered pull_request workflow, no matching file -> excluded"
+cat > "$WF" <<'EOF'
+name: template-lint
+on:
+  pull_request:
+    paths:
+      - 'src/main/resources/templates/**'
+EOF
+run excluded "the issue's second workflow excludes a docs-only PR"
+
+heading "Test 24c: tags plus branches on push -> still triggers for a matching branch"
+cat > "$WF" <<'EOF'
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+EOF
+run triggers "a push with a branches filter that matches the head branch still fires" main
+
+heading "Test 24d: tags-ignore only -> no-trigger (GitHub skips branch pushes when only a tag filter is set)"
+cat > "$WF" <<'EOF'
+on:
+  push:
+    tags-ignore: ['v*']
+EOF
+run no-trigger "tags-ignore alone does not fire for branch pushes"
+
+heading "Test 24e: flow-form push with tags -> unknown (not guessed)"
+cat > "$WF" <<'EOF'
+on:
+  push: { tags: ['v*'] }
+EOF
+run unknown "inline flow map carrying tags is not parsed"
 
 heading "Results: $PASS checks passed"
 green "All checks passed."

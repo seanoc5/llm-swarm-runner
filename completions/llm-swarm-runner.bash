@@ -18,7 +18,8 @@ _llm_start_completion() {
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
     flags="-h --help -w --watch -y --yolo --status --include-others \
-           --max-workers --max-windows --target-available --owner-labels"
+           --max-workers --max-windows --target-available --owner-labels \
+           -C --project --init"
 
     # Cursor sits on the VALUE for a flag-that-takes-value (--flag VALUE form)
     case "$prev" in

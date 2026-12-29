@@ -309,6 +309,31 @@
 #                           hits within the capture window before
 #                           timeout_retry_sweep_pass fires (the issue's "3 or
 #                           more" threshold).
+#   WATCH_OOB_MERGE_ALERT=1 (issue #1203, default on) Alert when a PR merges into the
+#                           default branch WITHOUT going through swarm-merge.sh
+#                           or worker-merge.sh. Nothing on GitHub stops a raw
+#                           `gh pr merge` (workers hold the operator's gh token;
+#                           private free-plan repos have no branch protection),
+#                           so detection is the safety net. Each pass lists PRs
+#                           merged into the default branch since its cursor and
+#                           alerts on any with no `merge.done pr=<N>` event in
+#                           events.log and no SWARM_WORKER_MERGE audit comment
+#                           (worker-merge.sh runs in the sandbox and cannot log
+#                           events; read per PR only when it is about to alert). The alert is one urgent coord-inbox note
+#                           (kind oob_merge) plus one Needs-you item naming who
+#                           merged it and the head sha. A merge the operator made
+#                           in the GitHub web UI alerts too; the note says so, so
+#                           the operator can dismiss it. 0 disables.
+#   WATCH_OOB_MERGE_SWEEP_SECS=300
+#                           (issue #1203) How often the pass above runs. 300, not 60:
+#                           ~10 swarms share one 5,000-point hourly GraphQL budget
+#                           (exhausted 2026-12-19, issues #1209/#1210). The list query
+#                           fetches no comments; a PR's comments are read only when it
+#                           has no merge.done event and is about to alert.
+#   WATCH_OOB_MERGE_GRACE_SECS=120
+#                           (issue #1203) A merge younger than this is not judged
+#                           yet: swarm-merge.sh logs merge.done and worker-merge.sh
+#                           posts its audit comment only AFTER gh pr merge returns.
 #   WATCH_ACTIVITY_POLL_SECS=300
 #                           (issue #392) Every wake trigger above — the
 #                           outcome-driven backend, WATCH_PR_POLL_SECS,
@@ -2887,6 +2912,10 @@ WATCH_ACTIVITY_POLL_SECS="${WATCH_ACTIVITY_POLL_SECS:-300}"
 # (see activity_poll_pass) keep the overlap from re-announcing anything.
 ACTIVITY_POLL_OVERLAP_SECS="${ACTIVITY_POLL_OVERLAP_SECS:-30}"
 ACTIVITY_WAKE_PROMPT="${ACTIVITY_WAKE_PROMPT:-}"
+# issue #1203 — see header comment for all three.
+WATCH_OOB_MERGE_ALERT="${WATCH_OOB_MERGE_ALERT:-1}"
+WATCH_OOB_MERGE_SWEEP_SECS="${WATCH_OOB_MERGE_SWEEP_SECS:-300}"
+WATCH_OOB_MERGE_GRACE_SECS="${WATCH_OOB_MERGE_GRACE_SECS:-120}"
 # issue #439 — see header comment for both.
 WATCH_WORKTREE_SWEEP_SECS="${WATCH_WORKTREE_SWEEP_SECS:-60}"
 WATCH_PENDING_BRIEF_SWEEP_SECS="${WATCH_PENDING_BRIEF_SWEEP_SECS:-300}"
@@ -4272,6 +4301,11 @@ LAST_ACTIVITY_POLL_TS="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
 declare -A ACTIVITY_ANNOUNCED_PR=()
 declare -A ACTIVITY_ANNOUNCED_ISSUE=()
 
+# issue #1203: cursor + dedup for oob_merge_alert_pass. Same boot-time start as
+# LAST_ACTIVITY_POLL_TS (no backfill of merges from before the watcher ran).
+LAST_OOB_MERGE_TS="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+declare -A OOB_MERGE_ALERTED=()
+
 # issue #225: dedups the watch.pr_poll reason=orphan_no_window log line so a
 # window-less worktree with a terminal PR gets logged once, not every
 # WATCH_PR_POLL_SECS tick forever. Keyed by issue number; cleared in
@@ -5277,16 +5311,18 @@ pr_ci_green_note() {
     [ ! -e "$mark" ] || return 0
     # Read the cache directly: pr_risk_glyph returns nothing under WATCH_WINDOW_FLAG_RISK=0
     # (issue #1036), which would rate every PR "high or unrated".
+    local mcmd
     case "${PR_RISK_CACHE[$pr]:-}" in
-        🟢) risk="low";    cmd="swarm-merge.sh $pr --auto-low" ;;
-        🟡) risk="medium"; cmd="swarm-merge.sh $pr --auto-medium" ;;
-        *)  risk="";       cmd="swarm-merge.sh $pr (high or unrated: needs the operator's merge decision)" ;;
+        🟢) risk="low";    mcmd="swarm-merge.sh $pr --auto-low";    cmd="$mcmd" ;;
+        🟡) risk="medium"; mcmd="swarm-merge.sh $pr --auto-medium"; cmd="$mcmd" ;;
+        *)  risk="";       mcmd="swarm-merge.sh $pr"; cmd="swarm-merge.sh $pr (high or unrated: needs the operator's merge decision)" ;;
     esac
     if [ "$DRY_RUN" = "1" ]; then
         echo "[DRY] would write coord-inbox pr_ci_green note for PR #$pr (sha ${h:0:7})"
         return 0
     fi
-    if coord_inbox_write pr_ci_green "$(printf 'PR #%s (worker iss-%s) is ready to merge: CI is green on %s and the worker is done. If a merge was refused earlier on swarm-hold:ci, re-run it now: %s. Check gh pr view %s --json labels first: a leftover swarm-hold:ci/:review still refuses (lift-hold.sh leaves them), so run pr-ready.sh %s once to clear it, then merge. One note per head sha.\n' "$pr" "$issue" "${h:0:7}" "$cmd" "$pr" "$pr")"; then
+    if coord_inbox_write pr_ci_green "$(printf 'PR #%s (worker iss-%s) is ready to merge: CI is green on %s and the worker is done. If a merge was refused earlier on swarm-hold:ci, re-run it now: %s. Check gh pr view %s --json labels first: a leftover swarm-hold:ci/:review still refuses (lift-hold.sh leaves them), so run pr-ready.sh %s once to clear it, then merge. One note per head sha.\n' "$pr" "$issue" "${h:0:7}" "$cmd" "$pr" "$pr")" \
+        "$(coord_meta issue="$issue" pr="$pr" prs="$pr" headSha="$h" risk="$risk" mergeCommand="$mcmd")"; then
         log_event coord.inbox.write "trigger=pr_ci_green pr=$pr sha=$h risk=${risk:-none}"
         mkdir -p "$PR_CI_GREEN_NOTED_DIR" "$PR_CI_GREEN_RING_DIR" 2>/dev/null || true
         : > "$mark" 2>/dev/null || true
@@ -5386,7 +5422,8 @@ sidelined_ci_failing_note() {
         echo "[DRY] would write coord-inbox ci_failing note for PR #$pr (sidelined iss-$issue, sha ${h:0:7})"
         return 0
     fi
-    if coord_inbox_write ci_failing "$(printf 'PR #%s (worker iss-%s, sidelined) has red CI on %s and nobody is watching it: the worker was sidelined, so no window or brief exists. Queue a fix brief with requeue.sh %s <brief-file> (the watcher wakes the worker when a slot is free) or push the fix yourself. One note per head sha.\n' "$pr" "$issue" "${h:0:7}" "$issue")"; then
+    if coord_inbox_write ci_failing "$(printf 'PR #%s (worker iss-%s, sidelined) has red CI on %s and nobody is watching it: the worker was sidelined, so no window or brief exists. Queue a fix brief with requeue.sh %s <brief-file> (the watcher wakes the worker when a slot is free) or push the fix yourself. One note per head sha.\n' "$pr" "$issue" "${h:0:7}" "$issue")" \
+        "$(coord_meta issue="$issue" pr="$pr" prs="$pr" headSha="$h")"; then
         log_event coord.inbox.write "trigger=ci_failing pr=$pr sha=$h sidelined=1"
         mkdir -p "$CI_FAILING_RING_DIR" 2>/dev/null && : > "$CI_FAILING_RING_DIR/$pr-$h" 2>/dev/null || true
         SIDELINED_CI_NOTED[$pr]="$h"
@@ -5682,7 +5719,8 @@ ready_sweep_pass() {
             [ -z "${CI_FAILING_NOTED[$key]:-}" ] || continue
             if [ "$DRY_RUN" = "1" ]; then
                 echo "[DRY] would write coord-inbox ci-failing note for parked PR #$pr (sha ${BASH_REMATCH[2]})"
-            elif coord_inbox_write ci_failing "Parked draft PR #$pr has red CI on ${BASH_REMATCH[2]:0:7}; its worker may already have ended (check for a live iss window first). If nobody owns the fix, queue a fix brief or push it yourself, then re-run pr-ready.sh $pr. One note per head sha."; then
+            elif coord_inbox_write ci_failing "Parked draft PR #$pr has red CI on ${BASH_REMATCH[2]:0:7}; its worker may already have ended (check for a live iss window first). If nobody owns the fix, queue a fix brief or push it yourself, then re-run pr-ready.sh $pr. One note per head sha." \
+                "$(coord_meta pr="$pr" prs="$pr" headSha="${BASH_REMATCH[2]}")"; then
                 log_event coord.inbox.write "trigger=ci_failing pr=$pr sha=${BASH_REMATCH[2]}"
                 # coord_inbox_write drops a self-marker, so on_inbox_drop stays silent. Do NOT ring here:
                 # coord_ring_doorbell can block on llm-start.sh under COORD_WAKE_LOCK and this pass runs in
@@ -5727,7 +5765,7 @@ ready_sweep_pass() {
         fi
         if [[ "$line" =~ ^#([0-9]+)\ parked-green:.*risk=([a-z]+),\ issue=([0-9]+|none),\ sha=([0-9a-fA-F]+) ]]; then
             pr="${BASH_REMATCH[1]}" key="${BASH_REMATCH[1]}:${BASH_REMATCH[4]}"
-            local pg_risk="${BASH_REMATCH[2]}" pg_sha="${BASH_REMATCH[4]}"
+            local pg_risk="${BASH_REMATCH[2]}" pg_sha="${BASH_REMATCH[4]}" pg_issue="${BASH_REMATCH[3]}"
             pgseen[$key]=1
             [ -z "${PARKED_GREEN_HANDLED[$key]:-}" ] || continue
             # Note-only: this pass never runs pr-ready.sh on a banner-less draft (the
@@ -5739,7 +5777,8 @@ ready_sweep_pass() {
                 echo "[DRY] would write coord-inbox parked-green note for draft PR #$pr (risk $pg_risk, sha ${pg_sha:0:7})"
                 continue
             fi
-            if coord_inbox_write parked_green "Draft PR #$pr is green with no banner; its worker may have parked (risk $pg_risk, head ${pg_sha:0:7}). Check for a live iss window first; if none, run pr-ready.sh $pr (it runs the self-review for this risk level). One note per head sha."; then
+            if coord_inbox_write parked_green "Draft PR #$pr is green with no banner; its worker may have parked (risk $pg_risk, head ${pg_sha:0:7}). Check for a live iss window first; if none, run pr-ready.sh $pr (it runs the self-review for this risk level). One note per head sha." \
+                "$(coord_meta pr="$pr" prs="$pr" headSha="$pg_sha" risk="$pg_risk" issue="${pg_issue//none/}")"; then
                 log_event coord.inbox.write "trigger=parked_green pr=$pr sha=$pg_sha"
             else
                 echo "[$(date +%T)] WARN: failed to write coord-inbox parked-green note for PR #$pr" >&2
@@ -6059,6 +6098,132 @@ activity_poll_pass() {
         # this function's header comment.
         LAST_ACTIVITY_POLL_TS="$new_cursor"
     fi
+}
+
+# oob_default_branch
+#
+# issue #1203: echoes the default branch name from the local remote refs
+# (origin/HEAD, else origin/main or origin/master); empty when unknown.
+oob_default_branch() {
+    local ref
+    ref="$(git -C "$PROJECT_DIR" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+    if [ -z "$ref" ]; then
+        for ref in origin/main origin/master; do
+            git -C "$PROJECT_DIR" show-ref --verify --quiet "refs/remotes/$ref" 2>/dev/null && break
+            ref=""
+        done
+    fi
+    printf '%s' "${ref#origin/}"
+}
+
+# oob_merge_alert_pass
+#
+# issue #1203: alert on a PR merged into the default branch outside
+# swarm-merge.sh / worker-merge.sh. See WATCH_OOB_MERGE_ALERT's header comment.
+# A merge is "ours" when events.log has `merge.done pr=<N>` (swarm-merge.sh) or
+# the PR carries a SWARM_WORKER_MERGE audit comment (worker-merge.sh). Anything
+# else gets one urgent coord-inbox note and one Needs-you item.
+#
+# Cursor: like activity_poll_pass it advances only after a successful gh query,
+# but it trails now by the grace window plus the overlap, so a merge too young
+# to judge is re-queried next pass (independent of the sweep interval: an
+# unjudged merge is always newer than now-grace, hence newer than the cursor).
+# It also stays put when any alert or comment read in the pass failed, so that
+# merge is re-queried however old it has become. OOB_MERGE_ALERTED stops the
+# overlap from re-alerting, and is marked only after the inbox note landed.
+# GitHub quota: the list query carries no comments; a PR's comments are read
+# (gh pr view) only when it has no merge.done event and is about to alert.
+oob_merge_alert_pass() {
+    [ "$WATCH_OOB_MERGE_ALERT" = "1" ] || return 0
+    local since="$LAST_OOB_MERGE_TS" now_epoch cutoff new_cursor rows
+    now_epoch=$(date +%s)
+    cutoff="$(date -u -d "@$((now_epoch - WATCH_OOB_MERGE_GRACE_SECS))" +'%Y-%m-%dT%H:%M:%SZ')"
+    rows="$(cd "$PROJECT_DIR" && gh pr list --state merged --limit 100 \
+            --search "merged:>=$since" \
+            --json number,title,url,baseRefName,headRefOid,mergeCommit,mergedAt,mergedBy \
+            --jq '.[] | [.number, (.url // "-"), (.baseRefName // "-"), (.headRefOid // "-"), ((.mergeCommit.oid) // "-"), (.mergedAt // "-"), ((.mergedBy.login) // "-"), ((.title // "-") | gsub("[\\t\\n\\r]"; " "))] | @tsv' 2>/dev/null)" || {
+        log_event oob_merge.error "reason=gh_pr_list_failed"
+        return 0
+    }
+    new_cursor="$(date -u -d "@$((now_epoch - WATCH_OOB_MERGE_GRACE_SECS - ACTIVITY_POLL_OVERLAP_SECS))" +'%Y-%m-%dT%H:%M:%SZ')"
+    [[ "$new_cursor" > "$since" ]] || new_cursor="$since"
+
+    local default_branch
+    default_branch="$(oob_default_branch)"
+    local num url base head merge_sha merged_at by worker title failed=0
+    # Every field is non-empty ("-" placeholder): read collapses adjacent tabs.
+    while IFS=$'\t' read -r num url base head merge_sha merged_at by title; do
+        [ -n "$num" ] || continue
+        [ "$by" != "-" ] || by=""
+        [ "$merge_sha" != "-" ] || merge_sha=""
+        [ -z "${OOB_MERGE_ALERTED[$num]:-}" ] || continue
+        # Only the default branch matters; with it unknown, judge every base.
+        [ -z "$default_branch" ] || [ "$base" = "$default_branch" ] || continue
+        # Too young to judge: the merge scripts record themselves after gh returns.
+        [[ "$merged_at" > "$cutoff" ]] && continue
+        if swarm_self_merged pr "$num" "0"; then
+            OOB_MERGE_ALERTED[$num]=1
+            continue
+        fi
+        # Comments are read only here, for a PR about to alert (issue #1203: the
+        # list query used to fetch every PR's comments, burning GraphQL quota).
+        worker="$(cd "$PROJECT_DIR" && gh pr view "$num" --json comments \
+                --jq '([.comments[]?.body] | any(test("<!-- SWARM_WORKER_MERGE:"))) | tostring' 2>/dev/null)" || {
+            log_event oob_merge.error "reason=gh_pr_view_failed pr=$num"
+            failed=1
+            continue
+        }
+        if [ "$worker" = "true" ]; then
+            OOB_MERGE_ALERTED[$num]=1
+            continue
+        fi
+        if oob_merge_alert "$num" "$url" "$head" "$merge_sha" "${by:-unknown}" "$merged_at" "$title"; then
+            OOB_MERGE_ALERTED[$num]=1
+        else
+            failed=1
+        fi
+    done <<< "$rows"
+    # A failed alert or comment read keeps the old cursor so the next pass
+    # re-queries that merge (OOB_MERGE_ALERTED keeps the rest from re-alerting).
+    [ "$failed" = "0" ] && LAST_OOB_MERGE_TS="$new_cursor"
+    return 0
+}
+
+# oob_merge_alert <pr> <url> <head> <merge-sha> <merged-by> <merged-at> <title>
+#
+# issue #1203: files the coord-inbox note (urgent: kind oob_merge is not in the
+# batched list) and the Needs-you item. Returns non-zero only when the inbox
+# note could not be written, so the caller retries next pass.
+oob_merge_alert() {
+    local pr="$1" url="$2" head="$3" merge_sha="$4" by="$5" merged_at="$6" title="$7"
+    local proj revert body label
+    proj="$(basename "$PROJECT_DIR")"
+    revert="gh pr revert $pr"
+    log_event oob_merge.detected "pr=$pr by=$by head=${head:0:12} merged_at=$merged_at"
+    if [ "$DRY_RUN" = "1" ]; then
+        echo "[DRY] would alert: PR #$pr merged outside the merge scripts by $by"
+        return 0
+    fi
+    body="$(printf 'PR #%s merged outside the swarm'"'"'s merge scripts by %s, head %s (issue #1203).\n\nTitle: %s\nURL: %s\nMerged at: %s\nMerge commit: %s\n\nNo merge.done event in events.log and no SWARM_WORKER_MERGE audit comment exist for this PR, so it did not go through swarm-merge.sh or worker-merge.sh: none of their gates (CI, review, holds, migration check) ran. This may simply be the operator merging in the GitHub web UI; if so, dismiss it.\n\nInspect: gh pr view %s\nRevert (opens a revert PR, changes nothing directly): %s\n' \
+        "$pr" "$by" "${head:0:12}" "$title" "$url" "$merged_at" "${merge_sha:-unknown}" "$pr" "$revert")"
+    coord_inbox_write oob_merge "$body" || {
+        echo "[$(date +%T)] WARN: failed to write coord-inbox oob_merge entry for PR #$pr" >&2
+        return 1
+    }
+    log_event coord.inbox.write "trigger=oob_merge pr=$pr"
+    if [ -x "$SCRIPT_DIR/needs-you.sh" ]; then
+        label="$(timeout 60 "$SCRIPT_DIR/needs-you.sh" add --project "$PROJECT_DIR" --kind todo --check-source operator \
+            --title "PR $pr merged outside the swarm's merge scripts by $by (head ${head:0:12})" \
+            --background "PR $pr in $proj was merged into the default branch without going through the swarm's merge scripts, so none of their checks (CI green, self-review, hold labels, migration collision) ran for it. It was merged by $by; if that was you in the GitHub web UI, nothing is wrong and you can dismiss this." \
+            --do "Run \`gh pr view $pr\` to see who merged it and what changed; if it should not have landed, run \`$revert\`." \
+            --url "$url" \
+            --risk "Unreviewed code may be on the default branch, and other PRs may now build on it" \
+            --rec "Check the PR now; dismiss if the merge was yours." \
+            --default "Nothing is reverted; the merge stays on the default branch." \
+            2>/dev/null)" || label=""
+        [ -n "$label" ] || log_event oob_merge.needs_you_failed "pr=$pr"
+    fi
+    return 0
 }
 
 # wt_reap_event_since <issue> <since-iso8601>
@@ -6815,7 +6980,7 @@ stranded_brief_sweep_pass() {
             continue
         fi
 
-        if coord_inbox_write stranded_brief "$(stranded_brief_body "$issue" "$wt" "$lines")"; then
+        if coord_inbox_write stranded_brief "$(stranded_brief_body "$issue" "$wt" "$lines")" "$(coord_meta issue="$issue")"; then
             log_event watch.stranded_brief_sweep "issue=$issue dir=$wt reason=detected"
             log_event coord.inbox.write "trigger=stranded_brief issue=$issue"
             STRANDED_BRIEF_LOGGED[$issue]=1
@@ -6917,6 +7082,7 @@ sideline_idle_pass() {
         echo "[$(date +%T)] sidelined issue #$issue ($reason, idle $((idle / 60))m) — slot freed"
         if [ "$reason" != "finished" ]; then
             coord_inbox_write sidelined_worker "$(sidelined_worker_body "$issue" "$reason" "$wt_dir" "$((idle / 60))")" \
+                "$(coord_meta issue="$issue")" \
                 && log_event coord.inbox.write "trigger=sidelined_worker issue=$issue"
         fi
     done < <(own_worktree_dirs_for_scan "$PROJECT_DIR")
@@ -8058,7 +8224,7 @@ coord_pending_approval_age() {
 # run_auto_compact_poll_loop, started as its own background process right
 # after this function.
 run_watch_timer_loop() {
-    local last_pr_poll=0 last_orphan_sweep=0 last_ready_sweep=0 last_bg_violation_sweep=0 last_timeout_retry_sweep=0 last_activity_poll=0 last_coord_wake_retry=0 last_coord_wake_busy_retry=0 last_worktree_sweep=0 last_pending_brief_sweep=0 last_pr_status_sweep=0 last_stranded_brief_sweep=0 last_sibling_sweep=0 last_sibling_mirror_sweep=0 last_runner_health_sweep=0 last_cminder_events=0 last_window_flags_sweep=0 last_sideline_sweep=0 last_stale_checkout=0 now
+    local last_pr_poll=0 last_orphan_sweep=0 last_ready_sweep=0 last_bg_violation_sweep=0 last_timeout_retry_sweep=0 last_activity_poll=0 last_oob_merge_sweep=0 last_coord_wake_retry=0 last_coord_wake_busy_retry=0 last_worktree_sweep=0 last_pending_brief_sweep=0 last_pr_status_sweep=0 last_stranded_brief_sweep=0 last_sibling_sweep=0 last_sibling_mirror_sweep=0 last_runner_health_sweep=0 last_cminder_events=0 last_window_flags_sweep=0 last_sideline_sweep=0 last_stale_checkout=0 now
     # issue #756: first sibling scan one interval after start, not on tick one, so
     # it never delays the first deferred-wake retry or the startup passes.
     last_sibling_sweep=$(date +%s)
@@ -8156,6 +8322,13 @@ run_watch_timer_loop() {
             if [ $((now - last_activity_poll)) -ge "$WATCH_ACTIVITY_POLL_SECS" ]; then
                 activity_poll_pass || true
                 last_activity_poll=$now
+            fi
+        fi
+        if [ "$WATCH_OOB_MERGE_ALERT" = "1" ] && [ "$WATCH_OOB_MERGE_SWEEP_SECS" -gt 0 ]; then
+            now=$(date +%s)
+            if [ $((now - last_oob_merge_sweep)) -ge "$WATCH_OOB_MERGE_SWEEP_SECS" ]; then
+                oob_merge_alert_pass || true
+                last_oob_merge_sweep=$now
             fi
         fi
         if [ "$WATCH_WORKTREE_SWEEP_SECS" -gt 0 ]; then
@@ -10890,8 +11063,26 @@ worker_compact_pass() {
 # marker only means this file's own arrival gets treated as if it were an
 # external drop (one extra, harmless debounce-covered wake re-check under
 # the default DEBOUNCE_SECS), not a correctness problem.
+# coord_meta <key=value>... -> one-line JSON of the non-empty pairs (issue #1141).
+# issue/pr/prNumber-ish keys become numbers, prs/issues take "1,2,3" -> [1,2,3],
+# everything else stays a string. cminder-events.sh sends these as payload fields
+# so corpusminder never regex-parses the note text for them.
+coord_meta() {
+    local a args=() k v
+    for a in "$@"; do
+        k="${a%%=*}"; v="${a#*=}"
+        [ -n "$v" ] || continue
+        case "$k" in
+            issue|pr) [[ "$v" =~ ^[0-9]+$ ]] || continue; args+=(--argjson "$k" "$v") ;;
+            prs|issues) [[ "$v" =~ ^[0-9]+(,[0-9]+)*$ ]] || continue; args+=(--argjson "$k" "[$v]") ;;
+            *) args+=(--arg "$k" "$v") ;;
+        esac
+    done
+    jq -nc '$ARGS.named' "${args[@]}" 2>/dev/null || echo '{}'
+}
+
 coord_inbox_write() {
-    local kind="$1" content="$2" tmp final marker stale_marker stale_note
+    local kind="$1" content="$2" meta="${3:-}" tmp final marker stale_marker stale_note
     mkdir -p "$COORD_INBOX_DIR" "$COORD_INBOX_PROCESSED_DIR" "$COORD_INBOX_SELF_DIR" 2>/dev/null || true
     # A marker whose .md file on_inbox_drop never got to see (the watcher
     # exited right after this write, or wasn't running at all) would
@@ -10910,12 +11101,20 @@ coord_inbox_write() {
         [ -e "$stale_note" ] && continue
         rm -f "$stale_marker" 2>/dev/null || true
     done < <(find "$COORD_INBOX_SELF_DIR" -maxdepth 1 -name '*.self' -mmin +60 -print 2>/dev/null)
+    # issue #1141: sidecars outlive their note's archive move; age them out here too.
+    find "$COORD_INBOX_DIR" -maxdepth 1 -name '*.meta.json' -type f -mtime +14 -delete 2>/dev/null || true
     tmp="$(mktemp "$COORD_INBOX_DIR/.tmp.coord-inbox.XXXXXX" 2>/dev/null)" || return 1
     printf '%s\n' "$content" > "$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
     final="$COORD_INBOX_DIR/$(date -u +%Y%m%dT%H%M%SZ)-${kind}-$$-${RANDOM}.md"
     marker="$COORD_INBOX_SELF_DIR/$(basename "$final").self"
     touch "$marker" 2>/dev/null || true
-    mv -f "$tmp" "$final" 2>/dev/null || { rm -f "$tmp" "$marker" 2>/dev/null; return 1; }
+    # issue #1141: structured facts beside the note (<name>.meta.json, same pattern as
+    # coordinator-reports). Written BEFORE the .md appears so a sweep that sees the note
+    # always sees its sidecar. Best-effort: a note without one falls back to text parsing.
+    if [ -n "$meta" ] && [ "$meta" != "{}" ]; then
+        printf '%s\n' "$meta" > "${final%.md}.meta.json" 2>/dev/null || rm -f "${final%.md}.meta.json" 2>/dev/null
+    fi
+    mv -f "$tmp" "$final" 2>/dev/null || { rm -f "$tmp" "$marker" "${final%.md}.meta.json" 2>/dev/null; return 1; }
     # COORD_MODE=split (issue #767): the conversation session is never woken, so an
     # urgent item is surfaced as a window flag instead. No-op in resident mode.
     coord_split_flag_urgent "$final" "$PROJECT_DIR" || true
@@ -12512,7 +12711,15 @@ on_message() {
     if [ "$DRY_RUN" = "1" ]; then
         echo "[$(date +%T)] [DRY] would write coord-inbox entry: issue=$issue path=$path"
     else
-        if coord_inbox_write outbox "$(printf '%s\n\nTriggering message: %s\n' "$wake_prompt" "$path")"; then
+        local ob_kind ob_body ob_tid ob_hdr
+        ob_kind=""; ob_tid=""
+        ob_hdr="$(sed -n '1,10p' "$path" 2>/dev/null)"
+        [[ "$ob_hdr" =~ (^|$'\n')kind:[[:space:]]*([A-Za-z_-]+) ]] && ob_kind="${BASH_REMATCH[2]}"
+        [[ "$ob_hdr" =~ (^|$'\n')task_id:[[:space:]]*([^[:space:]]+) ]] && ob_tid="${BASH_REMATCH[2]}"
+        ob_body="$(awk 'NR==1 && /^---$/ {fm=1; next} fm && /^---$/ {fm=0; next} !fm' "$path" 2>/dev/null)"
+        ob_body="${ob_body:0:2000}"
+        if coord_inbox_write outbox "$(printf '%s\n\nTriggering message: %s\n' "$wake_prompt" "$path")" \
+            "$(coord_meta issue="$issue" outboxKind="$ob_kind" taskId="$ob_tid" outboxBody="$ob_body" outboxPath="$path")"; then
             log_event coord.inbox.write "issue=$issue trigger=outbox:$(basename "$path")"
         else
             echo "[$(date +%T)] WARN: failed to write coord-inbox entry for $path" >&2
@@ -12847,7 +13054,11 @@ Re-check your own picture of outstanding decisions/PRs/issues against this (gh p
     if [ "$DRY_RUN" = "1" ]; then
         echo "[DRY] would write coord-inbox activity entry"
     else
-        if coord_inbox_write activity "$body"; then
+        local a_prs a_issues
+        a_prs="$(grep -oE '(PR|pull/) ?#?[0-9]+' <<<"$lines" | grep -oE '[0-9]+' | sort -un | paste -sd, -)"
+        a_issues="$(grep -oE '[Ii]ssue #[0-9]+' <<<"$lines" | grep -oE '[0-9]+' | sort -un | paste -sd, -)"
+        # No single subject: send every PR/issue the findings name, never one "primary".
+        if coord_inbox_write activity "$body" "$(coord_meta prs="$a_prs" issues="$a_issues")"; then
             log_event coord.inbox.write "trigger=activity_poll"
         else
             echo "[$(date +%T)] WARN: failed to write coord-inbox activity entry" >&2

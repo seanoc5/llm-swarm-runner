@@ -35,6 +35,7 @@ declare -A ALLOW=(
   [scripts/_github-source.sh]="inherits: sourced by coordinator-watch.sh, which sources the loader"
   [scripts/_cminder-auth.sh]="inherits: sourced by cminder-answers.sh, cminder-events.sh and needs-you.sh, which all source the loader"
   [scripts/_pr-diff.sh]="inherits: sourced by protected-paths-check.sh and risk-floor.sh, which source the loader, and by self-review-pr.sh, a TOOL_ONLY script that deliberately skips it (PR_DIFF_FETCH_TIMEOUT is an ad-hoc override there, not project config)"
+  [scripts/_cminder-item.sh]="inherits: sourced by cminder-answers.sh and needs-you.sh, which both source the loader"
   [scripts/_project-reap-hook.sh]="inherits: called by kill-worktree.sh / reap-orphan-worktrees.sh, which source the loader"
   [scripts/dep-proxy.sh]="worker: started by sandbox.sh/provision-worker.sh (PASS_VARS)"
   [scripts/worker-listener.sh]="worker: runs via sandbox.sh listener; PASS_VARS carries its keys"

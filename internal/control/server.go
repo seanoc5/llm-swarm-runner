@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/seanoc5/llm-swarm-runner/internal/config"
 	"github.com/seanoc5/llm-swarm-runner/internal/driver"
 	"github.com/seanoc5/llm-swarm-runner/internal/store"
 	"github.com/seanoc5/llm-swarm-runner/internal/ulid"
@@ -92,7 +93,10 @@ type Server struct {
 	Store      *store.Store
 	Executor   CommandExecutor
 	RunTrigger RunTrigger
-	mux        *http.ServeMux
+	// Slugs maps project id → resolved display slug (config.ResolveSlug). Missing ids fall
+	// back to config.AutoSlug in /v1/status.
+	Slugs map[string]string
+	mux   *http.ServeMux
 }
 
 func NewServer(hostID string, st *store.Store, exec CommandExecutor) *Server {
@@ -108,6 +112,13 @@ func NewServer(hostID string, st *store.Store, exec CommandExecutor) *Server {
 	s.mux.HandleFunc("POST /v1/issues/run", s.handleRunIssue)
 	s.mux.HandleFunc("POST /v1/decisions/{id}/resolve", s.handleResolveDecision)
 	return s
+}
+
+func (s *Server) slugFor(projectID string) string {
+	if sl := s.Slugs[projectID]; sl != "" {
+		return sl
+	}
+	return config.AutoSlug(projectID, "")
 }
 
 func (s *Server) Handler() http.Handler { return s.mux }
@@ -169,6 +180,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	for i := range projects {
+		projects[i].Slug = s.slugFor(projects[i].ID)
 	}
 	writeJSON(w, http.StatusOK, StatusSnapshot{
 		HostID:    s.HostID,

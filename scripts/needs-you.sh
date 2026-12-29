@@ -77,6 +77,13 @@
 # Needs CMINDER_URL + CMINDER_API_KEY; optional CMINDER_FORUM_ID. The answers
 # come back through scripts/cminder-answers.sh. render never calls corpusminder.
 #
+# Item ownership (issue #1212): a corpusminder item id only means something on the server that issued
+# it, and entries filed before the 2026-12-16 server move keep an id that now names another project's
+# item. So `done` GETs the item first and writes (notes PATCH, /complete) only when fields.swarm is this
+# project's name and fields.item is the label; else it sends nothing, closes the local entry and warns.
+# `verify <label>` files an open entry again (new id stored) when its item is gone (404) or not ours,
+# never on a network error. cminder-answers.sh applies the same check (scripts/_cminder-item.sh).
+#
 # --options (issue #1131): the answers the operator can click, sent as fields.options.
 # A JSON list [{"key":"adopt","label":"Adopt","recommended":true},{"key":"decline","label":"Decline"}]
 # or a comma list "adopt*,decline" (* = recommended). A decision whose --do says merge PR N /
@@ -90,7 +97,7 @@ SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LINT="$SELF_DIR/lint-coordinator-reply.sh"
 
 die() { echo "needs-you.sh: $*" >&2; exit 2; }
-usage() { sed -n '3,86p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,93p' "$0" | sed 's/^# \{0,1\}//'; }
 
 cmd="${1:-}"
 [ -n "$cmd" ] || { usage >&2; exit 2; }
@@ -126,14 +133,21 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+# Absolute first: the swarm name below is basename "$project", and `--project .` would name it ".",
+# so our own item would look like someone else's (#1212).
+project="$(cd "$project" 2>/dev/null && pwd)" || die "no such project folder ${project:-<empty>}"
+
 # shellcheck source=scripts/_cminder-auth.sh
 . "$SELF_DIR/_cminder-auth.sh"
+# shellcheck source=scripts/_cminder-item.sh
+. "$SELF_DIR/_cminder-item.sh"
 # shellcheck source=scripts/_load-env.sh
 . "$SELF_DIR/_load-env.sh" "$project"
 backend="${NEEDS_YOU_BACKEND:-file}"
 case "$backend" in file|corpusminder) ;; *) die "NEEDS_YOU_BACKEND is file or corpusminder, not '$backend'" ;; esac
 
 swarm="$project/.swarm"
+swarm_name="$(basename "$project")"   # fields.swarm on every item we file
 # #1128: warn when the project's own .swarm/.env names a different backend than the
 # effective one (the operator's shell export outranks the file), so a silent
 # fall-back to local-only items is visible.
@@ -184,17 +198,7 @@ render_md() {
 }
 
 # --- corpusminder backend (issue #801) --------------------------------------
-# cm_api <METHOD> <path> [json-body]: prints the response body, returns non-zero
-# on any failure. Callers warn and carry on: the local files are the fallback.
-cm_api() {
-    local method="$1" path="$2" body="${3-}"
-    [ -n "${CMINDER_URL:-}" ] && [ -n "${CMINDER_API_KEY:-}" ] \
-        || { echo "CMINDER_URL and CMINDER_API_KEY are needed" >&2; return 1; }
-    local args=(-sS --fail --max-time "${CMINDER_TIMEOUT_SECS:-15}" -X "$method"
-        -H "Accept: application/json")
-    [ -z "$body" ] || args+=(-H "Content-Type: application/json" --data-binary "$body")
-    curl -K <(cminder_auth_config) "${args[@]}" "${CMINDER_URL%/}$path"
-}
+# cm_api and cm_item_check (is this corpusminder item ours?) live in _cminder-item.sh.
 
 # is_placeholder <text>: "none", "nothing", "n/a" and friends are not content.
 is_placeholder() {
@@ -247,7 +251,7 @@ cm_file() {
     repo_url="$(git -C "$project" remote get-url origin 2>/dev/null || true)"
     repo="$(printf '%s' "$repo_url" | sed -E 's#^(git@[^:]+:|https?://[^/]+/)##; s#\.git$##')"
     issue="$(jq -r '.url | capture("/(issues|pull)/(?<n>[0-9]+)").n // empty' <<<"$item")"
-    body="$(jq -c --arg swarm "$(basename "$project")" --arg repo "$repo" --arg issue "$issue" \
+    body="$(jq -c --arg swarm "$swarm_name" --arg repo "$repo" --arg issue "$issue" \
         --arg forum "${CMINDER_FORUM_ID:-}" --arg lbl "$1" '
         {kind: (if .kind == "decision" then "DECISION" else "TODO" end),
          label: .title,
@@ -474,6 +478,24 @@ case "$cmd" in
              else . end' "$store" > "$tmp" && mv -f "$tmp" "$store" \
             || { rm -f "$tmp"; die "could not update $store"; }
         write_md
+        # Issue #1212: an open entry whose corpusminder link is dead (404) or points at someone else's
+        # item is filed again and the new id stored. A network error or any other failure says nothing
+        # about the link, so it never refiles (it would duplicate a live item).
+        if [ "$backend" = corpusminder ]; then
+            cmid="$(jq -r --arg l "$label" 'select(.label == $l and .done != true) | .cm_id // empty' "$store")"
+            if [ -n "$cmid" ] && ! cm_item_check "$cmid" "$label" "$swarm_name" && { [ "$cm_item_state" = missing ] || [ "$cm_item_state" = notours ]; }; then
+                errf="$(mktemp -p "$swarm" .tmp.needs-you-cm.XXXXXX)"
+                if newid="$(cm_file "$label" 2>"$errf")" && [ -n "$newid" ]; then
+                    tmp="$(mktemp -p "$swarm" .tmp.needs-you-store.XXXXXX)"
+                    jq -c --arg l "$label" --argjson id "$newid" 'if .label == $l then .cm_id = $id else . end' "$store" > "$tmp" \
+                        && mv -f "$tmp" "$store" || { rm -f "$tmp"; echo "needs-you.sh: filed $label again as corpusminder item $newid but could not save the id in $store" >&2; }
+                    echo "needs-you.sh: $label pointed at corpusminder item $cmid, which is ${cm_item_desc}; filed it again as item $newid" >&2
+                else
+                    echo "needs-you.sh: $label points at corpusminder item $cmid, which is ${cm_item_desc}, and filing it again failed ($(tr '\n' ' ' <"$errf")); left as is" >&2
+                fi
+                rm -f "$errf"
+            fi
+        fi
         if [ "$check_ec" -ne 0 ]; then
             echo "needs-you.sh: $label check failed (exit $check_ec: ${check_out:-no output}); the ask may already be done. Item stays open, flagged CHECK FAILED. Close it with done $label if so." >&2
             exit 1
@@ -505,26 +527,39 @@ case "$cmd" in
             cmid="$(jq -r --arg l "$label" 'select(.label == $l) | .cm_id // empty' "$store")"
             if [ -n "$cmid" ]; then
                 outcome="$(jq -c --arg l "$label" 'select(.label == $l) | {resolution: (.resolution // ""), followups: (.followups // [])}' "$store")"
-                if [ "$(jq -r '(.resolution != "") or (.followups | length > 0)' <<<"$outcome")" = true ]; then
-                    # The PATCH shape is a guess: if the server replaces fields instead of merging,
-                    # sending only resolution/followups would erase swarm/problem/do. So GET the item,
-                    # merge locally and send every field back; no readable fields = comment only.
-                    cur="$(cm_api GET "/api/items/$cmid" 2>/dev/null)" || cur=""
-                    merged="$(jq -c --argjson o "$outcome" 'select((.fields? | type) == "object")
-                        | {fields: (.fields + ({resolution: $o.resolution, followups: ($o.followups | join("\n"))} | with_entries(select(.value != ""))))}' <<<"$cur" 2>/dev/null)" || merged=""
-                    if [ -n "$merged" ]; then
-                        cm_api PATCH "/api/items/$cmid" "$merged" >/dev/null 2>&1 \
-                            || echo "needs-you.sh: could not record the outcome on corpusminder item $cmid for $label; add it there by hand" >&2
+                outcome_txt="$(jq -r '[(if .resolution != "" then "resolution: " + .resolution else empty end),
+                    (if (.followups | length) > 0 then "follow-ups: " + (.followups | join(", ")) else empty end)] | join("; ")' <<<"$outcome")"
+                if [ -n "$outcome_txt" ] || [ "$already_closed" != 1 ]; then
+                    # Issue #1212: a cm_id may be left over from the server before 2026-12-16, where the
+                    # same number is now someone else's item. Nothing is written (PATCH or /complete)
+                    # until the item reads back as ours; otherwise warn once and leave it alone.
+                    if cm_item_check "$cmid" "$label" "$swarm_name"; then
+                        if [ -n "$outcome_txt" ]; then
+                            # corpusminder has no comments endpoint (issue #1212), so the closing outcome is
+                            # appended to the item's notes. The PATCH shape for fields is a guess: if the server
+                            # replaces fields instead of merging, sending only resolution/followups would erase
+                            # swarm/problem/do. So merge locally into what the GET returned and send every field
+                            # back (cm_item_check guarantees fields is an object and the notes are known).
+                            closing="$(jq -r --arg l "$label" '"Closed " + $l + "."
+                                + (if .resolution != "" then "\nResolution: " + .resolution else "" end)
+                                + (if (.followups | length) > 0 then "\nFollow-ups:\n" + (.followups | map("- " + .) | join("\n")) else "" end)' <<<"$outcome")"
+                            merged="$(jq -c --argjson o "$outcome" --arg c "$closing" \
+                                '{fields: (.fields + ({resolution: $o.resolution, followups: ($o.followups | join("\n"))} | with_entries(select(.value != ""))))}
+                                  + {notes: ((.notes // "") | if . == "" then $c else . + "\n\n" + $c end)}' <<<"$cm_item_cur")"
+                            cm_api PATCH "/api/items/$cmid" "$merged" >/dev/null 2>&1 \
+                                || echo "needs-you.sh: could not record the outcome on corpusminder item $cmid for $label; add it there by hand ($outcome_txt)" >&2
+                        fi
+                        [ "$already_closed" = 1 ] || cm_api POST "/api/items/$cmid/complete" >/dev/null 2>&1 \
+                            || echo "needs-you.sh: could not complete corpusminder item $cmid for $label; close it there by hand" >&2
                     else
-                        echo "needs-you.sh: could not read corpusminder item $cmid, so its fields were left alone; the outcome goes in a comment only ($label)" >&2
+                        case "$cm_item_state" in
+                            unreadable) why="could not read corpusminder item $cmid ($cm_item_desc), so I cannot tell whether it is ours" ;;
+                            missing)    why="corpusminder item $cmid does not exist on this server (the link is stale)" ;;
+                            *)          why="corpusminder item $cmid is not ours: it is $cm_item_desc (the link is stale)" ;;
+                        esac
+                        echo "needs-you.sh: $why. Sent nothing to it (no notes, no complete); $label is closed locally.${outcome_txt:+ If it is ours, add by hand on item $cmid ($outcome_txt) and complete it there.}" >&2
                     fi
-                    cm_api POST "/api/items/$cmid/comments" "$(jq -c --arg l "$label" '{body: ("Closed " + $l + "."
-                        + (if .resolution != "" then "\nResolution: " + .resolution else "" end)
-                        + (if (.followups | length) > 0 then "\nFollow-ups:\n" + (.followups | map("- " + .) | join("\n")) else "" end))}' <<<"$outcome")" >/dev/null 2>&1 \
-                        || echo "needs-you.sh: could not comment the outcome on corpusminder item $cmid for $label" >&2
                 fi
-                [ "$already_closed" = 1 ] || cm_api POST "/api/items/$cmid/complete" >/dev/null 2>&1 \
-                    || echo "needs-you.sh: could not complete corpusminder item $cmid for $label; close it there by hand" >&2
             fi
         fi
         ;;

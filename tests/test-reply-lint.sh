@@ -33,6 +33,11 @@ check "A13 'Start the load (command above)': backref + no-command" "backref,no-c
 check "forward pointer 'run the command below' + fence: clean" "" "$(rules "$FX/clean-command-below.txt")"
 check "quiet reply 'details in .swarm/needs-you.md': backref" "backref" "$(rules "$FX/incident-quiet-pointer.txt")"
 check "'same as in my last message': flagged" "backref,no-command" "$(rules "$FX/incident-last-message.txt")"
+# issue #1223: backref ignores phrases quoted from another message
+check "quoted \"as before\" (straight): no backref" "" "$(printf 'The hook matched the words "as before".\n' | "$LINT" --only backref | paste -sd, -)"
+check "quoted “as before” (curly): no backref" "" "$(printf 'The hook matched the words “as before”.\n' | "$LINT" --only backref | paste -sd, -)"
+check "unquoted 'as before': still backref" "backref" "$(printf 'It failed for the same reason as before.\n' | "$LINT" --only backref | cut -d: -f1 | paste -sd, -)"
+check "quoted plus unquoted phrase: still backref" "backref" "$(printf 'The words "as before" appear, but it is as before.\n' | "$LINT" --only backref | cut -d: -f1 | paste -sd, -)"
 check "#801 fixture (Nothing needed + Do now): two-endings" "two-endings" "$(rules "$FX/incident-contradictory-ending.txt")"
 check "a rendered list with a fenced command is clean" "" "$(rules "$FX/clean-render.txt")"
 check "'Nothing to do.' alone is clean" "" "$(rules "$FX/clean-nothing.txt")"
@@ -180,6 +185,7 @@ check "add refuses a back-reference and a missing --do" "2 2" "$ec $ec2"
 set +e; "$NY" add --check-source operator --background "$BG" --project "$P" --title "Review plan" --do 'run `./review.sh` for the plan in §4' >/dev/null 2>&1; ec=$?
 mkdir -p "$T/cproj/.swarm"; "$NY" add --check-source operator --background "$BG" --project "$T/cproj" --title "Review the Tailwind carve plan" --rec "yes: the carve order keeps the layout stable and touches only templates, so rollback is one revert" --do 'run `./review.sh tailwind`' >/dev/null 2>&1; ec2=$?; set -e
 check "add refuses a bare section pointer (carryover) and accepts a self-contained item" "2 0" "$ec $ec2"
+mkdir -p "$T/bproj/.swarm"
 set +e; "$NY" add --check-source operator --background "$BG" --project "$T/bproj" --title "Start load" --do "$(printf 'run the command below
 ```
 ./load.sh
@@ -238,6 +244,7 @@ check "...and leaves an empty list" "Nothing to do." "$(tail -1 "$HW/.swarm/need
 OLD="$T/oldproj"; mkdir -p "$OLD"; "$NY" add --check-source operator --background "$BG" --project "$OLD" --title "Old layout item" --do 'Say `go`' >/dev/null
 sed -i '/What this is:/d' "$OLD/.swarm/needs-you.md"
 check "check: an older-layout list (same labels) is not flagged" "0" "$("$NY" check --project "$OLD" >/dev/null 2>&1; echo $?)"
+mkdir -p "$T/none"
 check "check: no md at all is fine" "0" "$("$NY" check --project "$T/none" >/dev/null 2>&1; echo $?)"
 
 # ── verification stamp (issue #680): claim, verified, verify, unverified-since ──
