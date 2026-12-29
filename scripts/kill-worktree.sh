@@ -439,6 +439,61 @@ compute_unsaved_state() {
     fi
 }
 
+# issue #1215: lock state of worktree $1, printed as locked|unlocked|unknown.
+# Matches the WHOLE `worktree <path>` porcelain line (a path with a space is
+# not cut at the first space) against both the given and the physical path.
+# A failed probe, or a worktree git does not list, is "unknown" -- callers
+# treat that like locked, never like unlocked.
+worktree_lock_state() {
+    local wt="$1" phys out
+    phys="$(cd "$wt" 2>/dev/null && pwd -P)" || phys="$wt"
+    out="$(git -C "$PROJECT_DIR" worktree list --porcelain 2>/dev/null)" || { echo unknown; return 0; }
+    printf '%s\n' "$out" | WT_A="$wt" WT_B="$phys" awk '
+        /^worktree /{ m = ($0 == "worktree " ENVIRON["WT_A"] || $0 == "worktree " ENVIRON["WT_B"]); if (m) found = 1 }
+        m && /^locked/{ lk = 1 }
+        END { print (!found ? "unknown" : (lk ? "locked" : "unlocked")) }'
+}
+
+# issue #1215: git cannot read the working tree, so the normal save set
+# (which counts files first) is skipped. Still try to keep the uncommitted
+# tracked edits (submodules ignored, as they are what breaks git) and any
+# readable untracked files. Sets UNREADABLE_SAVED (space-separated files).
+# Returns 1 when a save was needed or could not be ruled out and failed.
+save_unreadable_edits() {
+    local wt="$1" issue="$2" project_dir="$3" base max_mb size_b
+    base="$project_dir/.swarm/reaped/iss-$issue-$(date -u +%Y%m%dT%H%M%SZ)-unreadable"
+    UNREADABLE_SAVED=""
+    mkdir -p "$project_dir/.swarm/reaped" 2>/dev/null || return 1
+    if git -C "$wt" diff HEAD --binary --ignore-submodules=all "${SAVE_PATHSPEC[@]}" > "$base.patch" 2>/dev/null; then
+        if [ -s "$base.patch" ]; then UNREADABLE_SAVED="$base.patch"; else rm -f "$base.patch"; fi
+    else
+        rm -f "$base.patch"
+        return 1
+    fi
+    local list="$base.untracked.list"
+    if git -C "$wt" ls-files -z --others --exclude-standard "${SAVE_PATHSPEC[@]}" > "$list" 2>/dev/null; then
+        if [ -s "$list" ]; then
+            max_mb="${SWARM_REAP_SAVE_UNTRACKED_MAX_MB:-100}"
+            size_b="$(cd "$wt" && du -cb --files0-from="$list" 2>/dev/null | tail -1 | cut -f1)"
+            size_b="${size_b:-0}"
+            if [ "$size_b" -le $((max_mb * 1024 * 1024)) ] 2>/dev/null; then
+                if tar -C "$wt" --null -T "$list" -czf "$base.untracked.tgz" 2>/dev/null; then
+                    UNREADABLE_SAVED="${UNREADABLE_SAVED:+$UNREADABLE_SAVED }$base.untracked.tgz"
+                else
+                    rm -f "$base.untracked.tgz" "$list"
+                    return 1
+                fi
+            else
+                echo "  - untracked files not saved: over the ${max_mb}MB cap"
+            fi
+        fi
+    else
+        echo "  - untracked files could not be listed (git cannot read this worktree)"
+    fi
+    rm -f "$list"
+    return 0
+}
+
 # Identity of the unsaved state, so a deferred worktree nobody touched
 # during its grace is not saved (and announced on the PR) a second time.
 work_fingerprint() {
@@ -730,7 +785,30 @@ if [ -d "$WT" ]; then
             log_event reap.worktree.refused "issue=$ISSUE reason=unreadable_needs_now dir=$WT"
             exit 77
         fi
-        echo "  ⚠ git cannot read the worktree; commits are all pushed and the reap is unattended/forced — removing (uncommitted edits, if any, are not recoverable)"
+        # A locked worktree (or a lock probe that failed) is never force-removed.
+        LOCK_STATE="$(worktree_lock_state "$WT")"
+        if [ "$LOCK_STATE" != "unlocked" ]; then
+            echo "  ✗ REFUSED: git cannot read this worktree and it is locked or its lock state could not be read ($LOCK_STATE)."
+            echo "    Next step: inspect $WT; if the lock is stale run: git -C $PROJECT_DIR worktree unlock $WT  — then rerun."
+            log_event reap.worktree.refused "issue=$ISSUE reason=unreadable_lock_$LOCK_STATE dir=$WT"
+            exit 77
+        fi
+        # Try to keep uncommitted edits before the removal discards them.
+        if save_unreadable_edits "$WT" "$ISSUE" "$PROJECT_DIR"; then
+            if [ -n "$UNREADABLE_SAVED" ]; then
+                echo "  ✓ saved uncommitted edits before removal: $UNREADABLE_SAVED (apply with: git apply <patch>; untracked: tar -xzf <tgz>)"
+            else
+                echo "  - no uncommitted edits found to save"
+            fi
+        elif [ "$REMOVE_NOW" = "1" ]; then
+            echo "  ⚠ could not save uncommitted edits; --now given, removing anyway (they are not recoverable)"
+        else
+            echo "  ✗ REFUSED: git cannot read this worktree and its uncommitted edits could not be saved."
+            echo "    Next step: copy anything you need out of $WT, then rerun with --now to remove it anyway."
+            log_event reap.worktree.refused "issue=$ISSUE reason=unreadable_save_failed dir=$WT"
+            exit 77
+        fi
+        echo "  ⚠ git cannot read the worktree; commits are all pushed and the reap is unattended/forced — removing"
         UNREADABLE_REMOVE=1
     fi
     LANDED_NOTE=""
@@ -903,7 +981,8 @@ if [ -d "$WT" ]; then
     LATE_RETRIED=0
     # A single --force first; the double force (which also overrides a
     # `git worktree lock`) is only a fallback for an unreadable, UNLOCKED worktree.
-    WT_LOCKED="$(git worktree list --porcelain 2>/dev/null | awk -v d="$WT" '$1=="worktree"{m=($2==d)} m&&$1=="locked"{print "locked"}')" || WT_LOCKED=""
+    WT_LOCKED=""
+    [ "${UNREADABLE_REMOVE:-0}" = "1" ] && [ "$(worktree_lock_state "$WT")" != "unlocked" ] && WT_LOCKED=locked
     if git worktree remove --force "$WT"; then
         REMOVE_OK=1
     elif [ "${UNREADABLE_REMOVE:-0}" = "1" ] && [ -z "$WT_LOCKED" ] \
