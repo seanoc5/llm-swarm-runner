@@ -63,5 +63,5 @@ if [ "$(git -C "$PROJ" rev-list --count master..fix/issue-1215)" -gt 0 ]; then
     [ -d "$WT" ] || red "case3: worktree must be kept"
     green "case 3: unpushed commits keep the worktree and exit 77"
 else
-    green "case 3: skipped (could not create a commit in the unreadable fixture)"
+    red "case 3: fixture failed to create an unpushed commit"
 fi

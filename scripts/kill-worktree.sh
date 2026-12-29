@@ -730,8 +730,8 @@ if [ -d "$WT" ]; then
             log_event reap.worktree.refused "issue=$ISSUE reason=unreadable_needs_now dir=$WT"
             exit 77
         fi
-        echo "  ⚠ git cannot read the worktree; commits are all pushed and the reap is unattended/forced — removing with a double --force (uncommitted edits, if any, are not recoverable)"
-        FORCE_FLAGS=(--force --force)
+        echo "  ⚠ git cannot read the worktree; commits are all pushed and the reap is unattended/forced — removing (uncommitted edits, if any, are not recoverable)"
+        UNREADABLE_REMOVE=1
     fi
     LANDED_NOTE=""
     [ "$LANDED_COMMITS" -gt 0 ] && LANDED_NOTE=" ($LANDED_COMMITS more already landed on $DEFAULT_BRANCH)"
@@ -901,9 +901,13 @@ if [ -d "$WT" ]; then
     # reappeared (a late stub, kept beside the main archive) and retry once.
     REMOVE_OK=0
     LATE_RETRIED=0
-    FORCE_FLAGS=("${FORCE_FLAGS[@]:-}")
-    [ -n "${FORCE_FLAGS[0]:-}" ] || FORCE_FLAGS=(--force)
-    if git worktree remove "${FORCE_FLAGS[@]}" "$WT"; then
+    # A single --force first; the double force (which also overrides a
+    # `git worktree lock`) is only a fallback for an unreadable, UNLOCKED worktree.
+    if git worktree remove --force "$WT"; then
+        REMOVE_OK=1
+    elif [ "${UNREADABLE_REMOVE:-0}" = "1" ] \
+        && ! git worktree list --porcelain | awk -v d="$WT" '$1=="worktree"{m=($2==d)} m&&$1=="locked"{f=1} END{exit !f}' \
+        && git worktree remove --force --force "$WT"; then
         REMOVE_OK=1
     elif [ -d "$WT/.swarm" ] && [ "$(cd "$WT" && pwd -P)" != "$(cd "$PROJECT_DIR" && pwd -P)" ]; then
         echo "  - removal failed; .swarm/ reappeared after the archive (late writer) — archiving the stub and retrying"
@@ -923,7 +927,7 @@ if [ -d "$WT" ]; then
                 ARCHIVE_EVENT_FIELD="$ARCHIVE_EVENT_FIELD,late=$LATE_DEST"
             fi
         fi
-        git worktree remove "${FORCE_FLAGS[@]}" "$WT" && REMOVE_OK=1
+        git worktree remove --force "$WT" && REMOVE_OK=1
     fi
     if [ "$REMOVE_OK" = "1" ]; then
         log_event reap.worktree "issue=$ISSUE branch=${ACTUAL_BRANCH:-$BRANCH} dir=$WT archive=$ARCHIVE_EVENT_FIELD"
