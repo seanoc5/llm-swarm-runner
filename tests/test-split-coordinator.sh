@@ -162,7 +162,7 @@ grep -q 'scripts/watcher-check.sh "\$PWD"' "$ROOT/prompts/coordinator-chat.md" &
 check "issue #781: chat prompt has hook-less sessions run watcher-check.sh, and the docs say so" "yes" "$got"
 
 W="$ROOT/prompts/coordinator-work.md"; C="$ROOT/prompts/coordinator-chat.md"
-grep -q 'only the opt-in automerges' "$W" && got=yes || got=no
+grep -qF '**only** the opt-in automerges' "$W" && got=yes || got=no
 check "work prompt: opt-in automerges only" "yes" "$got"
 grep -q 'never run `swarm-merge.sh` without `--auto-low`, `--auto-medium` or `--auto-high`' "$W" && got=yes || got=no
 check "work prompt: no explicit merges" "yes" "$got"
