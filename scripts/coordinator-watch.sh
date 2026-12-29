@@ -5046,60 +5046,55 @@ declare -gA PR_CI_CACHE=()
 declare -gA PR_HOLD_CACHE=()    # issue #757: "hold" when the body carries a COORDINATOR HOLD banner, else "-"
 declare -gA PR_MERGE_CACHE=()   # issue #656: "<mergeable>\t<headRefOid>\t<baseRefName>"
 declare -gA CONFLICT_BRIEF_SENT=()  # issue #656: pr -> head sha already briefed
-declare -gA PR_BODY_FILLED=()   # issue #1210: PRs whose body banner/risk was read via gh this pass
+declare -gA PR_BODY_FILLED=()   # issue #1210: PRs whose body banner/risk/base was read via gh this pass
 PR_FROM_MIRROR=0                # issue #1210: 1 when this pass's PR_*_CACHE came from the corpusminder mirror
+# issue #1210: per-PR CI result cache for mirror mode. The mirror's ciStatus is
+# GitHub's raw rollup state (it counts our own swarm/worker status and superseded
+# runs), so it is only a CHANGE SIGNAL: when a PR's "headSha|ciStatus|updatedAtGh"
+# differs from the one last resolved, ONE gh read per PR recomputes the real CI
+# state through the same rollup logic as the gh path. Kept across passes.
+declare -gA PR_CI_SIG=()        # pr -> signal at the last gh read
+declare -gA PR_CI_RES=()        # pr -> pass|fail|pending|none from that read
+declare -gA PR_CI_AT=()         # pr -> epoch of that read
+PR_CI_PENDING_REFRESH_SECS="${PR_CI_PENDING_REFRESH_SECS:-300}"   # re-read a PR whose resolved CI is pending
 PR_RISK_LOADED=0
 # pr_body_fill <pr> (issue #1210)
-# The mirror carries no PR body, so a PR that is about to drive a note or brief
-# gets ONE gh read of its body to confirm the COORDINATOR HOLD banner (and the
-# risk glyph). No-op when the cache came from gh, or already filled this pass.
+# The mirror carries no PR body or base branch, so a PR that is about to drive a
+# note or brief gets ONE gh read to confirm the COORDINATOR HOLD banner, the risk
+# glyph and the real base branch. No-op (rc 0) when the cache came from gh, or
+# already filled this pass. rc 1 when the gh read fails: the caller must skip,
+# because a note written without seeing the hold banner could land on a held PR.
 pr_body_fill() {
-    local pr="$1" body
+    local pr="$1" json body base m h
     [ "$PR_FROM_MIRROR" = "1" ] || return 0
     [ -z "${PR_BODY_FILLED[$pr]:-}" ] || return 0
+    json="$(cd "$PROJECT_DIR" && gh pr view "$pr" --json body,baseRefName 2>/dev/null </dev/null)" || return 1
+    jq -e 'type == "object"' >/dev/null 2>&1 <<< "$json" || return 1
     PR_BODY_FILLED[$pr]=1
-    body="$(cd "$PROJECT_DIR" && gh pr view "$pr" --json body --jq '.body // ""' 2>/dev/null)" || return 0
+    body="$(jq -r '.body // ""' <<< "$json")"
+    base="$(jq -r '.baseRefName // ""' <<< "$json")"
     if grep -qE '^> ⛔ \*\*COORDINATOR HOLD\*\*' <<< "$body"; then PR_HOLD_CACHE[$pr]="hold"; fi
     PR_RISK_CACHE[$pr]=""
     if [[ "$body" =~ (🟢|🟡|🔴) ]]; then PR_RISK_CACHE[$pr]="${BASH_REMATCH[1]}"; fi
+    IFS=$'\t' read -r m h _ <<< "${PR_MERGE_CACHE[$pr]:-}"
+    PR_MERGE_CACHE[$pr]="$m"$'\t'"$h"$'\t'"$base"
+    return 0
 }
-pr_open_details_load() {
-    [ "$PR_RISK_LOADED" = "0" ] || return 0
-    PR_RISK_LOADED=1
-    PR_RISK_CACHE=()
-    PR_CI_CACHE=()
-    PR_MERGE_CACHE=()
-    PR_HOLD_CACHE=()
-    PR_BODY_FILLED=()
-    PR_FROM_MIRROR=0
-    local n k r c m h b mirror=""
-    # issue #1210: GITHUB_SOURCE=cminder reads CI/mergeable/head/draft from the
-    # corpusminder mirror (no gh call). The mirror carries no PR body, so the
-    # risk glyph stays empty and the body-banner hold is filled lazily by
-    # pr_body_fill; label swarm-hold:coordinator/operator seeds the hold now.
-    if github_source_is_cminder && mirror="$(github_refs_fetch PR OPEN 200)"; then
-        PR_FROM_MIRROR=1
-        while IFS=$'\t' read -r n k r c m h b; do
-            [ -n "$n" ] || continue
-            # "-" placeholders: a tab-IFS read collapses empty fields.
-            [ "$m" != "-" ] || m=""; [ "$h" != "-" ] || h=""
-            PR_HOLD_CACHE[$n]="$k"
-            PR_RISK_CACHE[$n]=""
-            PR_CI_CACHE[$n]="${c:-none}"
-            PR_MERGE_CACHE[$n]="$m"$'\t'"$h"$'\t'
-        done < <(jq -r "$GITHUB_CI_MAP_JQ"'.refs[] | select((.state // "OPEN" | ascii_upcase) == "OPEN")
-                | "\(.number)\t\(if ((.labels // []) | map(if type == "object" then .name else . end) | any(. == "swarm-hold:coordinator" or . == "swarm-hold:operator")) then "hold" else "-" end)\t-\t\(ci)\t\(.mergeable // "-")\t\(.headSha // "-")\t-"' <<< "$mirror" 2>/dev/null)
-        return 0
-    fi
-    while IFS=$'\t' read -r n k r c m h b; do
-        [ -n "$n" ] || continue
-        PR_HOLD_CACHE[$n]="$k"
-        PR_RISK_CACHE[$n]="$r"
-        PR_CI_CACHE[$n]="${c:-none}"
-        PR_MERGE_CACHE[$n]="$m"$'\t'"$h"$'\t'"$b"
-    done < <(cd "$PROJECT_DIR" && gh pr list --state open --limit 200 \
-            --json number,body,statusCheckRollup,mergeable,headRefOid,baseRefName \
-            --jq "$CI_ROLLUP_DROP_LIVENESS_JQ"'def ci: (.statusCheckRollup // [] | ci_real) as $all
+# pr_ci_read_gh <pr> (issue #1210): prints pass|fail|pending|none for one PR,
+# with the gh path's rollup logic (drops swarm/worker, newest run per check).
+# rc 1 when gh fails.
+pr_ci_read_gh() {
+    local out
+    out="$(cd "$PROJECT_DIR" && gh pr view "$1" --json statusCheckRollup \
+            --jq "$CI_ROLLUP_DROP_LIVENESS_JQ$(pr_ci_jq)"' ci' 2>/dev/null </dev/null)" || return 1
+    case "$out" in pass|fail|pending|none) printf '%s' "$out" ;; *) return 1 ;; esac
+}
+# issue #1210: the one CI-rollup reducer (jq `def ci`), shared by the bulk gh list
+# in pr_open_details_load and the per-PR read pr_ci_read_gh. Needs
+# $CI_ROLLUP_DROP_LIVENESS_JQ's `ci_real` first.
+pr_ci_jq() {
+    cat <<'PRCIJQ'
+def ci: (.statusCheckRollup // [] | ci_real) as $all
                     # Collapse to the newest run per check (workflow + job
                     # name, falling back to legacy status-context "context")
                     # first — a rerun or a concurrency-superseded run leaves
@@ -5123,6 +5118,73 @@ pr_open_details_load() {
                       elif any($r[]; ((.status // "COMPLETED") != "COMPLETED")
                                      or ((.state // "") | test("^(PENDING|EXPECTED)$"))) then "pending"
                       else "pass" end;
+PRCIJQ
+}
+pr_open_details_load() {
+    [ "$PR_RISK_LOADED" = "0" ] || return 0
+    PR_RISK_LOADED=1
+    PR_RISK_CACHE=()
+    PR_CI_CACHE=()
+    PR_MERGE_CACHE=()
+    PR_HOLD_CACHE=()
+    PR_BODY_FILLED=()
+    PR_FROM_MIRROR=0
+    local n k r c m h b mirror=""
+    # issue #1210: GITHUB_SOURCE=cminder reads mergeable/head/labels from the
+    # corpusminder mirror (no gh call). The mirror carries no PR body, so the
+    # risk glyph stays empty and the body-banner hold is filled lazily by
+    # pr_body_fill; label swarm-hold:coordinator/operator seeds the hold now.
+    # CI is NOT taken from the mirror (its ciStatus counts swarm/worker and
+    # superseded runs): the mirror value is a change signal, and a changed
+    # signal, or a pending result past PR_CI_PENDING_REFRESH_SECS, costs one gh
+    # read for that PR through the gh path's rollup logic.
+    if github_source_is_cminder && mirror="$(github_refs_fetch PR OPEN 200)"; then
+        PR_FROM_MIRROR=1
+        local now sig res need
+        local -A seen=()
+        now="$(date +%s)"
+        while IFS=$'\t' read -r n k r c m h b; do
+            [ -n "$n" ] || continue
+            # "-" placeholders: a tab-IFS read collapses empty fields.
+            [ "$m" != "-" ] || m=""; [ "$h" != "-" ] || h=""
+            seen[$n]=1
+            sig="$b"   # headSha|ciStatus|updatedAtGh
+            need=""
+            if [ "${PR_CI_SIG[$n]+x}" != x ] || [ "${PR_CI_SIG[$n]}" != "$sig" ]; then
+                need=1
+            elif [ "${PR_CI_RES[$n]:-}" = "pending" ] \
+                    && [ $((now - ${PR_CI_AT[$n]:-0})) -ge "$PR_CI_PENDING_REFRESH_SECS" ]; then
+                need=1
+            fi
+            if [ -n "$need" ]; then
+                if res="$(pr_ci_read_gh "$n")"; then
+                    PR_CI_SIG[$n]="$sig"; PR_CI_RES[$n]="$res"; PR_CI_AT[$n]="$now"
+                else
+                    github_source_note fallback "reason=ci_read_failed"
+                    # sig stays stale so the next pass retries; until then the
+                    # last good result, else "pending" (never a guessed pass/fail)
+                fi
+            fi
+            PR_HOLD_CACHE[$n]="$k"
+            PR_RISK_CACHE[$n]=""
+            PR_CI_CACHE[$n]="${PR_CI_RES[$n]:-pending}"
+            PR_MERGE_CACHE[$n]="$m"$'\t'"$h"$'\t'
+        done < <(jq -r '.refs[] | select((.state // "OPEN" | ascii_upcase) == "OPEN")
+                | "\(.number)\t\(if ((.labels // []) | map(if type == "object" then .name else . end) | any(. == "swarm-hold:coordinator" or . == "swarm-hold:operator")) then "hold" else "-" end)\t-\t-\t\(.mergeable // "-")\t\(.headSha // "-")\t\(.headSha // "")|\(.ciStatus // "")|\(.updatedAtGh // "")"' <<< "$mirror" 2>/dev/null)
+        for n in "${!PR_CI_SIG[@]}"; do   # drop PRs that left the open list
+            [ -n "${seen[$n]:-}" ] || { unset "PR_CI_SIG[$n]" "PR_CI_RES[$n]" "PR_CI_AT[$n]"; }
+        done
+        return 0
+    fi
+    while IFS=$'\t' read -r n k r c m h b; do
+        [ -n "$n" ] || continue
+        PR_HOLD_CACHE[$n]="$k"
+        PR_RISK_CACHE[$n]="$r"
+        PR_CI_CACHE[$n]="${c:-none}"
+        PR_MERGE_CACHE[$n]="$m"$'\t'"$h"$'\t'"$b"
+    done < <(cd "$PROJECT_DIR" && gh pr list --state open --limit 200 \
+            --json number,body,statusCheckRollup,mergeable,headRefOid,baseRefName \
+            --jq "$CI_ROLLUP_DROP_LIVENESS_JQ$(pr_ci_jq)"'
                   .[] | "\(.number)\t\(if ((.body // "") | test("(?m)^> ⛔ \\*\\*COORDINATOR HOLD\\*\\*")) then "hold" else "-" end)\t\(((.body // "") | capture("(?<r>🟢|🟡|🔴)").r?) // "")\t\(ci)\t\(.mergeable // "")\t\(.headRefOid // "")\t\(.baseRefName // "")"' 2>/dev/null)
 }
 pr_risk_glyph() {
@@ -5200,7 +5262,7 @@ pr_comment_hold() {
 pr_ci_green_note() {
     local issue="$1" pr="$2" m h b risk mark cmd
     pr_open_details_load
-    pr_body_fill "$pr"
+    pr_body_fill "$pr" || return 0   # can't see the hold banner: no note this pass
     [ "${PR_HOLD_CACHE[$pr]:-}" = "hold" ] && return 0
     IFS=$'\t' read -r m h b <<< "${PR_MERGE_CACHE[$pr]:-}"
     [[ "$h" =~ ^[0-9a-fA-F]{7,64}$ ]] || return 0
@@ -5253,21 +5315,29 @@ conflict_brief_pass_one() {
     local issue="$1" pr="$2" wt_dir="$3" m h b rc=0
     IFS=$'\t' read -r m h b <<< "${PR_MERGE_CACHE[$pr]:-}"
     [ "$m" = "CONFLICTING" ] || return 0
-    pr_body_fill "$pr"
-    # issue #757: drafts get the brief too (a worker that parked before
-    # pr-ready.sh leaves a draft that conflicts after a sibling merges), but a
-    # coordinator-held draft stays the coordinator's to resolve.
-    [ "${PR_HOLD_CACHE[$pr]:-}" = "hold" ] && return 0
+    # Cheap local dedups first, so an already-briefed PR costs no gh read.
     # issue #1081: a sidelined worker (issue #622) is briefed too. Nothing else
     # tells the coordinator its ready PR conflicts (five PRs sat 13-15h on
     # corpusminder-spring), and the queued brief is exactly what
     # sideline_wake_pass delivers when a slot is free. Once per head still holds.
     [ -n "$h" ] && [ "${CONFLICT_BRIEF_SENT[$pr]:-}" = "$h" ] && return 0
     worker_brief_pending "$wt_dir" && return 0
+    # Mirror mode: one gh read gives the hold banner and the real base branch.
+    # Unreadable -> skip this pass (not recorded, so the next tick retries).
+    pr_body_fill "$pr" || return 0
+    IFS=$'\t' read -r m h b <<< "${PR_MERGE_CACHE[$pr]:-}"
+    # issue #757: drafts get the brief too (a worker that parked before
+    # pr-ready.sh leaves a draft that conflicts after a sibling merges), but a
+    # coordinator-held draft stays the coordinator's to resolve.
+    [ "${PR_HOLD_CACHE[$pr]:-}" = "hold" ] && return 0
     # A comment-only hold (the body banner was rewritten away) counts too.
     # Not recorded in CONFLICT_BRIEF_SENT, so a lifted hold is briefed next tick.
     pr_comment_hold "$pr" && return 0
-    queue_conflict_brief "$wt_dir" "$pr" "${b:-the default branch}" "mergeable=CONFLICTING" \
+    # The brief says "merge origin/<base>": a missing base would name a branch
+    # that does not exist. Fall back to origin's default branch; no answer, no brief.
+    [ -n "$b" ] || b="$(checkout_default_branch "$PROJECT_DIR")"
+    [ -n "$b" ] || { log_event watch.conflict_brief "issue=$issue pr=$pr head=${h:0:8} action=skipped reason=no_base_branch"; return 0; }
+    queue_conflict_brief "$wt_dir" "$pr" "$b" "mergeable=CONFLICTING" \
         "The watcher saw PR #$pr turn conflicting" >/dev/null || rc=$?
     CONFLICT_BRIEF_SENT[$pr]="$h"
     case "$rc" in
@@ -5298,7 +5368,7 @@ sidelined_ci_failing_note() {
         [ "${PR_CI_CACHE[$pr]:-none}" != "pass" ] || unset "SIDELINED_CI_NOTED[$pr]" 2>/dev/null
         return 0
     fi
-    pr_body_fill "$pr"
+    pr_body_fill "$pr" || return 0   # can't see the hold banner: no note this pass
     [ "${PR_HOLD_CACHE[$pr]:-}" = "hold" ] && return 0
     IFS=$'\t' read -r m h b <<< "${PR_MERGE_CACHE[$pr]:-}"
     [[ "$h" =~ ^[0-9a-fA-F]{7,64}$ ]] || return 0
@@ -5319,16 +5389,17 @@ sidelined_ci_failing_note() {
 
 pr_poll_pass() {
     PR_RISK_LOADED=0
-    local prs mirror="" close_skipped=0
+    local prs mirror="" close_skipped=0 poll_mirror=0
     # issue #1210: GITHUB_SOURCE=cminder reads the mirror (0 gh calls). The
     # mirror has no createdAt, so updatedAtGh stands in for pr_predates_worktree
     # (for a terminal PR that is its close time; kill-finished-workers.sh
     # re-checks with gh before any reap). With closeSkipped=true the mirror may
     # still show a closed PR as OPEN, so reap decisions are skipped this pass.
     if github_source_is_cminder && mirror="$(github_refs_fetch PR ALL 500)"; then
+        poll_mirror=1
         [ "$(jq -r '.sync.closeSkipped // false' <<< "$mirror")" != "true" ] || close_skipped=1
         prs="$(jq -r '.refs[] | select(.branch != null and .branch != "")
-                | "\(.branch)\t\(.state | ascii_upcase)\t\(.number)\t\(.createdAtGh // .createdAt // .updatedAtGh // "")\t\(.isDraft // false)"' <<< "$mirror" 2>/dev/null)" || prs=""
+                | "\(.branch)\t\(.state | ascii_upcase)\t\(.number)\t\(.createdAtGh // .createdAt // .updatedAtGh // "")\t\(.isDraft // false)\t\(.createdAtGh // .createdAt // "-")"' <<< "$mirror" 2>/dev/null)" || prs=""
         if [ "$close_skipped" = "1" ]; then
             log_skip github_source.close_skipped pr_poll "reason=close_skipped_no_reap"
         fi
@@ -5342,8 +5413,19 @@ pr_poll_pass() {
     fi
     [ -n "$prs" ] || return 0
 
-    local reap_hit=0 branch state pr_number created_at is_draft issue wt_dir
-    while IFS=$'\t' read -r branch state pr_number created_at is_draft; do
+    local reap_hit=0 branch state pr_number created_at is_draft real_created lazy_pr issue wt_dir
+    while IFS=$'\t' read -r branch state pr_number created_at is_draft real_created; do
+        # real_created: the PR's true creation time. gh path: created_at itself.
+        # Mirror: "-" when it has none (created_at then holds updatedAtGh, fine for
+        # the terminal-PR reap guard but NOT for maybe_run_check's follow-up guard,
+        # which reads the real time with gh when it needs it).
+        # lazy_pr: set only in mirror mode, so maybe_run_check may read the time via gh.
+        lazy_pr=""
+        if [ "$poll_mirror" = "0" ]; then real_created="$created_at"
+        else
+            lazy_pr="$pr_number"
+            [ "$real_created" != "-" ] || real_created=""
+        fi
         [ -z "$branch" ] && continue
         case "$branch" in
             fix/issue-*) : ;;
@@ -5471,7 +5553,7 @@ pr_poll_pass() {
         fi
 
         if [ "$WATCH_CHECK_ON_DONE" = "1" ]; then
-            maybe_run_check "$wt_dir" "$issue" "" "$created_at"
+            maybe_run_check "$wt_dir" "$issue" "" "$real_created" "$lazy_pr"
         fi
     done <<< "$prs"
 
@@ -5828,19 +5910,24 @@ activity_poll_pass() {
                 || [ "$(jq -r '.sync.closeSkipped // false' <<< "$m_is")" = "true" ]; then
                 github_source_note fallback "reason=close_skipped"
             else
-                merged_prs="$(jq -r '.refs[] | "\(.number)\t\(.title)\t\(.branch // "")"' <<< "$m_pr" 2>/dev/null)" || merged_prs=""
-                closed_issues="$(jq -r '.refs[] | "\(.number)\t\(.title)"' <<< "$m_is" 2>/dev/null)" || closed_issues=""
-                from_mirror=1
                 # The mirror can lag GitHub by up to GITHUB_CMINDER_MAX_STALE_SECS: a merge
                 # GitHub has but the mirror has not synced yet carries an update time
                 # older than a wall-clock cursor, so it would never be returned. Cap
-                # the next cursor at the older sync time (minus the overlap).
+                # the next cursor at the older sync time (minus the overlap). No
+                # usable sync time = no safe cap = use gh for this pass.
                 local ok_epoch sync_ok
                 for sync_ok in "$(jq -r '.sync.lastOkAt // ""' <<< "$m_pr")" "$(jq -r '.sync.lastOkAt // ""' <<< "$m_is")"; do
                     ok_epoch="$(date -d "$sync_ok" +%s 2>/dev/null)" || ok_epoch=""
-                    [ -n "$ok_epoch" ] || continue
+                    if [ -z "$ok_epoch" ]; then mirror_cap=""; break; fi
                     if [ -z "$mirror_cap" ] || [ "$ok_epoch" -lt "$mirror_cap" ]; then mirror_cap="$ok_epoch"; fi
                 done
+                if [ -z "$mirror_cap" ]; then
+                    github_source_note fallback "reason=no_sync_time"
+                else
+                    merged_prs="$(jq -r '.refs[] | "\(.number)\t\(.title)\t\(.branch // "")"' <<< "$m_pr" 2>/dev/null)" || merged_prs=""
+                    closed_issues="$(jq -r '.refs[] | "\(.number)\t\(.title)"' <<< "$m_is" 2>/dev/null)" || closed_issues=""
+                    from_mirror=1
+                fi
             fi
         fi
     fi
@@ -7329,7 +7416,8 @@ reconcile_missing_outcome() {
 # the #129 convention" case the backstop exists for.
 #
 # pr_created_at: only ever passed by pr_poll_pass (already has it from its
-# one `gh pr list` call, so no extra round-trip). issue #475: right before
+# one `gh pr list` call, so no extra round-trip; empty in GITHUB_SOURCE=cminder
+# mode when the mirror lacks it, and then read with gh from <pr_number>, arg 5, passed in mirror mode only). issue #475: right before
 # we'd synthesize that per-issue key, check whether the CURRENT processing/
 # brief was claimed after this PR already existed — a coordinator-queued
 # follow-up brief against an already-open PR (fix a merge conflict, etc.),
@@ -7347,8 +7435,9 @@ reconcile_missing_outcome() {
 # completed task's claim is gone too) — the "unclaimed" scan below and
 # the fast-path re-entry check just above it both key off the *.check.json
 # terminal state instead, which IS permanent.
+declare -gA PR_CREATED_AT_CACHE=()   # issue #1210: pr -> real creation time read via gh
 maybe_run_check() {
-    local wt_dir="$1" issue="$2" task_id="${3:-}" pr_created_at="${4:-}"
+    local wt_dir="$1" issue="$2" task_id="${3:-}" pr_created_at="${4:-}" pr_number="${5:-}"
     local status_dir="$wt_dir/.swarm/tasks/status"
     mkdir -p "$status_dir" 2>/dev/null || return 0
 
@@ -7384,6 +7473,19 @@ maybe_run_check() {
             break
         done
         shopt -u nullglob
+        # issue #1210: the mirror has no PR creation time, and the follow-up guard
+        # below must not run on a stand-in (a late updatedAtGh would make a
+        # follow-up brief look older than the PR and fire a check on unfinished
+        # work). Read the real time with gh, only here where the decision is made
+        # (cached: it never changes); unreadable -> skip the check this pass.
+        if [ -z "$unclaimed" ] && [ "$any_status" = "0" ] && [ -z "$pr_created_at" ] && [ -n "$pr_number" ]; then
+            pr_created_at="${PR_CREATED_AT_CACHE[$pr_number]:-}"
+            if [ -z "$pr_created_at" ]; then
+                pr_created_at="$(cd "$PROJECT_DIR" && gh pr view "$pr_number" --json createdAt --jq '.createdAt // ""' 2>/dev/null </dev/null)" || pr_created_at=""
+                [ -z "$pr_created_at" ] || PR_CREATED_AT_CACHE[$pr_number]="$pr_created_at"
+            fi
+            [ -n "$pr_created_at" ] || return 0
+        fi
         if [ -n "$unclaimed" ]; then
             task_id="$unclaimed"
         elif [ "$any_status" = "1" ]; then

@@ -23,9 +23,11 @@ WATCH="$SCRIPT_DIR/../scripts/coordinator-watch.sh"
 . "$SCRIPT_DIR/../scripts/_ci-fallback.sh"
 # The watcher passes the shared ci_real def (CI_ROLLUP_DROP_LIVENESS_JQ, #536)
 # glued in front of its own filter; rebuild the same program here.
-FILTER="$(sed -n "/--jq \"\$CI_ROLLUP_DROP_LIVENESS_JQ\"'def ci:/,/\.\[\] | \"\\\\(\.number)/p" "$WATCH" \
-    | sed "1s/^ *--jq \"\$CI_ROLLUP_DROP_LIVENESS_JQ\"'//; \$s/' 2>\/dev\/null)\$//")"
-[ -z "$FILTER" ] || FILTER="$CI_ROLLUP_DROP_LIVENESS_JQ$FILTER"
+# issue #1210: the `def ci` reducer lives in pr_ci_jq (shared with the per-PR
+# mirror-mode read); the row-building tail is still inline in pr_open_details_load.
+eval "$(sed -n '/^pr_ci_jq() {/,/^}/p' "$WATCH")"
+TAIL="$(sed -n "/^ *\.\[\] | \"\\\\(\.number)/p" "$WATCH" | sed "s/^ *//; s/' 2>\/dev\/null)\$//" | sed -n 1p)"
+[ -z "$TAIL" ] || FILTER="$CI_ROLLUP_DROP_LIVENESS_JQ$(pr_ci_jq)"$'\n'"$TAIL"
 [ -n "$FILTER" ] || red "could not extract the ci jq filter from $WATCH"
 
 run_case() {

@@ -118,11 +118,3 @@ github_refs_fetch() {
     github_source_note hit "kind=$kind state=$state"
     return 0
 }
-
-# github_ci_map: jq fragment mapping the mirror's ciStatus to pass|fail|pending|none.
-# shellcheck disable=SC2034  # used by coordinator-watch.sh
-GITHUB_CI_MAP_JQ='def ci: ((.ciStatus // "") | ascii_upcase) as $s
-    | if $s == "SUCCESS" then "pass"
-      elif $s == "FAILURE" or $s == "ERROR" then "fail"
-      elif $s == "PENDING" or $s == "EXPECTED" then "pending"
-      else "none" end;'
