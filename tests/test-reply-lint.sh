@@ -33,6 +33,11 @@ check "A13 'Start the load (command above)': backref + no-command" "backref,no-c
 check "forward pointer 'run the command below' + fence: clean" "" "$(rules "$FX/clean-command-below.txt")"
 check "quiet reply 'details in .swarm/needs-you.md': backref" "backref" "$(rules "$FX/incident-quiet-pointer.txt")"
 check "'same as in my last message': flagged" "backref,no-command" "$(rules "$FX/incident-last-message.txt")"
+# issue #1223: backref ignores phrases quoted from another message
+check "quoted \"as before\" (straight): no backref" "" "$(printf 'The hook matched the words "as before".\n' | "$LINT" --only backref | paste -sd, -)"
+check "quoted “as before” (curly): no backref" "" "$(printf 'The hook matched the words “as before”.\n' | "$LINT" --only backref | paste -sd, -)"
+check "unquoted 'as before': still backref" "backref" "$(printf 'It failed for the same reason as before.\n' | "$LINT" --only backref | cut -d: -f1 | paste -sd, -)"
+check "quoted plus unquoted phrase: still backref" "backref" "$(printf 'The words "as before" appear, but it is as before.\n' | "$LINT" --only backref | cut -d: -f1 | paste -sd, -)"
 check "#801 fixture (Nothing needed + Do now): two-endings" "two-endings" "$(rules "$FX/incident-contradictory-ending.txt")"
 check "a rendered list with a fenced command is clean" "" "$(rules "$FX/clean-render.txt")"
 check "'Nothing to do.' alone is clean" "" "$(rules "$FX/clean-nothing.txt")"

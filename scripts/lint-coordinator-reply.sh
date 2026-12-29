@@ -238,7 +238,10 @@ BEGIN {
         next
     }
     if (infence) { if (item != "") item = item "\n" line; next }
-    if (l ~ back) hits[++n] = "backref: " line
+    # issue #1223: a phrase quoted in "straight" or curly double quotes is being discussed, not used.
+    # Curly quotes are folded to straight first (byte-wise, so it works in mawk too).
+    lq = l; gsub(/“|”/, "\"", lq); gsub(/"[^"]*"/, " ", lq)
+    if (lq ~ back) hits[++n] = "backref: " line
     if (line ~ /^[[:space:]]*[0-9]+[.)][[:space:]]/ && !bl++) hits[++n] = "bare-list: " line
     if (line ~ /^[[:space:]]*-[[:space:]]+\*\*([A-Za-z][0-9]+|[a-z]*[0-9]+[a-z]+)\*\*/ || l ~ pend) {
         flush_item(); item = line; first = line; ispend = (l ~ pend)
