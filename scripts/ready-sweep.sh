@@ -70,7 +70,7 @@ CI_HOLD_GREEN="$(jq -r "$CI_ROLLUP_DROP_LIVENESS_JQ"'.[]
   | (.statusCheckRollup // []
      | ci_real
      | group_by((.workflowName // "") + "\u0000" + (.name // .context // ""))
-     | map(max_by(.completedAt // .startedAt // .createdAt // ""))) as $r
+     | map(max_by([((.status // "COMPLETED") != "COMPLETED"), (.completedAt // .startedAt // .createdAt // "")]))) as $r
   | select(($r | length) > 0 and all($r[]; ((.status // "COMPLETED") == "COMPLETED")
         and (((.conclusion // .state // "") | test("^(SUCCESS|NEUTRAL|SKIPPED)$")))))
   | "\(.number) ci-hold-green \(.headRefOid // "nohead")"' <<<"$DRAFTS")"
@@ -130,7 +130,7 @@ jq -r "$CI_ROLLUP_DROP_LIVENESS_JQ"'.[]
   | (.statusCheckRollup // []
      | ci_real  # the swarm/worker liveness status is not CI (#536)
      | group_by((.workflowName // "") + "\u0000" + (.name // .context // ""))
-     | map(max_by(.completedAt // .startedAt // .createdAt // ""))) as $r
+     | map(max_by([((.status // "COMPLETED") != "COMPLETED"), (.completedAt // .startedAt // .createdAt // "")]))) as $r
   | select(($r | length) > 0 and all($r[]; ((.status // "COMPLETED") == "COMPLETED")
         and (((.conclusion // .state // "") | test("^(SUCCESS|NEUTRAL|SKIPPED)$")))))
   | "#\(.number) parked-green: banner-less draft, green CI (risk=\((.body // "") | (capture("BLIND_MERGE_RISK: (?<r>low|medium|high)").r) // "unknown"), issue=\((.headRefName // "") | (capture("issue-(?<i>[0-9]+)").i) // "none"), sha=\(.headRefOid // "unknown"))"' <<<"$DRAFTS"

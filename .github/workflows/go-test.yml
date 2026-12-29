@@ -1,0 +1,46 @@
+name: go-test
+
+"on":
+  pull_request:
+    paths:
+      - "go.mod"
+      - "go.sum"
+      - "cmd/**"
+      - "internal/**"
+      - ".github/workflows/go-test.yml"
+  push:
+    branches: [master]
+    paths:
+      - "go.mod"
+      - "go.sum"
+      - "cmd/**"
+      - "internal/**"
+      - ".github/workflows/go-test.yml"
+
+concurrency:
+  group: go-test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go-test:
+    name: go vet + go test -race
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test -race
+        run: go test -race -count=1 ./...
+
+      - name: build swarmd & swarm binaries
+        run: |
+          go build -o /tmp/ci-swarmd ./cmd/swarmd
+          go build -o /tmp/ci-swarm  ./cmd/swarm
+          rm -f /tmp/ci-swarmd /tmp/ci-swarm
