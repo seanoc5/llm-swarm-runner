@@ -615,6 +615,8 @@ check "llm-start.sh does no COORD_MODE tmux-env sync" "none" "$got"
 # Auto-compact never injects /compact into the conversation session.
 heading "auto-compact"
 log_event() { echo "$*" >> "$T/ev.log"; }
+# maybe_auto_compact calls log_skip (issue #1144); stub it to log unconditionally (dedupe is covered by test-log-skip.sh).
+log_skip() { local c="$1"; shift 2; log_event "$c" "$*"; }
 eval "$(sed -n "/^coord_split_active() {/,/^}/p" "$ROOT/scripts/coordinator-watch.sh")"
 eval "$(sed -n "/^maybe_auto_compact() {/,/^    fi$/p" "$ROOT/scripts/coordinator-watch.sh")
     return 99
