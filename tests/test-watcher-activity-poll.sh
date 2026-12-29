@@ -1123,7 +1123,7 @@ heading "Test 6: a debounced activity finding is retried on a later tick, not lo
 # activity_worktree_still_live/on_activity/coord_inbox_write on top of the
 # log_event already extracted for Test 5 above, and drives it directly
 # (not through the daemon) so the debounce timing is exact.
-for fn in swarm_already_reaped activity_worktree_still_live activity_poll_pass on_activity; do
+for fn in swarm_already_reaped swarm_self_merged activity_worktree_still_live activity_poll_pass on_activity; do
     body="$(extract_fn "$fn")"
     [ -n "$body" ] || red "could not extract function '$fn' from $WATCH — has it been renamed?"
     eval "$body"
@@ -1239,6 +1239,33 @@ grep -l 'PR #5000 merged' $FILES >/dev/null 2>&1 \
 [ "$LAST_ACTIVITY_POLL_TS" != "$CURSOR_BEFORE" ] \
     || red "cursor should have advanced past PR 5000's window once it was actually announced"
 green "the same item is retried and recorded once the inbox write succeeds, and the cursor advances only now — a write failure didn't lose it either"
+
+# ============================================================================
+heading "Test 2c: a PR the swarm merged itself (merge.done pr=42 issue=41) is not announced; a PR without that event still is (issue #1166)"
+# ============================================================================
+: > "$WAKE_LOG"
+: > "$EVENTS_LOG"
+rm -rf "$INBOX_DIR"
+printf '42\tSwarm merged this\tfix/issue-41\n43\tMerged in the web UI\tweb-branch\n' > "$PR_FIXTURE"
+printf '41\tSwarm merged this\n' > "$ISSUE_FIXTURE"
+
+start_watcher "$TEST_DIR/watch-2c.log" 1
+printf '%s  %-15s %s\n' "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" "merge.done" \
+    "pr=42 issue=41 mode=manual" >> "$EVENTS_LOG"
+sleep 3
+stop_watcher
+
+FILES="$(inbox_files)"
+[ -n "$FILES" ] || red "PR 43 (no merge.done) was never announced"
+grep -l 'PR #43 merged' $FILES >/dev/null 2>&1 || red "inbox entry missing PR #43 (merged without swarm-merge.sh)"
+grep -l 'PR #42 merged' $FILES >/dev/null 2>&1 && red "PR #42 was announced despite merge.done pr=42"
+grep -l 'Issue #41 closed' $FILES >/dev/null 2>&1 && red "issue #41 was announced despite merge.done issue=41"
+green "self-merged PR 42 and issue 41 are suppressed; PR 43 is still announced"
+grep -q 'watch.activity_poll .*reason=skipped_self_merged pr=42 issue=41' "$EVENTS_LOG" \
+    || red "expected skipped_self_merged pr=42 issue=41 in events.log"
+grep -q 'watch.activity_poll .*reason=skipped_self_merged issue=41$' "$EVENTS_LOG" \
+    || red "expected skipped_self_merged issue=41 in events.log"
+green "events.log records reason=skipped_self_merged for the PR and the issue"
 
 echo
 green "All activity-poll tests passed."
