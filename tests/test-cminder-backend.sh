@@ -45,7 +45,7 @@ case "$*" in
     *"/complete"*)    echo '{"id":42,"status":"DONE"}' ;;
     *"/comments"*)    echo "curl: (22) The requested URL returned error: 404" >&2; exit 22 ;;  # no such endpoint (#1212)
     *"-X PATCH"*)     jq -c --slurpfile o "$CALLS.item" '{id: 42, fields: (.fields // $o[0].fields), notes: (.notes // $o[0].notes)}' <<<"$body" | tee "$CALLS.item.new"; mv "$CALLS.item.new" "$CALLS.item" ;;
-    *"-X GET"*)       [ "${GETFAIL:-0}" = 1 ] && exit 22; cat "$CALLS.item" ;;
+    *"-X GET"*)       [ "${GETFAIL:-0}" = 1 ] && exit 22; [ "${BADFIELDS:-0}" = 1 ] && { jq -c '.fields = "garbled"' "$CALLS.item"; exit 0; }; cat "$CALLS.item" ;;
     *"/api/items"*)   jq -c '{id: 42, fields: .fields, notes: null}' <<<"$body" > "$CALLS.item"; echo '{"id":42}' ;;
 esac
 EOF
@@ -148,15 +148,26 @@ check "...and dedupes follow-ups" "2" "$(jq -r '.followups | length' "$H/.swarm/
 "$NY" done N1 --project "$H" 2>"$T/err"
 check "late done with no flags changes nothing and calls nothing" "0" "$(wc -l < "$CALLS")"
 check "...and says already done" "1" "$(grep -c 'already done' "$T/err")"
-# GET fails: no fields PATCH (it could erase fields); a notes-only PATCH still goes out
+# GET fails: nothing is sent (the existing notes are unknown, a PATCH would overwrite them)
 G="$T/g"; mkdir -p "$G/.swarm"
 "$NY" add --check-source operator --background "$BG" --project "$G" --title "Keep fields" --do 'Say `keep`' >/dev/null
+jq -c '.notes = "old notes"' "$CALLS.item" > "$CALLS.item.new" && mv "$CALLS.item.new" "$CALLS.item"
 : > "$CALLS"
 GETFAIL=1 "$NY" done N1 --resolution "kept" --project "$G" 2>"$T/err"
-check "GET failure: only a notes PATCH is sent" "notes" "$(grep PATCH "$CALLS" | cut -f2 | jq -r 'keys | join(",")')"
+check "GET failure: no PATCH is sent" "0" "$(grep -c PATCH "$CALLS" || true)"
+check "GET failure: the existing notes are unchanged" "old notes" "$(jq -r .notes "$CALLS.item")"
 check "GET failure: the fields on the server are untouched" "Keep fields|Say \`keep\`" "$(jq -r '.fields | [.problem, .do] | join("|")' "$CALLS.item")"
-check "GET failure: the outcome is still in notes" "1" "$(jq -r .notes "$CALLS.item" | grep -c 'Resolution: kept')"
-check "GET failure: warns" "1" "$(grep -c 'fields were left alone' "$T/err")"
+check "GET failure: warns that the outcome was not recorded" "1" "$(grep -c 'NOT recorded' "$T/err")"
+# GET works but fields are unreadable: notes-only PATCH appends to the old notes
+G2="$T/g2"; mkdir -p "$G2/.swarm"
+"$NY" add --check-source operator --background "$BG" --project "$G2" --title "Bad fields" --do 'Say `bad`' >/dev/null
+jq -c '.notes = "old notes"' "$CALLS.item" > "$CALLS.item.new" && mv "$CALLS.item.new" "$CALLS.item"
+: > "$CALLS"
+BADFIELDS=1 "$NY" done N1 --resolution "kept2" --project "$G2" 2>"$T/err"
+check "unreadable fields: only a notes PATCH is sent" "notes" "$(grep PATCH "$CALLS" | cut -f2 | jq -r 'keys | join(",")')"
+check "unreadable fields: old notes are kept" "1" "$(jq -r .notes "$CALLS.item" | grep -c '^old notes')"
+check "unreadable fields: the closing block is appended" "1" "$(jq -r .notes "$CALLS.item" | grep -c 'Resolution: kept2')"
+check "unreadable fields: fields on the server untouched" "Bad fields" "$(jq -r '.fields.problem' "$CALLS.item")"
 FAIL=1 "$NY" add --check-source operator --background "$BG" --project "$C" --title "Outage item" --do 'run `x`' >/dev/null 2>"$T/err" && ec=0 || ec=$?
 check "an outage does not fail add" "0" "$ec"
 check "...it warns" "1" "$(grep -c 'corpusminder filing failed' "$T/err")"

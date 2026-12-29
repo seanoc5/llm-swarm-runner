@@ -509,8 +509,10 @@ case "$cmd" in
                     # corpusminder has no comments endpoint (issue #1212), so the closing outcome is
                     # appended to the item's notes. The PATCH shape for fields is a guess: if the server
                     # replaces fields instead of merging, sending only resolution/followups would erase
-                    # swarm/problem/do. So GET the item, merge locally and send every field back; with no
-                    # readable fields, PATCH notes alone (a partial PATCH of notes keeps everything else).
+                    # swarm/problem/do. So GET the item, merge locally and send every field back. If the
+                    # item is readable but its fields are not an object, PATCH notes alone (existing notes
+                    # are known and get appended to). If the GET fails or returns no item, the existing
+                    # notes are unknown and a PATCH would overwrite them, so send nothing and warn.
                     cur="$(cm_api GET "/api/items/$cmid" 2>/dev/null)" || cur=""
                     closing="$(jq -r --arg l "$label" '"Closed " + $l + "."
                         + (if .resolution != "" then "\nResolution: " + .resolution else "" end)
@@ -518,13 +520,17 @@ case "$cmd" in
                     merged="$(jq -c --argjson o "$outcome" --arg c "$closing" 'select((.fields? | type) == "object")
                         | {fields: (.fields + ({resolution: $o.resolution, followups: ($o.followups | join("\n"))} | with_entries(select(.value != ""))))}
                           + {notes: ((.notes // "") | if . == "" then $c else . + "\n\n" + $c end)}' <<<"$cur" 2>/dev/null)" || merged=""
-                    if [ -z "$merged" ]; then
-                        echo "needs-you.sh: could not read corpusminder item $cmid, so its fields were left alone; the outcome goes in its notes only ($label)" >&2
+                    if [ -z "$merged" ] && jq -e 'type == "object" and (has("id") or has("fields"))' <<<"$cur" >/dev/null 2>&1; then
+                        echo "needs-you.sh: corpusminder item $cmid has unreadable fields, so they were left alone; the outcome goes in its notes only ($label)" >&2
                         merged="$(jq -nc --arg c "$closing" --arg n "$(jq -r '.notes // empty' <<<"$cur" 2>/dev/null)" \
                             '{notes: (if $n == "" then $c else $n + "\n\n" + $c end)}')"
                     fi
-                    cm_api PATCH "/api/items/$cmid" "$merged" >/dev/null 2>&1 \
-                        || echo "needs-you.sh: could not record the outcome on corpusminder item $cmid for $label; add it there by hand" >&2
+                    if [ -z "$merged" ]; then
+                        echo "needs-you.sh: could not read corpusminder item $cmid, so its outcome was NOT recorded (a write would overwrite notes I could not see); add it by hand on item $cmid for $label: $(jq -r '.resolution' <<<"$outcome")" >&2
+                    else
+                        cm_api PATCH "/api/items/$cmid" "$merged" >/dev/null 2>&1 \
+                            || echo "needs-you.sh: could not record the outcome on corpusminder item $cmid for $label; add it there by hand" >&2
+                    fi
                 fi
                 [ "$already_closed" = 1 ] || cm_api POST "/api/items/$cmid/complete" >/dev/null 2>&1 \
                     || echo "needs-you.sh: could not complete corpusminder item $cmid for $label; close it there by hand" >&2
