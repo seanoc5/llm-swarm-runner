@@ -506,22 +506,25 @@ case "$cmd" in
             if [ -n "$cmid" ]; then
                 outcome="$(jq -c --arg l "$label" 'select(.label == $l) | {resolution: (.resolution // ""), followups: (.followups // [])}' "$store")"
                 if [ "$(jq -r '(.resolution != "") or (.followups | length > 0)' <<<"$outcome")" = true ]; then
-                    # The PATCH shape is a guess: if the server replaces fields instead of merging,
-                    # sending only resolution/followups would erase swarm/problem/do. So GET the item,
-                    # merge locally and send every field back; no readable fields = comment only.
+                    # corpusminder has no comments endpoint (issue #1212), so the closing outcome is
+                    # appended to the item's notes. The PATCH shape for fields is a guess: if the server
+                    # replaces fields instead of merging, sending only resolution/followups would erase
+                    # swarm/problem/do. So GET the item, merge locally and send every field back; with no
+                    # readable fields, PATCH notes alone (a partial PATCH of notes keeps everything else).
                     cur="$(cm_api GET "/api/items/$cmid" 2>/dev/null)" || cur=""
-                    merged="$(jq -c --argjson o "$outcome" 'select((.fields? | type) == "object")
-                        | {fields: (.fields + ({resolution: $o.resolution, followups: ($o.followups | join("\n"))} | with_entries(select(.value != ""))))}' <<<"$cur" 2>/dev/null)" || merged=""
-                    if [ -n "$merged" ]; then
-                        cm_api PATCH "/api/items/$cmid" "$merged" >/dev/null 2>&1 \
-                            || echo "needs-you.sh: could not record the outcome on corpusminder item $cmid for $label; add it there by hand" >&2
-                    else
-                        echo "needs-you.sh: could not read corpusminder item $cmid, so its fields were left alone; the outcome goes in a comment only ($label)" >&2
-                    fi
-                    cm_api POST "/api/items/$cmid/comments" "$(jq -c --arg l "$label" '{body: ("Closed " + $l + "."
+                    closing="$(jq -r --arg l "$label" '"Closed " + $l + "."
                         + (if .resolution != "" then "\nResolution: " + .resolution else "" end)
-                        + (if (.followups | length) > 0 then "\nFollow-ups:\n" + (.followups | map("- " + .) | join("\n")) else "" end))}' <<<"$outcome")" >/dev/null 2>&1 \
-                        || echo "needs-you.sh: could not comment the outcome on corpusminder item $cmid for $label" >&2
+                        + (if (.followups | length) > 0 then "\nFollow-ups:\n" + (.followups | map("- " + .) | join("\n")) else "" end)' <<<"$outcome")"
+                    merged="$(jq -c --argjson o "$outcome" --arg c "$closing" 'select((.fields? | type) == "object")
+                        | {fields: (.fields + ({resolution: $o.resolution, followups: ($o.followups | join("\n"))} | with_entries(select(.value != ""))))}
+                          + {notes: ((.notes // "") | if . == "" then $c else . + "\n\n" + $c end)}' <<<"$cur" 2>/dev/null)" || merged=""
+                    if [ -z "$merged" ]; then
+                        echo "needs-you.sh: could not read corpusminder item $cmid, so its fields were left alone; the outcome goes in its notes only ($label)" >&2
+                        merged="$(jq -nc --arg c "$closing" --arg n "$(jq -r '.notes // empty' <<<"$cur" 2>/dev/null)" \
+                            '{notes: (if $n == "" then $c else $n + "\n\n" + $c end)}')"
+                    fi
+                    cm_api PATCH "/api/items/$cmid" "$merged" >/dev/null 2>&1 \
+                        || echo "needs-you.sh: could not record the outcome on corpusminder item $cmid for $label; add it there by hand" >&2
                 fi
                 [ "$already_closed" = 1 ] || cm_api POST "/api/items/$cmid/complete" >/dev/null 2>&1 \
                     || echo "needs-you.sh: could not complete corpusminder item $cmid for $label; close it there by hand" >&2

@@ -43,10 +43,10 @@ printf '%s\t%s\n' "$*" "$body" >> "$CALLS"
 # Item 42 is stateful and its PATCH REPLACES fields (the worst case, issue #1172).
 case "$*" in
     *"/complete"*)    echo '{"id":42,"status":"DONE"}' ;;
-    *"/comments"*)    echo '{"id":1}' ;;
-    *"-X PATCH"*)     jq -c '{id: 42, fields: .fields}' <<<"$body" | tee "$CALLS.item" ;;
+    *"/comments"*)    echo "curl: (22) The requested URL returned error: 404" >&2; exit 22 ;;  # no such endpoint (#1212)
+    *"-X PATCH"*)     jq -c --slurpfile o "$CALLS.item" '{id: 42, fields: (.fields // $o[0].fields), notes: (.notes // $o[0].notes)}' <<<"$body" | tee "$CALLS.item.new"; mv "$CALLS.item.new" "$CALLS.item" ;;
     *"-X GET"*)       [ "${GETFAIL:-0}" = 1 ] && exit 22; cat "$CALLS.item" ;;
-    *"/api/items"*)   jq -c '{id: 42, fields: .fields}' <<<"$body" > "$CALLS.item"; echo '{"id":42}' ;;
+    *"/api/items"*)   jq -c '{id: 42, fields: .fields, notes: null}' <<<"$body" > "$CALLS.item"; echo '{"id":42}' ;;
 esac
 EOF
 chmod +x "$T/bin/curl"
@@ -121,7 +121,8 @@ check "done stores the resolution" "accept all 10" "$(jq -r .resolution "$E/.swa
 check "done stores both follow-ups" "2" "$(jq -r '.followups | length' "$E/.swarm/needs-you.jsonl")"
 check "PATCH carries resolution and followups in fields" "accept all 10|2" "$(grep -P 'PATCH .*cm.test/api/items/42\t' "$CALLS" | cut -f2 | jq -r '.fields | [.resolution, (.followups | split("\n") | length)] | join("|")')"
 check "the replacing PATCH kept swarm/problem/do (issue #1172)" "Accept guidance|Say \`accept\`|accept all 10" "$(jq -r '.fields | [.problem, .do, .resolution] | join("|")' "$CALLS.item")"
-check "a comment is posted with the follow-up URL" "1" "$(grep 'POST .*cm.test/api/items/42/comments' "$CALLS" | cut -f2 | jq -r .body | grep -c 'issues/213' || true)"
+check "the notes carry the follow-up URL (issue #1212)" "1" "$(jq -r .notes "$CALLS.item" | grep -c 'issues/213' || true)"
+check "no call goes to the nonexistent comments endpoint" "0" "$(grep -c '/comments' "$CALLS" || true)"
 "$NY" find n1 --project "$E" > "$T/find.out"
 check "find shows the resolution" "1" "$(grep -c 'Resolution: accept all 10' "$T/find.out")"
 check "find shows a follow-up" "1" "$(grep -c 'issues/213' "$T/find.out")"
@@ -137,7 +138,7 @@ check "late done stores the resolution on the closed item" "ship it" "$(jq -r .r
 check "late done stores the follow-up" "https://github.com/o/ui/issues/300" "$(jq -r '.followups | join(",")' "$H/.swarm/needs-you.jsonl")"
 check "late done keeps the original close time" "$closed_at" "$(jq -r .closed "$H/.swarm/needs-you.jsonl")"
 check "late done PATCHes the outcome with fields kept" "ship it|Late answer" "$(grep -P 'PATCH .*cm.test/api/items/42\t' "$CALLS" | cut -f2 | jq -r '.fields | [.resolution, .problem] | join("|")')"
-check "late done posts the comment" "1" "$(grep -c 'POST .*cm.test/api/items/42/comments' "$CALLS")"
+check "late done writes the outcome to notes" "1" "$(jq -r .notes "$CALLS.item" | grep -c 'Resolution: ship it')"
 check "late done does not complete the item twice" "0" "$(grep -c '/complete' "$CALLS" || true)"
 "$NY" done n1 --resolution "other answer" --followup https://github.com/o/ui/issues/300 --followup https://github.com/o/ui/pull/301 --project "$H" 2>"$T/err"
 check "second late done keeps the old resolution" "ship it" "$(jq -r .resolution "$H/.swarm/needs-you.jsonl")"
@@ -147,14 +148,14 @@ check "...and dedupes follow-ups" "2" "$(jq -r '.followups | length' "$H/.swarm/
 "$NY" done N1 --project "$H" 2>"$T/err"
 check "late done with no flags changes nothing and calls nothing" "0" "$(wc -l < "$CALLS")"
 check "...and says already done" "1" "$(grep -c 'already done' "$T/err")"
-# GET fails: no PATCH at all (it could erase fields); the comment still goes out
+# GET fails: no fields PATCH (it could erase fields); a notes-only PATCH still goes out
 G="$T/g"; mkdir -p "$G/.swarm"
 "$NY" add --check-source operator --background "$BG" --project "$G" --title "Keep fields" --do 'Say `keep`' >/dev/null
 : > "$CALLS"
 GETFAIL=1 "$NY" done N1 --resolution "kept" --project "$G" 2>"$T/err"
-check "GET failure: no PATCH is sent" "0" "$(grep -c 'PATCH' "$CALLS" || true)"
+check "GET failure: only a notes PATCH is sent" "notes" "$(grep PATCH "$CALLS" | cut -f2 | jq -r 'keys | join(",")')"
 check "GET failure: the fields on the server are untouched" "Keep fields|Say \`keep\`" "$(jq -r '.fields | [.problem, .do] | join("|")' "$CALLS.item")"
-check "GET failure: the comment is still posted" "1" "$(grep -c 'POST .*cm.test/api/items/42/comments' "$CALLS")"
+check "GET failure: the outcome is still in notes" "1" "$(jq -r .notes "$CALLS.item" | grep -c 'Resolution: kept')"
 check "GET failure: warns" "1" "$(grep -c 'fields were left alone' "$T/err")"
 FAIL=1 "$NY" add --check-source operator --background "$BG" --project "$C" --title "Outage item" --do 'run `x`' >/dev/null 2>"$T/err" && ec=0 || ec=$?
 check "an outage does not fail add" "0" "$ec"
