@@ -80,6 +80,7 @@ reset() { : > "$CURL_LOG"; : > "$GH_LOG"; : > "$P/.swarm/events.log"; rm -rf "$P
 # shellcheck disable=SC1090
 eval "$(sed -n '/^pr_ci_jq() {/,/^}/p; /^pr_ci_read_gh() {/,/^}/p; /^conflict_brief_pass_one() {/,/^}/p; /^sidelined_ci_failing_note() {/,/^}/p; /^pr_body_fill() {/,/^}/p; /^pr_open_details_load() {/,/^}/p; /^pr_risk_glyph() {/,/^}/p; /^pr_ci_state() {/,/^}/p; /^pr_poll_pass() {/,/^}/p; /^activity_poll_pass() {/,/^}/p; /^blocked_pr_sweep_pass() {/,/^}/p; /^log_event() {/,/^}/p; /^log_skip() {/,/^}/p; /^pr_flag_apply() {/,/^}/p' "$WATCH")"
 eval "$(sed -n '/^maybe_run_check() {/,/^}/p' "$WATCH" | sed '1s/maybe_run_check/real_maybe_run_check/')"
+eval "$(sed -n '/^pr_ci_green_note() {/,/^}/p' "$WATCH" | sed '1s/pr_ci_green_note/real_pr_ci_green_note/')"
 . "$ROOT/scripts/_checkout-staleness.sh"
 . "$ROOT/scripts/_github-source.sh"
 PROJECT_DIR="$P"; WORKSPACE="$T"; EVENTS_LOG="$P/.swarm/events.log"; DRY_RUN=0
@@ -270,6 +271,18 @@ check "pending refresh picks up the finished result" pass "${PR_CI_CACHE[901]}"
 PR_CI_AT[901]=$(( $(date +%s) - 4000 )); reset; load
 check "a resolved (non-pending) PR is never polled on a timer" 0 "$(gh_calls)"
 
+# A1: none and fail are re-read on the same timer (the mirror signal can stay
+# PENDING/FAILURE while the real checks turn green); only pass rests on the signal
+for was in none fail; do
+    fresh_ci; echo "$was" > "$FIX/ci-901.out"; open901 PENDING; load
+    check "A1: $was result cached" "$was" "${PR_CI_CACHE[901]}"
+    reset; echo pass > "$FIX/ci-901.out"; load
+    check "A1: $was, within the refresh window: no gh read" 0 "$(gh_calls)"
+    PR_CI_AT[901]=$(( $(date +%s) - 400 )); reset; load
+    check "A1: $was past PR_CI_PENDING_REFRESH_SECS: one gh read (signal unchanged)" 1 "$(gh_calls)"
+    check "A1: $was then pass: the PR turns green" pass "${PR_CI_CACHE[901]}"
+done
+
 # gh failure: never guess pass/fail; keep the last result, retry next pass
 fresh_ci; rm -f "$FIX/ci-901.out"; open901 SUCCESS; load
 check "first read fails: unknown stays pending (not mirror SUCCESS)" pending "${PR_CI_CACHE[901]}"
@@ -352,5 +365,25 @@ printf '%s' '{"body":"plain","baseRefName":"master"}' > "$FIX/view-901.json"
 sidelined_ci_failing_note 77 901 false "$WT"
 check "readable body: the note is written" 1 "$(grep -c '^inbox' "$NOTES" || true)"
 green "A4: body-read failure skips the note"
+
+# ── 11. A2: an already-noted PR costs no gh read ─────────────────────────────
+H901=aaaaaaa1111111111111111111111111111111aa
+fresh_ci; echo fail > "$FIX/ci-901.out"; mirror PR OPEN 30 false true "$CONF_FAIL"; load
+printf '%s' '{"body":"plain","baseRefName":"master"}' > "$FIX/view-901.json"
+SIDELINED_CI_NOTED=([901]="$H901"); reset
+sidelined_ci_failing_note 77 901 false "$WT"
+check "A2: sidelined, already noted: no gh call" 0 "$(gh_calls)"
+SIDELINED_CI_NOTED=(); : > "$NOTES"; reset
+sidelined_ci_failing_note 77 901 false "$WT"
+check "A2: sidelined, not yet noted: one gh read and a note" "1 1" "$(gh_calls) $(grep -c '^inbox' "$NOTES" || true)"
+PR_CI_GREEN_NOTED_DIR="$T/green-noted"; PR_CI_GREEN_RING_DIR="$T/green-ring"; mkdir -p "$PR_CI_GREEN_NOTED_DIR"
+fresh_ci; echo pass > "$FIX/ci-901.out"; mirror PR OPEN 30 false true "$OPEN_PR"; load
+: > "$PR_CI_GREEN_NOTED_DIR/901-$H901"; reset
+real_pr_ci_green_note 77 901
+check "A2: green note already written: no gh call" 0 "$(gh_calls)"
+rm -f "$PR_CI_GREEN_NOTED_DIR/901-$H901"; : > "$NOTES"; reset
+real_pr_ci_green_note 77 901
+check "A2: green note not yet written: one gh read and a note" "1 1" "$(gh_calls) $(grep -c '^inbox' "$NOTES" || true)"
+green "A2: already-noted PRs make no gh call"
 
 echo "all github-source checks passed"

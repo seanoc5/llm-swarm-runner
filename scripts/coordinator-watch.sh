@@ -5136,8 +5136,8 @@ pr_open_details_load() {
     # pr_body_fill; label swarm-hold:coordinator/operator seeds the hold now.
     # CI is NOT taken from the mirror (its ciStatus counts swarm/worker and
     # superseded runs): the mirror value is a change signal, and a changed
-    # signal, or a pending result past PR_CI_PENDING_REFRESH_SECS, costs one gh
-    # read for that PR through the gh path's rollup logic.
+    # signal, or any non-pass result (pending, none, fail) past
+    # PR_CI_PENDING_REFRESH_SECS, costs one gh read for that PR through the gh path's rollup logic.
     if github_source_is_cminder && mirror="$(github_refs_fetch PR OPEN 200)"; then
         PR_FROM_MIRROR=1
         local now sig res need
@@ -5152,7 +5152,7 @@ pr_open_details_load() {
             need=""
             if [ "${PR_CI_SIG[$n]+x}" != x ] || [ "${PR_CI_SIG[$n]}" != "$sig" ]; then
                 need=1
-            elif [ "${PR_CI_RES[$n]:-}" = "pending" ] \
+            elif [ "${PR_CI_RES[$n]:-}" != "pass" ] \
                     && [ $((now - ${PR_CI_AT[$n]:-0})) -ge "$PR_CI_PENDING_REFRESH_SECS" ]; then
                 need=1
             fi
@@ -5262,6 +5262,12 @@ pr_comment_hold() {
 pr_ci_green_note() {
     local issue="$1" pr="$2" m h b risk mark cmd
     pr_open_details_load
+    # Cheap local dedup first, so an already-noted PR costs no gh read.
+    IFS=$'\t' read -r m h b <<< "${PR_MERGE_CACHE[$pr]:-}"
+    [[ "$h" =~ ^[0-9a-fA-F]{7,64}$ ]] || return 0
+    [ "$m" = "CONFLICTING" ] && return 0
+    mark="$PR_CI_GREEN_NOTED_DIR/$pr-$h"
+    [ ! -e "$mark" ] || return 0
     pr_body_fill "$pr" || return 0   # can't see the hold banner: no note this pass
     [ "${PR_HOLD_CACHE[$pr]:-}" = "hold" ] && return 0
     IFS=$'\t' read -r m h b <<< "${PR_MERGE_CACHE[$pr]:-}"
@@ -5368,6 +5374,9 @@ sidelined_ci_failing_note() {
         [ "${PR_CI_CACHE[$pr]:-none}" != "pass" ] || unset "SIDELINED_CI_NOTED[$pr]" 2>/dev/null
         return 0
     fi
+    # Cheap local dedup first, so an already-noted PR costs no gh read.
+    IFS=$'\t' read -r m h b <<< "${PR_MERGE_CACHE[$pr]:-}"
+    [ -n "$h" ] && [ "${SIDELINED_CI_NOTED[$pr]:-}" = "$h" ] && return 0
     pr_body_fill "$pr" || return 0   # can't see the hold banner: no note this pass
     [ "${PR_HOLD_CACHE[$pr]:-}" = "hold" ] && return 0
     IFS=$'\t' read -r m h b <<< "${PR_MERGE_CACHE[$pr]:-}"
