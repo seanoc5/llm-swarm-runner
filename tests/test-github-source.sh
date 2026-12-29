@@ -43,7 +43,7 @@ cat > "$T/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "${*:1:5}" | head -n1 >> "$GH_LOG"   # one line per call: the jq arg is multi-line
 case "$1 $2" in
-    "pr list")  # issue #1209: the open-PR snapshot (JSON, has statusCheckRollup) vs the recent-PRs TSV page
+    "pr list")  # issue #1209: the open-PR snapshot (JSON, has statusCheckRollup) vs the per-branch TSV lookup
         case "$*" in
             *statusCheckRollup*) cat "$FIX/gh-open.json" 2>/dev/null || echo '[]' ;;
             *)                   cat "$FIX/gh-pr.out" 2>/dev/null ;;
@@ -90,7 +90,8 @@ eval "$(sed -n '/^pr_ci_green_note() {/,/^}/p' "$WATCH" | sed '1s/pr_ci_green_no
 PROJECT_DIR="$P"; WORKSPACE="$T"; EVENTS_LOG="$P/.swarm/events.log"; DRY_RUN=0
 GITHUB_SOURCE_LOG_SECS=0
 CI_ROLLUP_DROP_LIVENESS_JQ='def ci_real: map(select((.context // .name // "") != "swarm/worker"));'
-declare -gA PR_RISK_CACHE=() PR_CI_CACHE=() PR_HOLD_CACHE=() PR_MERGE_CACHE=() PR_BODY_FILLED=()
+declare -gA PR_PREV_OPEN_BRANCHES=() PR_TERM_PR=() PR_BRANCH_LOOKUP_AT=() PR_RISK_CACHE=() PR_CI_CACHE=() PR_HOLD_CACHE=() PR_MERGE_CACHE=() PR_BODY_FILLED=()
+PR_BRANCH_LOOKUP_SECS=300
 declare -gA PR_CI_SIG=() PR_CI_RES=() PR_CI_AT=() PR_CREATED_AT_CACHE=() CONFLICT_BRIEF_SENT=() SIDELINED_CI_NOTED=()
 PR_CI_PENDING_REFRESH_SECS=300; CI_FAILING_RING_DIR="$T/ring"
 declare -gA ORPHAN_PR_LOGGED=() FOLLOWUP_SKIP_LOGGED=() ACTIVITY_ANNOUNCED_PR=() ACTIVITY_ANNOUNCED_ISSUE=()

@@ -123,7 +123,7 @@ cat > "$FAKE_GH" <<EOF
 #!/usr/bin/env bash
 if [ "\$1" = "pr" ] && [ "\$2" = "list" ]; then
     # issue #1209: the open-PR snapshot (JSON, asks for statusCheckRollup) is built
-    # from the OPEN rows; the recent-PRs page (--jq TSV) is every non-OPEN row.
+    # from the OPEN rows; the per-branch --head lookup (--jq TSV) is every non-OPEN row.
     case " \$* " in
         *statusCheckRollup*)
             jq -Rn '[inputs | split("\t") | select(.[1] == "OPEN") | {number: (.[2] | tonumber), headRefName: .[0], isDraft: ((.[4] // "false") == "true"),

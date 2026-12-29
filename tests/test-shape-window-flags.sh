@@ -289,7 +289,7 @@ echo '{"comments":[]}' > "$GH_PR_COMMENTS_FILE"
 : > "$GH_PR_LIST_FILE"
 : > "$GH_PR_RISK_FILE"
 # issue #1209: the watcher reads ONE open-PR snapshot (JSON, --json ...statusCheckRollup...)
-# plus, only when a live worktree has no open PR, a recent-PRs page (--jq TSV). Both are
+# plus, only when a live worktree has no open PR, a per-branch `--head` lookup (--jq TSV). Both are
 # rebuilt here from the TSV fixtures above so each test keeps writing the old shapes.
 SNAP_SH="$TEST_DIR/snap.sh"
 cat > "$SNAP_SH" <<'SNAPEOF'

@@ -5130,6 +5130,9 @@ PRCIJQ
 PR_OPEN_SNAP=""
 PR_OPEN_SNAP_AT=0
 PR_OPEN_SNAP_TTL_SECS="${PR_OPEN_SNAP_TTL_SECS:-30}"
+# issue #1209: per-branch state for pr_poll_pass's missing-branch lookups.
+declare -A PR_PREV_OPEN_BRANCHES=() PR_TERM_PR=() PR_BRANCH_LOOKUP_AT=()
+PR_BRANCH_LOOKUP_SECS="${PR_BRANCH_LOOKUP_SECS:-300}"
 pr_open_snapshot_invalidate() {
     PR_OPEN_SNAP=""
     PR_OPEN_SNAP_AT=0
@@ -5458,31 +5461,74 @@ pr_poll_pass() {
         # issue #1209: the old `gh pr list --state all --limit 500` cost 5
         # paginated GraphQL calls a minute per repo, idle or not. Now: (1) no
         # live worktree = nothing to reap or flag, so no gh call at all; (2) the
-        # shared one-page open-PR snapshot; (3) ONE small recent-PRs page, only
-        # when some live worktree's branch is not in the open list (its PR is
-        # merged/closed, or it has none yet). A terminal PR that fell out of the
-        # newest 30 is left to orphan_sweep_pass (reap-orphan-worktrees.sh).
-        local wt_issues i open_branches recent missing=0
+        # shared one-page open-PR snapshot; (3) for each live worktree whose
+        # branch is NOT in the open list, one `gh pr list --head <branch>
+        # --state all --limit 1` (the branch's own newest PR, however old, so a
+        # long-lived PR that merges after many newer ones is still seen):
+        #   - at once when the branch was in the previous poll's open list (it
+        #     just merged/closed);
+        #   - otherwise (never seen open, or the watcher just restarted) once,
+        #     then at most every PR_BRANCH_LOOKUP_SECS while it stays PR-less;
+        #   - a terminal result is kept (PR_TERM_PR) and never looked up again;
+        #   - a failed lookup is not remembered, so the next poll retries it.
+        # The orphan sweep (reap-orphan-worktrees.sh) is NOT a backstop here: it
+        # treats a worktree with a live iss-N window as in use, so a missed
+        # terminal PR would leave the slot and window flag until something else
+        # cleaned up.
+        local wt_issues i b now row lookup last
+        local -A now_open=() live_branches=()
         wt_issues="$(live_worktree_issues)"
         if [ -z "$wt_issues" ]; then
             ORPHAN_PR_LOGGED=(); FOLLOWUP_SKIP_LOGGED=()   # what the per-PR loop would have dropped
+            PR_PREV_OPEN_BRANCHES=(); PR_TERM_PR=(); PR_BRANCH_LOOKUP_AT=()
             return 0
         fi
         pr_open_snapshot || { log_event pr_poll.error "reason=gh_pr_list_failed"; return 0; }
         prs="$(jq -r '.[] | "\(.headRefName)\tOPEN\t\(.number)\t\(.createdAt)\t\(.isDraft)"' <<< "$PR_OPEN_SNAP" 2>/dev/null)" || prs=""
-        open_branches="$(jq -r '.[].headRefName' <<< "$PR_OPEN_SNAP" 2>/dev/null)" || open_branches=""
+        while IFS= read -r b; do
+            [ -z "$b" ] || now_open[$b]=1
+        done < <(jq -r '.[].headRefName' <<< "$PR_OPEN_SNAP" 2>/dev/null)
+        now="$(date +%s)"
         for i in $wt_issues; do
-            grep -qxF "fix/issue-$i" <<< "$open_branches" || { missing=1; break; }
-        done
-        if [ "$missing" = "1" ]; then
-            if recent="$(cd "$PROJECT_DIR" && gh pr list --state all --limit 30 \
-                    --json headRefName,state,number,createdAt,isDraft \
-                    --jq '.[] | select(.state != "OPEN") | "\(.headRefName)\t\(.state)\t\(.number)\t\(.createdAt)\t\(.isDraft)"' 2>/dev/null)"; then
-                [ -z "$recent" ] || prs="${prs:+$prs$'\n'}$recent"
-            else
-                log_event pr_poll.error "reason=gh_pr_list_failed recent=1"
+            b="fix/issue-$i"
+            live_branches[$b]=1
+            if [ -n "${now_open[$b]:-}" ]; then
+                unset "PR_TERM_PR[$b]" "PR_BRANCH_LOOKUP_AT[$b]"
+                continue
             fi
-        fi
+            if [ -n "${PR_TERM_PR[$b]:-}" ]; then
+                prs="${prs:+$prs$'\n'}${PR_TERM_PR[$b]}"
+                continue
+            fi
+            lookup=0
+            if [ -n "${PR_PREV_OPEN_BRANCHES[$b]:-}" ]; then
+                lookup=1
+            else
+                last="${PR_BRANCH_LOOKUP_AT[$b]:-}"
+                if [ -z "$last" ] || [ $((now - last)) -ge "$PR_BRANCH_LOOKUP_SECS" ]; then lookup=1; fi
+            fi
+            [ "$lookup" = "1" ] || continue
+            if row="$(cd "$PROJECT_DIR" && gh pr list --head "$b" --state all --limit 1 \
+                    --json headRefName,state,number,createdAt,isDraft \
+                    --jq '.[0] // empty | "\(.headRefName)\t\(.state)\t\(.number)\t\(.createdAt)\t\(.isDraft)"' 2>/dev/null)"; then
+                if [ -z "$row" ]; then
+                    PR_BRANCH_LOOKUP_AT[$b]="$now"      # no PR yet: look again in a few minutes
+                else
+                    prs="${prs:+$prs$'\n'}$row"
+                    case "$(cut -f2 <<< "$row")" in
+                        MERGED|CLOSED) PR_TERM_PR[$b]="$row"; unset "PR_BRANCH_LOOKUP_AT[$b]" ;;
+                        *) PR_BRANCH_LOOKUP_AT[$b]="$now" ;;
+                    esac
+                fi
+            else
+                log_event pr_poll.error "reason=gh_pr_list_failed branch=$b"   # not remembered: next poll retries
+            fi
+        done
+        for b in "${!PR_TERM_PR[@]}" "${!PR_BRANCH_LOOKUP_AT[@]}"; do
+            [ -n "${live_branches[$b]:-}" ] || unset "PR_TERM_PR[$b]" "PR_BRANCH_LOOKUP_AT[$b]"
+        done
+        PR_PREV_OPEN_BRANCHES=()
+        for b in "${!now_open[@]}"; do PR_PREV_OPEN_BRANCHES[$b]=1; done
     fi
     [ -n "$prs" ] || return 0
 
