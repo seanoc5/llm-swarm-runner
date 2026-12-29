@@ -107,5 +107,26 @@ grep -q '| gamma | ui | pass |' "$T/out.log" || red "clone's submodule should be
 grep -q '| alpha | plain | pass |' "$T/out.log" || red "repo without submodules should behave as before"
 green "submodule moved to pinned commit, stale file gone, no-submodule repo unchanged"
 
+heading "5: a repo whose clone cannot sync gets a NOT RUN row, exit 1 and a tracking issue"
+mkrepo delta
+git -C "$T/delta" checkout -q -- marker
+rm -f "$T/issue-open"; : > "$T/gh.log"
+cat > "$NIGHTLY_CONF" <<CONF
+$T/delta @issue-title delta tracking
+$T/delta content true
+$T/alpha plain grep -qx origin-content marker
+CONF
+run >/dev/null   # first night: populate delta's clone
+git -C "$T/clones/nightly-delta" remote set-url origin "$T/does-not-exist.git"
+: > "$T/gh.log"
+rc=$(run)
+[ "$rc" -eq 1 ] || red "unsynced repo should exit 1, rc=$rc: $(cat "$T/out.log")"
+grep -q '| delta | (all lanes) | NOT RUN: could not sync |' "$T/out.log" || red "delta needs a NOT RUN row: $(cat "$T/out.log")"
+grep -q '| delta | content |' "$T/out.log" && red "delta lanes must not run on a stale clone"
+grep -q '| alpha | plain | pass |' "$T/out.log" || red "other repos still run"
+grep -q 'issue create -R owner/delta --title delta tracking' "$T/gh.log" || red "NOT RUN should be filed: $(cat "$T/gh.log")"
+grep -q 'NOT RUN: could not sync' "$T/gh.log" || red "issue body should carry the NOT RUN row"
+green "unsynced repo reported in summary, exit code and tracking issue"
+
 echo
 green "all nightly-full-tests shape tests passed"
