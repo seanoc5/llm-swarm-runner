@@ -12,7 +12,8 @@ cleanup() {
 }
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/tmux-isolate.sh"
 trap 'cleanup; tmux_isolate_cleanup' EXIT
-mkdir -p "$PROJECT" "$TEST_DIR/bin"
+mkdir -p "$PROJECT/.swarm" "$TEST_DIR/bin"
+git -C "$PROJECT" init -q
 git -C "$PROJECT" init -q
 cat > "$TEST_DIR/bin/codex" <<'EOF'
 #!/usr/bin/env bash

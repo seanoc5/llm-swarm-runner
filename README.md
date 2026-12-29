@@ -141,8 +141,10 @@ Let the coordinator triage your backlog and provision worker agents.
 cd /opt/work/myproject
 
 # Bootstrap the coordinator (claude default; COORDINATOR_CMD=codex to use Codex)
-$LLM_SWARM_DIR/llm-start.sh "Optional initial prompt; default: run startup checklist"
+# First time in a project (no .swarm/ yet)? Add --init. Target another repo root with -C <dir>.
+$LLM_SWARM_DIR/llm-start.sh --init "Optional initial prompt; default: run startup checklist"
 ```
+The target must be a git repo root; a missing `.swarm/` without `--init`, a non-git dir or a subdirectory exits 2 before anything starts.
 This creates a dedicated `tmux` session, runs the coordinator in Window 1 with the prompt you supplied (default: survey GitHub issues + provision workers), and spawns isolated worker agents in dockerized git worktrees, one per dispatched issue.
 
 **Common CLI flags** (full list in `./llm-start.sh --help`):

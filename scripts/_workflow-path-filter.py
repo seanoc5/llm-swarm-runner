@@ -355,13 +355,29 @@ def _push_trigger_verdict(push_rest, push_children, head_branch):
         # Inline value (e.g. "{}" or a one-line flow map). Only a flow map
         # could embed a branches filter — fail toward "unknown" rather than
         # assume unrestricted.
-        return "unknown" if "branches" in push_rest else "triggers"
+        return "unknown" if "branches" in push_rest or "tags" in push_rest else "triggers"
 
     push_entries = own_level_entries(push_children)
     branches = find_key(push_entries, "branches")
     branches_ignore = find_key(push_entries, "branches-ignore")
+    tags = find_key(push_entries, "tags")
+    tags_ignore = find_key(push_entries, "tags-ignore")
 
     if branches is None and branches_ignore is None:
+        # issue #1207: `push: tags: [...]` with no branch filter fires only
+        # for tag pushes. A PR's head is a branch, so no run can ever attach
+        # to it. Same for `tags-ignore` alone: GitHub doesn't run a push
+        # workflow for the unspecified ref type (branches) when only
+        # tags/tags-ignore is defined. A list we can't read is unknown.
+        for tag_filter in (tags, tags_ignore):
+            if tag_filter is None:
+                continue
+            rest, nested = tag_filter
+            patterns = extract_list(rest, nested)
+            if patterns is None:
+                return "unknown"
+            if patterns:
+                return "no-trigger"
         return "triggers"  # no branch filter at all -> fires for any branch
 
     if branches is not None:
@@ -444,13 +460,15 @@ def verdict(text, changed_files, head_branch, base_branch=None):
         else:
             verdicts.append(_path_filtered_trigger_verdict(pr_rest, pr_children, changed_files, base_branch))
 
-    if not verdicts:
-        for key in OTHER_RUN_TRIGGER_KEYS:
-            if find_key(on_entries, key) is not None:
-                return "unknown"
-        return "no-trigger"
     if "triggers" in verdicts:
         return "triggers"
+    # workflow_run is never cleared (module docstring): it can attach a run
+    # to a PR head whatever the sibling triggers' filters say, so it beats
+    # every "no-trigger"/"excluded" outcome below (issue #1207).
+    if any(find_key(on_entries, key) is not None for key in OTHER_RUN_TRIGGER_KEYS):
+        return "unknown"
+    if not verdicts:
+        return "no-trigger"
     if "unknown" in verdicts:
         return "unknown"
     if all(v == "no-trigger" for v in verdicts):

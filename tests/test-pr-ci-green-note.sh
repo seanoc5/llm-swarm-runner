@@ -15,7 +15,7 @@ T="$(mktemp -d -t pr-ci-green-XXXXXX)"; trap 'rm -rf "$T"' EXIT
 P="$T/proj"; mkdir -p "$P/.swarm"
 
 # shellcheck disable=SC1090
-eval "$(sed -n '/^pr_ci_green_note() {/,/^}/p; /^pr_ci_green_ring_pass() {/,/^}/p; /^coord_inbox_write() {/,/^}/p; /^log_event() {/,/^}/p; /^pr_risk_glyph() {/,/^}/p' "$WATCH")"
+eval "$(sed -n '/^pr_ci_green_note() {/,/^}/p; /^pr_ci_green_ring_pass() {/,/^}/p; /^coord_inbox_write() {/,/^}/p; /^coord_meta() {/,/^}/p; /^log_event() {/,/^}/p; /^pr_risk_glyph() {/,/^}/p' "$WATCH")"
 declare -A PR_HOLD_CACHE=() PR_MERGE_CACHE=() PR_RISK_CACHE=()
 PROJECT_DIR="$P"; DRY_RUN=0; WATCH_WINDOW_FLAG_RISK=1
 COORD_INBOX_DIR="$P/.swarm/coord-inbox"; COORD_INBOX_PROCESSED_DIR="$COORD_INBOX_DIR/processed"
@@ -36,6 +36,10 @@ pr_ci_green_note 11 2966
 check "first ✅ transition writes one note" 1 "$(notes)"
 grep -q "swarm-merge.sh 2966 --auto-low" "$COORD_INBOX_DIR"/*-pr_ci_green-*.md || red "note lacks the re-run command"
 green "note names the --auto-low re-run command"
+# issue #1141: the sidecar beside the first note carries the structured facts.
+m1="$(ls "$COORD_INBOX_DIR"/*-pr_ci_green-*.meta.json | head -n1)"
+check "sidecar: issue, pr, prs, headSha, risk, mergeCommand" "11 2966 [2966] $SHA1 low swarm-merge.sh 2966 --auto-low" \
+    "$(jq -r '"\(.issue) \(.pr) \(.prs|tostring) \(.headSha) \(.risk) \(.mergeCommand)"' "$m1")"
 pr_ci_green_note 11 2966; pr_ci_green_note 11 2966
 check "later polls of the same head write no more notes" 1 "$(notes)"
 pr_ci_green_ring_pass; pr_ci_green_ring_pass

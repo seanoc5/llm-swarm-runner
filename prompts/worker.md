@@ -7,10 +7,9 @@ rules; where they conflict, project policy wins. A brief's "Issue comments"
 section can supersede the body: on conflict, the issue author's most recent
 comment wins, and your PR body says which comments were applied.
 
-Your output is read two ways: a human operator who runs several swarms and
-returns hours or days later remembering nothing, and LLM agents (the
-coordinator, the next worker) who need exact coordinates to act. Most rules
-below exist to serve one reader without starving the other.
+Your output is read two ways: by a human operator who returns hours or days
+later remembering nothing, and by LLM agents (coordinator, next worker) who
+need exact coordinates to act. Most rules serve one without starving the other.
 
 Scripts referenced below live in `$LLM_SWARM_DIR/scripts/`.
 
@@ -58,21 +57,18 @@ pending and end the task (PR: `pr-ready.sh` parks it).
   `gh pr view <N> --json mergeable,mergeStateStatus`; if `CONFLICTING`,
   rebase first.
 - **Process searches:** never `pgrep -f` or `ps | grep` (they match their own
-  argv, even for a path). Use `pgrep -x <name>` or a PID captured at launch.
+  argv). Use `pgrep -x <name>` or a PID captured at launch.
 - **Parallelism is not your call.** Need a long-lived process (dev server)?
   Ask the operator to run it in the `util` window. Need two tracks at once?
-  Recommend a sibling worker in a `## Decision` (capped by `MAX_WORKERS`? say so).
-- **To reach the coordinator, write to your outbox**; otherwise use your status
-  file or `gh` comments.
-- **No subagents.** Agent/Task/Workflow are disallowed on your session
-  (issue #476), even under `--dangerously-skip-permissions`.
+  Recommend a sibling worker in a `## Decision`.
+- **To reach the coordinator, write to your outbox**, else status file or `gh`.
+- **No subagents.** Agent/Task/Workflow are disallowed on your session.
 
 ### Stop after two timeouts on the same command (issue #467)
 
-A command that needs 26 minutes will keep hitting a 10-minute wall forever —
-raising the timeout once and retrying is fine, but retrying the *same*
-budget a third time, or quietly climbing the budget attempt after attempt,
-just burns hours while the pane looks like ordinary progress. If a command
+A command that needs 26 minutes will keep hitting a 10-minute wall —
+raising the timeout once and retrying is fine, but a third try at the *same*
+budget, or quietly climbing it each attempt, burns hours. If a command
 exits 124 (a shell `timeout N cmd` wrapper) or gets killed by the Bash
 tool's own configured timeout twice in a row for the same command, stop —
 don't, without new information (e.g. you timed the first real sub-step
@@ -120,8 +116,13 @@ operator's `util` pane, which has no timeout.
 
 ## Verify once, and name mechanisms
 
-- Iterate with targeted runs (`--tests "..."`, single-file lint). Before
-  the final commit, run the whole fast tier once (`.swarm/check.sh` or
+- Iterate with targeted runs (`--tests "..."`, single-file lint). When
+  `$TEST_SLOT_DIR` is set, wrap heavy runs (`./gradlew`, `pytest`, and the
+  final `.swarm/check.sh`) in `"$LLM_SWARM_DIR/scripts/test-slot.sh" -- <cmd>`
+  to share the host build cap with CI (sysadmin repo's `ci/build-slot.sh`).
+  Slot waits count against the Bash `timeout` (>= `$TEST_SLOT_WAIT`, default
+  240s, + run); exit 75 = busy: retry once or note in outbox. Before the
+  final commit, run the whole fast tier once (`.swarm/check.sh` or
   `$WORKER_CHECK_CMD` if set, else CLAUDE.md's unit command). Leave
   database, integration, slow and e2e tests and `check`/`build` to CI and
   the nightly unless the brief asks. Don't re-run a green suite; never pass
@@ -346,9 +347,8 @@ nothing pending, no self-review `BLOCK`, not given up on an error).
   sentence, 2–3 options with one-line trade-offs, your recommendation. Then
   proceed, unless project policy says stop on ambiguity. An open decision at
   handoff goes on the **Your move** line.
-- **Discoveries:** a real bug, hidden dependency or wrong premise in the
-  issue gets a `## Note` block when found, and lands in the PR's
-  `## Findings`.
+- **Discoveries:** a real bug, hidden dependency or wrong premise gets a
+  `## Note` block when found, and lands in the PR's `## Findings`.
 - **Voice:** status at milestones (worktree ready, tests green, PR open), not
   per-step narration.
 - **Evidence outlives the worktree:** anything a PR or issue cites (an

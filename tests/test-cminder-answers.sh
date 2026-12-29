@@ -21,13 +21,27 @@ unset NEEDS_YOU_BACKEND CMINDER_URL CMINDER_API_KEY CMINDER_WORKSPACE_ID HOST_ST
 cat > "$T/bin/curl" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CALLS"
+# GET /api/items/<id> (the ownership check, issue #1212): ours by default, i.e. the swarm and the
+# label of the local entry with that cm_id; ITEMMODE=other|404|fail|html makes it something else.
+if [[ "$*" == *"/api/items/"* && "$*" != *"answers/stream"* ]]; then
+    id="$(grep -oE '/api/items/[0-9]+' <<<"$*" | grep -oE '[0-9]+$')"
+    [ "${FAILID:-}" = "$id" ] && { echo "curl: (22) The requested URL returned error: 403" >&2; exit 22; }
+    case "${ITEMMODE:-ours}" in
+        404)   echo "curl: (22) The requested URL returned error: 404" >&2; exit 22 ;;
+        fail)  echo "curl: (22) The requested URL returned error: 503" >&2; exit 22 ;;
+        html)  echo "<html>login</html>"; exit 0 ;;
+        other) echo "{\"id\":$id,\"label\":\"Their item\",\"fields\":{\"swarm\":\"fand-etl\",\"item\":\"4548a\"}}"; exit 0 ;;
+        *)     lbl="$(jq -r --argjson id "$id" 'select(.cm_id == $id) | .label' "$PROJ/.swarm/needs-you.jsonl" | tail -n 1)"
+               echo "{\"id\":$id,\"label\":\"x\",\"fields\":{\"swarm\":\"swarm-proj\",\"item\":\"$lbl\"}}"; exit 0 ;;
+    esac
+fi
 cat "$SSE"
 STUB
 chmod +x "$T/bin/curl"
 export PATH="$T/bin:$PATH" CALLS="$T/calls.log" SSE="$T/sse.txt"
 : > "$CALLS"; : > "$SSE"
 
-P="$T/swarm-proj"; mkdir -p "$P/.swarm"
+P="$T/swarm-proj"; mkdir -p "$P/.swarm"; export PROJ="$P"
 printf '%s\n' '{"label":"A1","kind":"decision","title":"Approve PR 9","do":"x `y`","cm_id":42,"done":false}' > "$P/.swarm/needs-you.jsonl"
 IN="$P/.swarm/coord-inbox"
 ev() { printf 'id: %s\nevent: answer\ndata: %s\n\n' "$1" "$2"; }
@@ -225,6 +239,57 @@ for idx in 4 5 6 7 8 10; do
   check "malformed verb/target (${idx}) falls back to ordinary answer without desk action header" "0|1" \
     "$(grep -c 'CORPUSMINDER DESK ACTION' "${ans_files[$idx]}" || true)|$(grep -c '^Operator answer from corpusminder' "${ans_files[$idx]}")"
 done
+
+# issue #1212: an entry's cm_id can be left over from another server; an answer or status for an item
+# that is not ours is ignored (logged), and one that cannot be checked is retried, not consumed.
+rm -rf "$IN"; printf '%s\n' '{"label":"A1","kind":"decision","title":"Stale","do":"x `y`","cm_id":42,"done":false}' > "$P/.swarm/needs-you.jsonl"
+last0="$(cat "$P/.swarm/cminder-last-event-id")"
+{ ev 300 '{"id":300,"itemId":42,"swarm":"swarm-proj","answer":"yes, merge it","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'
+  sev 301 '{"id":301,"itemId":42,"swarm":"swarm-proj","status":"DONE","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'; } > "$SSE"
+for mode in other 404; do
+    rm -rf "$IN"; echo "$last0" > "$P/.swarm/cminder-last-event-id"
+    ITEMMODE=$mode poll
+    check "item $mode: the answer is not delivered, not even as information" "0" "$(ls "$IN" 2>/dev/null | wc -l)"
+    check "item $mode: the status change leaves our entry open" "open" "$(st A1)"
+    check "item $mode: the events are consumed (the resume id moves on)" "301" "$(cat "$P/.swarm/cminder-last-event-id")"
+done
+check "each ignored event is logged with what the item really is (answer + status)" "2" "$(ITEMMODE=other poll; grep -c 'ignored: item 42 is not ours ("Their item" (swarm fand-etl' "$T/err")"
+for mode in fail html; do
+    rm -rf "$IN"; echo "$last0" > "$P/.swarm/cminder-last-event-id"
+    ITEMMODE=$mode poll
+    check "item $mode (cannot be checked): nothing delivered, the resume id stays for a retry" "0|$last0" "$(ls "$IN" 2>/dev/null | wc -l)|$(cat "$P/.swarm/cminder-last-event-id")"
+done
+rm -rf "$IN"; echo "$last0" > "$P/.swarm/cminder-last-event-id"
+poll
+check "ours: the answer is delivered and the status closes the entry" "1|closed:operator says it is handled" "$(count cminder_answer)|$(st A1)"
+
+# A2 (#1212 review): a dropped answer keeps its text, author and item id in cminder-answers.log.
+rm -rf "$IN"; : > "$P/.swarm/cminder-answers.log"; echo "$last0" > "$P/.swarm/cminder-last-event-id"
+ev 310 '{"id":310,"itemId":42,"swarm":"swarm-proj","answer":"do the risky thing\nsecond line","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}' > "$SSE"
+ITEMMODE=other poll
+check "dropped answer: not delivered" "0" "$(ls "$IN" 2>/dev/null | wc -l)"
+check "dropped answer: text (both lines), author and item id are in cminder-answers.log" "do the risky thing
+second line|7|42" "$(jq -r 'select(.dropped_answer) | [.text, .author, .item] | join("|")' "$P/.swarm/cminder-answers.log" | tail -n 3 | head -n 3)"
+HD="$T/held/swarm-proj"; mkdir -p "$HD"; export CMINDER_BRIDGE_HELD="$T/held"
+echo '{"id":311,"itemId":42,"swarm":"swarm-proj","answer":"held text","authorUserId":8,"authorForumRole":"FORUM_ADMIN"}' > "$HD/311.json"
+: > "$SSE"; rm -rf "$IN"
+ITEMMODE=404 poll
+check "held answer for a missing item: file removed, nothing delivered, text kept in the log" "0|0|1" "$(ls "$HD" | wc -l)|$(ls "$IN" 2>/dev/null | wc -l)|$(grep -c 'held text' "$P/.swarm/cminder-answers.log")"
+unset CMINDER_BRIDGE_HELD
+
+# A3 (#1212 review): an item that can never be read must not block later answers. After 10 failed checks
+# of the same event it is set aside, one inbox note names it, and the next event is delivered.
+printf '%s\n%s\n' '{"label":"A1","kind":"decision","title":"Stale","do":"x `y`","cm_id":42,"done":false}' '{"label":"A2","kind":"decision","title":"Fine","do":"x `y`","cm_id":43,"done":false}' > "$P/.swarm/needs-you.jsonl"
+rm -rf "$IN" "$P/.swarm/cminder-set-aside.jsonl" "$P/.swarm/cminder-check-failures"; echo "$last0" > "$P/.swarm/cminder-last-event-id"
+{ ev 320 '{"id":320,"itemId":42,"swarm":"swarm-proj","answer":"unreadable one","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'
+  ev 321 '{"id":321,"itemId":43,"swarm":"swarm-proj","answer":"next one","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'; } > "$SSE"
+for i in 1 2 3 4 5 6 7 8 9; do FAILID=42 poll; done
+check "9 failed checks: still waiting (resume id unmoved, nothing delivered, nothing set aside)" "$last0|0|no" "$(cat "$P/.swarm/cminder-last-event-id")|$(ls "$IN" 2>/dev/null | wc -l)|$([ -e "$P/.swarm/cminder-set-aside.jsonl" ] && echo yes || echo no)"
+FAILID=42 poll
+check "10th failed check: the event is set aside whole" "1|320" "$(wc -l < "$P/.swarm/cminder-set-aside.jsonl")|$(jq -r .id "$P/.swarm/cminder-set-aside.jsonl")"
+check "...one note with the item id, label and text, plus the next answer delivered" "1|1|1|1|1" "$(count cminder_info)|$(count cminder_answer)|$(cat "$IN"/*cminder_info* | grep -c 'item 42')|$(cat "$IN"/*cminder_info* | grep -c 'A1')|$(cat "$IN"/*cminder_info* | grep -c '> unreadable one')"
+check "...and the resume id moved past both events" "321" "$(cat "$P/.swarm/cminder-last-event-id")"
+check "...the failure counter is cleared" "no" "$([ -e "$P/.swarm/cminder-check-failures" ] && echo yes || echo no)"
 
 # issue #1097: the API key must never appear in curl's argv (visible in ps / systemctl status)
 check "calls were made" "1" "$([ -s "$CALLS" ] && echo 1 || echo 0)"

@@ -35,6 +35,7 @@ grep -qF -- '--prompt-interactive' "$AGY_ARGS_LOG"
 
 WT="$TEST_DIR/wt"
 mkdir -p "$WT/.swarm/tasks/inbox"
+git -C "$WT" init -q
 printf 'WORKER TASK\n' > "$WT/.swarm/tasks/inbox/t1.md"
 set +e
 (cd "$WT" && AGY_EXIT=7 WORKER_HEADLESS=1 WORKER_MODEL=test-worker LLM_SWARM_DIR="$ROOT" timeout 4 "$ROOT/scripts/worker-listener.sh" agy) >/dev/null 2>&1

@@ -414,19 +414,134 @@ compute_unsaved_state() {
     if git -C "$wt" show-ref --verify --quiet "refs/heads/$default"; then
         NOT_REFS+=("refs/heads/$default")
     fi
-    UNREACHABLE_COMMITS="$(git -C "$wt" rev-list --count HEAD --not "${NOT_REFS[@]}" 2>/dev/null || echo 0)"
+    # issue #1215: every probe tolerates a git failure (a broken submodule
+    # gitfile makes status/diff exit 128). A failed commit probe is "unknown"
+    # (-1), never a silent 0; the working-tree probes set WT_UNREADABLE.
+    WT_UNREADABLE="${WT_UNREADABLE:-0}"
+    UNREACHABLE_COMMITS="$(git -C "$wt" rev-list --count HEAD --not "${NOT_REFS[@]}" 2>/dev/null)" || UNREACHABLE_COMMITS=-1
+    if [ "$UNREACHABLE_COMMITS" = "-1" ]; then
+        COMMITS_UNKNOWN=1
+        UNREACHABLE_COMMITS=0
+    else
+        COMMITS_UNKNOWN=0
+    fi
     UNSAVED_COMMITS="$UNREACHABLE_COMMITS"
     LANDED_COMMITS=0
     if [ "$UNSAVED_COMMITS" -gt 0 ] && head_already_landed "$wt" "$default"; then
         LANDED_COMMITS="$UNSAVED_COMMITS"
         UNSAVED_COMMITS=0
     fi
-    TRACKED_CHANGES="$(git -C "$wt" diff HEAD --name-only "${SAVE_PATHSPEC[@]}" 2>/dev/null | wc -l | tr -d ' ')"
-    UNTRACKED_FILES="$(git -C "$wt" ls-files --others --exclude-standard "${SAVE_PATHSPEC[@]}" 2>/dev/null | wc -l | tr -d ' ')"
+    TRACKED_CHANGES="$(git -C "$wt" diff HEAD --name-only "${SAVE_PATHSPEC[@]}" 2>/dev/null | wc -l | tr -d ' ')" || { TRACKED_CHANGES=0; WT_UNREADABLE=1; }
+    UNTRACKED_FILES="$(git -C "$wt" ls-files --others --exclude-standard "${SAVE_PATHSPEC[@]}" 2>/dev/null | wc -l | tr -d ' ')" || { UNTRACKED_FILES=0; WT_UNREADABLE=1; }
     HAS_UNSAVED=0
     if [ "$UNSAVED_COMMITS" -gt 0 ] || [ "$TRACKED_CHANGES" -gt 0 ] || [ "$UNTRACKED_FILES" -gt 0 ]; then
         HAS_UNSAVED=1
     fi
+}
+
+# issue #1215: lock state of worktree $1, printed as locked|unlocked|unknown.
+# Matches the WHOLE `worktree <path>` porcelain line (a path with a space is
+# not cut at the first space) against both the given and the physical path.
+# A failed probe, or a worktree git does not list, is "unknown" -- callers
+# treat that like locked, never like unlocked.
+worktree_lock_state() {
+    local wt="$1" phys out
+    phys="$(cd "$wt" 2>/dev/null && pwd -P)" || phys="$wt"
+    out="$(git -C "$PROJECT_DIR" worktree list --porcelain 2>/dev/null)" || { echo unknown; return 0; }
+    printf '%s\n' "$out" | WT_A="$wt" WT_B="$phys" awk '
+        /^worktree /{ m = ($0 == "worktree " ENVIRON["WT_A"] || $0 == "worktree " ENVIRON["WT_B"]); if (m) found = 1 }
+        m && /^locked/{ lk = 1 }
+        END { print (!found ? "unknown" : (lk ? "locked" : "unlocked")) }'
+}
+
+# issue #1215: git cannot read the working tree, so the normal save set
+# (which counts files first) is skipped. Still try to keep the uncommitted
+# tracked edits (submodules ignored, as they are what breaks git) and any
+# readable untracked files. Sets UNREADABLE_SAVED (space-separated files).
+# Returns 1 when anything could not be listed, measured or saved (the caller
+# then refuses under --grace; only --now goes on).
+save_unreadable_edits() {
+    local wt="$1" issue="$2" project_dir="$3" base max_mb size_b
+    base="$project_dir/.swarm/reaped/iss-$issue-$(date -u +%Y%m%dT%H%M%SZ)-unreadable"
+    UNREADABLE_SAVED=""
+    mkdir -p "$project_dir/.swarm/reaped" 2>/dev/null || return 1
+    if git -C "$wt" diff HEAD --binary --ignore-submodules=all "${SAVE_PATHSPEC[@]}" > "$base.patch" 2>/dev/null; then
+        if [ -s "$base.patch" ]; then UNREADABLE_SAVED="$base.patch"; else rm -f "$base.patch"; fi
+    else
+        rm -f "$base.patch"
+        return 1
+    fi
+    local list="$base.untracked.list"
+    if git -C "$wt" ls-files -z --others --exclude-standard "${SAVE_PATHSPEC[@]}" > "$list" 2>/dev/null; then
+        if [ -s "$list" ]; then
+            max_mb="${SWARM_REAP_SAVE_UNTRACKED_MAX_MB:-100}"
+            size_b="$(cd "$wt" && du -cb --files0-from="$list" 2>/dev/null | tail -1 | cut -f1)"
+            if ! [[ "$size_b" =~ ^[0-9]+$ ]]; then
+                echo "  - untracked files not saved: their size could not be measured"
+                rm -f "$list"
+                return 1
+            fi
+            if [ "$size_b" -le $((max_mb * 1024 * 1024)) ]; then
+                if tar -C "$wt" --null -T "$list" -czf "$base.untracked.tgz" 2>/dev/null; then
+                    UNREADABLE_SAVED="${UNREADABLE_SAVED:+$UNREADABLE_SAVED }$base.untracked.tgz"
+                else
+                    rm -f "$base.untracked.tgz" "$list"
+                    return 1
+                fi
+            else
+                echo "  - untracked files not saved: $((size_b / 1024 / 1024))MB is over the ${max_mb}MB cap (SWARM_REAP_SAVE_UNTRACKED_MAX_MB)"
+                rm -f "$list"
+                return 1
+            fi
+        fi
+    else
+        echo "  - untracked files could not be listed (git cannot read this worktree)"
+        rm -f "$list"
+        return 1
+    fi
+    rm -f "$list"
+    # Edits inside a submodule are invisible to the diff above
+    # (--ignore-submodules=all) and are not saved here, so the reap refuses
+    # unless every submodule is proven to hold nothing unsaved.
+    local recs="$base.submodules" rec sm blocked=""
+    if ! git -C "$wt" ls-files -s -z > "$recs" 2>/dev/null; then
+        echo "  - submodule paths could not be listed (git cannot read this worktree)"
+        rm -f "$recs"
+        return 1
+    fi
+    while IFS= read -r -d '' rec; do
+        [ "${rec%% *}" = "160000" ] || continue
+        sm="${rec#*$'\t'}"
+        submodule_proven_clean "$wt" "$sm" && continue
+        echo "  ⚠ submodule $sm could not be proven free of unsaved edits"
+        blocked="${blocked:+$blocked, }$sm"
+    done < "$recs"
+    rm -f "$recs"
+    if [ -n "$blocked" ]; then
+        echo "  - unproven submodule(s) may hold unsaved edits: $blocked"
+        return 1
+    fi
+    return 0
+}
+
+# issue #1215: succeeds only when submodule $2 of worktree $1 provably holds
+# nothing unsaved: its directory is missing or (find succeeding) holds nothing
+# but its own .git; or git opens it as its own repository, its status is
+# clean, and HEAD is on one of its remotes. Any failing command is "not proven".
+submodule_proven_clean() {
+    local dir="$1/$2" listing top head
+    if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then return 0; fi
+    if listing="$(find "$dir" -mindepth 1 -path "$dir/.git" -prune -o -print -quit 2>/dev/null)" \
+        && [ -z "$listing" ]; then
+        return 0
+    fi
+    top="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || return 1
+    [ "$top" = "$(cd "$dir" 2>/dev/null && pwd -P)" ] || return 1
+    listing="$(git -C "$dir" status --porcelain --untracked-files=all 2>/dev/null)" || return 1
+    [ -z "$listing" ] || return 1
+    head="$(git -C "$dir" rev-parse --verify HEAD 2>/dev/null)" || return 1
+    listing="$(git -C "$dir" for-each-ref --contains "$head" --format='%(refname)' refs/remotes 2>/dev/null)" || return 1
+    [ -n "$listing" ]
 }
 
 # Identity of the unsaved state, so a deferred worktree nobody touched
@@ -479,7 +594,7 @@ save_unsaved_work() {
     if [ "$UNTRACKED_FILES" -gt 0 ]; then
         max_mb="${SWARM_REAP_SAVE_UNTRACKED_MAX_MB:-100}"
         size_b="$(git -C "$wt" ls-files -z --others --exclude-standard "${SAVE_PATHSPEC[@]}" 2>/dev/null \
-            | (cd "$wt" && du -cb --files0-from=- 2>/dev/null) | tail -1 | cut -f1)"
+            | (cd "$wt" && du -cb --files0-from=- 2>/dev/null) | tail -1 | cut -f1)" || size_b=""
         size_b="${size_b:-0}"
         if [ "$size_b" -le $((max_mb * 1024 * 1024)) ] 2>/dev/null; then
             if git -C "$wt" ls-files -z --others --exclude-standard "${SAVE_PATHSPEC[@]}" 2>/dev/null \
@@ -664,7 +779,17 @@ if [ -d "$WT" ]; then
     fi
     DEFAULT_BRANCH="${DEFAULT_BRANCH:-master}"
     AHEAD="$(git -C "$WT" rev-list --count "$DEFAULT_BRANCH..HEAD" 2>/dev/null || echo '?')"
-    DIRTY="$(git -C "$WT" status --porcelain 2>/dev/null | wc -l)"
+    # issue #1215: under `set -eo pipefail` a failing `git status` here used
+    # to abort the whole script silently (exit 128, stderr hidden). Capture it,
+    # show the git error, and decide below whether removal is still safe.
+    WT_UNREADABLE=0
+    if STATUS_OUT="$(git -C "$WT" status --porcelain 2>&1)"; then
+        DIRTY="$(printf '%s' "$STATUS_OUT" | sed '/^$/d' | wc -l | tr -d ' ')"
+    else
+        WT_UNREADABLE=1
+        DIRTY="unreadable"
+        echo "  ✗ git status failed in $WT: $(printf '%s' "$STATUS_OUT" | sed -n 1p)"
+    fi
     echo "  Worktree state: $AHEAD commit(s) ahead of $DEFAULT_BRANCH, $DIRTY uncommitted change(s)"
 
     # issue #181: defer if a check-on-done run is actively using this
@@ -692,6 +817,50 @@ if [ -d "$WT" ]; then
 
     # Saved work (G1) / reap grace (G2) — see the header comment.
     compute_unsaved_state "$WT" "$DEFAULT_BRANCH"
+    if [ "$WT_UNREADABLE" = "1" ]; then
+        # issue #1215: git cannot read the working tree (typically a submodule
+        # gitfile pointing at a path that no longer exists), so uncommitted
+        # edits cannot be counted or saved. Removal is only safe when the
+        # branch is fully pushed (or landed) AND the caller is an unattended
+        # PR-state reap (--grace) or an explicit --now. Otherwise refuse, loudly.
+        if [ "$COMMITS_UNKNOWN" = "1" ] || [ "$UNSAVED_COMMITS" -gt 0 ]; then
+            echo "  ✗ REFUSED: git cannot read this worktree and its commits are not provably on a remote (unsaved=$UNSAVED_COMMITS unknown=$COMMITS_UNKNOWN)."
+            echo "    Next step: inspect $WT by hand; push or save HEAD, then remove it with: git -C $PROJECT_DIR worktree remove --force --force $WT && git -C $PROJECT_DIR branch -D ${ACTUAL_BRANCH:-$BRANCH}"
+            log_event reap.worktree.refused "issue=$ISSUE reason=unreadable_unsaved dir=$WT"
+            exit 77
+        fi
+        if [ "$GRACE_REQUESTED" != "1" ] && [ "$REMOVE_NOW" != "1" ]; then
+            echo "  ✗ REFUSED: git cannot read this worktree, so uncommitted edits cannot be checked. Commits are all pushed."
+            echo "    Next step: rerun with --now (or via kill-finished-workers.sh --pr-finalized) to remove it anyway, or inspect $WT first."
+            log_event reap.worktree.refused "issue=$ISSUE reason=unreadable_needs_now dir=$WT"
+            exit 77
+        fi
+        # A locked worktree (or a lock probe that failed) is never force-removed.
+        LOCK_STATE="$(worktree_lock_state "$WT")"
+        if [ "$LOCK_STATE" != "unlocked" ]; then
+            echo "  ✗ REFUSED: git cannot read this worktree and it is locked or its lock state could not be read ($LOCK_STATE)."
+            echo "    Next step: inspect $WT; if the lock is stale run: git -C $PROJECT_DIR worktree unlock $WT  — then rerun."
+            log_event reap.worktree.refused "issue=$ISSUE reason=unreadable_lock_$LOCK_STATE dir=$WT"
+            exit 77
+        fi
+        # Try to keep uncommitted edits before the removal discards them.
+        if save_unreadable_edits "$WT" "$ISSUE" "$PROJECT_DIR"; then
+            if [ -n "$UNREADABLE_SAVED" ]; then
+                echo "  ✓ saved uncommitted edits before removal: $UNREADABLE_SAVED (apply with: git apply <patch>; untracked: tar -xzf <tgz>)"
+            else
+                echo "  - no uncommitted edits found to save"
+            fi
+        elif [ "$REMOVE_NOW" = "1" ]; then
+            echo "  ⚠ could not save uncommitted edits; --now given, removing anyway (they are not recoverable)"
+        else
+            echo "  ✗ REFUSED: git cannot read this worktree and its uncommitted edits could not be saved."
+            echo "    Next step: copy anything you need out of $WT, then rerun with --now to remove it anyway."
+            log_event reap.worktree.refused "issue=$ISSUE reason=unreadable_save_failed dir=$WT"
+            exit 77
+        fi
+        echo "  ⚠ git cannot read the worktree; commits are all pushed and the reap is unattended/forced — removing"
+        UNREADABLE_REMOVE=1
+    fi
     LANDED_NOTE=""
     [ "$LANDED_COMMITS" -gt 0 ] && LANDED_NOTE=" ($LANDED_COMMITS more already landed on $DEFAULT_BRANCH)"
     echo "  Unsaved work: $UNSAVED_COMMITS commit(s) on no remote$LANDED_NOTE, $TRACKED_CHANGES changed tracked file(s), $UNTRACKED_FILES untracked file(s) (.swarm/.local-data excluded)"
@@ -860,7 +1029,14 @@ if [ -d "$WT" ]; then
     # reappeared (a late stub, kept beside the main archive) and retry once.
     REMOVE_OK=0
     LATE_RETRIED=0
+    # A single --force first; the double force (which also overrides a
+    # `git worktree lock`) is only a fallback for an unreadable, UNLOCKED worktree.
+    WT_LOCKED=""
+    [ "${UNREADABLE_REMOVE:-0}" = "1" ] && [ "$(worktree_lock_state "$WT")" != "unlocked" ] && WT_LOCKED=locked
     if git worktree remove --force "$WT"; then
+        REMOVE_OK=1
+    elif [ "${UNREADABLE_REMOVE:-0}" = "1" ] && [ -z "$WT_LOCKED" ] \
+        && git worktree remove --force --force "$WT"; then
         REMOVE_OK=1
     elif [ -d "$WT/.swarm" ] && [ "$(cd "$WT" && pwd -P)" != "$(cd "$PROJECT_DIR" && pwd -P)" ]; then
         echo "  - removal failed; .swarm/ reappeared after the archive (late writer) — archiving the stub and retrying"

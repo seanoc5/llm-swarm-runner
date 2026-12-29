@@ -220,7 +220,11 @@ ENV PATH="/home/sandbox/.npm-global/bin:/home/sandbox/.local/bin:${PATH}"
 # root-owned at container start, and headless Chrome then cannot create
 # ~/.config/google-chrome (crashpad database): it exits with "Failed to create
 # headless user data directory container" or crashes in chrome_crashpad_handler.
+# ~/.gradle/init.d likewise (#1219): sandbox.sh bind-mounts Gradle init scripts
+# into it, and a missing parent is created root-owned by Docker at container
+# start, leaving ~/.gradle unwritable so ./gradlew cannot cache or unpack.
 RUN mkdir -p /home/sandbox/.npm /home/sandbox/.cache/pip /home/sandbox/.cache/uv /home/sandbox/.config/gh \
+        /home/sandbox/.gradle/init.d \
     && chown -R sandbox:sandbox /home/sandbox
 
 # Add aliases for LLM CLIs

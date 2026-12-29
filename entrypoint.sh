@@ -10,6 +10,25 @@ if [ "${WORKER_CMD:-}" = "agy" ] && [ -n "${GEMINI_API_KEY:-}" ]; then
     mkdir -p "$HOME/.gemini/antigravity-cli"
     printf '{"modelProvider":"gemini"}\n' > "$HOME/.gemini/antigravity-cli/settings.json"
 fi
+# Gradle home must be writable by the sandbox user (#1219). Docker creates the
+# parent dirs of a bind-mount target (init.d scripts) root-owned when the image
+# lacks them (older images), which breaks ./gradlew. Repair with sudo, then
+# fail loudly rather than leave every worker to discover it.
+_gh="${GRADLE_USER_HOME:-$HOME/.gradle}"
+if [ -z "${SKIP_GRADLE_HOME_CHECK:-}" ]; then
+    if [ -d "$_gh" ] && [ ! -w "$_gh" ]; then
+        sudo -n chown "$(id -u):$(id -g)" "$_gh" 2>/dev/null || true
+    fi
+    mkdir -p "$_gh" 2>/dev/null || true
+    _probe="$_gh/.writable-probe.$$"
+    if ! { : > "$_probe"; } 2>/dev/null; then
+        echo "gradle-home-not-writable: $_gh is not writable by uid $(id -u)" \
+             "($(stat -c '%U:%G %a' "$_gh" 2>/dev/null || echo missing)); ./gradlew will fail." >&2
+        exit 1
+    fi
+    rm -f "$_probe"
+fi
+unset _gh _probe
 # Seed Gradle wrapper distributions from the read-only host cache (#796) so
 # ./gradlew works without reaching services.gradle.org. cp -n never clobbers
 # a distribution already present; failure is non-fatal (wrapper just downloads).

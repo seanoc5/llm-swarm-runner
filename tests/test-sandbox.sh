@@ -355,9 +355,10 @@ else
     skip "SANDBOX_DEP_PROXY_URL" "/var/run/docker.sock not present"
 fi
 
-# SANDBOX_MEM_LIMIT / SANDBOX_BUILD_CACHE set in a project .swarm/.env must
-# reach worker windows via provision-worker.sh PASS_VARS (#577).
-for _v in SANDBOX_MEM_LIMIT SANDBOX_BUILD_CACHE; do
+# SANDBOX_MEM_LIMIT / SANDBOX_BUILD_CACHE / SANDBOX_DEP_PROXY_URL / TEST_SLOT_*
+# set in host/.swarm .env must reach worker windows via provision-worker.sh
+# PASS_VARS (#577, #1217).
+for _v in SANDBOX_MEM_LIMIT SANDBOX_BUILD_CACHE SANDBOX_DEP_PROXY_URL TEST_SLOT_DIR TEST_SLOT_COUNT TEST_SLOT_WAIT; do
     if sed -n '/^    PASS_VARS=(/,/^    )/p' "$REPO_ROOT/scripts/provision-worker.sh" | grep -qw "$_v"; then
         pass "$_v is in provision-worker.sh PASS_VARS" ""
     else
