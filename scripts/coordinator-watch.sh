@@ -13660,7 +13660,7 @@ dispatch_pause_wake_pass() {
     log_event capacity.pause_lifted "slots=$slots"
     if [ "$DRY_RUN" = "1" ]; then
         echo "[DRY] would write coord-inbox entry: trigger=dispatch_pause_lifted slots=$slots"
-    elif coord_inbox_write dispatch_pause_lifted "Nightly dispatch pause lifted; $slots worker slot(s) free. Dispatch ready AVAILABLE / night-ok issues now (act, then report) — including any provision-worker.sh call refused earlier with dispatch_paused."; then
+    elif coord_inbox_write dispatch_pause_lifted "Nightly dispatch pause lifted; $slots worker slot(s) free. Dispatch ready AVAILABLE / night-ok issues now (act, then report). Dispatches refused with dispatch_paused were queued and the watcher retries them itself (.swarm/dispatch-retry); do not re-dispatch those by hand."; then
         log_event coord.inbox.write "trigger=dispatch_pause_lifted slots=$slots"
         # This note already says "dispatch now"; don't stack an idle_capacity
         # note on it in the same tick.
@@ -13729,7 +13729,9 @@ host_load_wake_pass() {
 # its fresh worktree). Markers expire after WATCH_DISPATCH_RETRY_TTL_SECS, and
 # host_load retries are spaced WATCH_DISPATCH_RETRY_LOAD_GAP_SECS apart.
 # Silent while parked or paused (markers kept for when that lifts; during a
-# pause dispatch_paused markers are restamped so their TTL starts at the lift, #1213).
+# pause every marker is restamped, whatever its reason, so the TTL starts at the lift, #1213).
+# A marker is also restamped, not expired, while no worker slot is free: a big backlog
+# waiting on the cap must not time out before its turn (#1213).
 dispatch_retry_pass() {
     [ -d "$DISPATCH_RETRY_DIR" ] || return 0
     [ "$WATCH_DISPATCH_RETRY_TTL_SECS" -gt 0 ] || return 0
@@ -13742,8 +13744,8 @@ dispatch_retry_pass() {
         for f in "$DISPATCH_RETRY_DIR"/*; do
             [ -f "$f" ] || continue
             read -r ts reason last < "$f" 2>/dev/null || continue
-            [ "$reason" = dispatch_paused ] || continue
-            [ "$DRY_RUN" = "1" ] || printf '%s dispatch_paused\n' "$now" > "$f" 2>/dev/null || true
+            [[ "$ts" =~ ^[0-9]+$ ]] || continue
+            [ "$DRY_RUN" = "1" ] || printf '%s %s %s\n' "$now" "$reason" "${last:-0}" > "$f" 2>/dev/null || true
         done
         return 0
     fi
@@ -13754,16 +13756,20 @@ dispatch_retry_pass() {
         read -r ts reason last < "$f" 2>/dev/null || continue
         [[ "$ts" =~ ^[0-9]+$ ]] || { rm -f "$f"; continue; }
         [[ "${last:-}" =~ ^[0-9]+$ ]] || last=0
-        if [ $((now - ts)) -ge "$WATCH_DISPATCH_RETRY_TTL_SECS" ]; then
-            rm -f "$f"; log_event dispatch.retry_expired "issue=$issue reason=$reason"; continue
-        fi
         wins="$(tmux list-windows -t "$SESSION_NAME" -F '#{window_name}' 2>/dev/null || true)"
         if grep -qx "iss-$issue" <<<"$wins"; then
             rm -f "$f"; log_event dispatch.retry_dropped "issue=$issue reason=window_alive"; continue
         fi
-        if [ "$reason" = host_load ] && [ $((now - last)) -lt "$WATCH_DISPATCH_RETRY_LOAD_GAP_SECS" ]; then continue; fi
         slots="$(capacity_free_slots)" || slots=0
-        [ "$slots" -gt 0 ] || continue
+        if [ "$slots" -le 0 ]; then
+            # Full slot cap is the only blocker: hold the TTL (restamp) so the wait for a slot is free.
+            [ "$DRY_RUN" = "1" ] || printf '%s %s %s\n' "$now" "$reason" "$last" > "$f" 2>/dev/null || true
+            continue
+        fi
+        if [ $((now - ts)) -ge "$WATCH_DISPATCH_RETRY_TTL_SECS" ]; then
+            rm -f "$f"; log_event dispatch.retry_expired "issue=$issue reason=$reason"; continue
+        fi
+        if [ "$reason" = host_load ] && [ $((now - last)) -lt "$WATCH_DISPATCH_RETRY_LOAD_GAP_SECS" ]; then continue; fi
         if [ "$DRY_RUN" = "1" ]; then echo "[DRY] would retry queued dispatch of issue #$issue ($reason)"; continue; fi
         printf '%s %s %s\n' "$ts" "$reason" "$now" > "$f" 2>/dev/null || true
         rc=0

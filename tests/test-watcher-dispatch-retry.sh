@@ -32,6 +32,10 @@ check "host_load refusal queues a marker" "host_load" "$(cut -d' ' -f2 "$M")"
 rm -rf "$PROJECT_DIR/.swarm/dispatch-retry"
 refuse dispatch_paused "m" "" left=100s
 check "dispatch_paused refusal queues a marker (#1213)" "dispatch_paused" "$(cut -d' ' -f2 "$M")"
+# a marker queued before the pause (any reason) is restamped by a dispatch_paused refusal
+echo "$((first - 5000)) host_load" > "$M"
+refuse dispatch_paused "m" "" left=100s
+check "dispatch_paused refusal restamps an older host_load marker" "dispatch_paused:0" "$(cut -d' ' -f2 "$M"):$(( $(date +%s) - $(cut -d' ' -f1 "$M") > 5 ))"
 rm -rf "$PROJECT_DIR/.swarm/dispatch-retry"
 refuse max_workers "m" "" alive=5
 check "max_workers refusal is not queued" "no" "$([ -e "$M" ] && echo yes || echo no)"
@@ -95,6 +99,14 @@ reset; marker 77 dispatch_paused "$(( $(date +%s) - 7200 ))"; dispatch_pause_act
 check "paused 2h: dispatch_paused marker kept, restamped to now (TTL starts at the lift)" "0:yes:0" "$(calls):$(has 77):$(( $(date +%s) - $(cut -d' ' -f1 "$DISPATCH_RETRY_DIR/77") > 5 ))"
 run_pass
 check "pause lifted: restamped dispatch_paused marker is retried, not expired" "1" "$(calls)"
+reset; marker 77 host_load "$(( $(date +%s) - 7200 ))"; dispatch_pause_active() { return 0; }; run_pass; dispatch_pause_active() { return 1; }
+check "paused: a host_load marker older than the TTL is restamped, reason kept" "yes:host_load" "$(has 77):$(cut -d' ' -f2 "$DISPATCH_RETRY_DIR/77")"
+RC=0; run_pass
+check "pause lifted: that host_load marker is retried, not expired" "1:no" "$(calls):$(has 77)"
+reset; marker 77 spawn_stagger "$(( $(date +%s) - 7200 ))"; SLOTS=0; run_pass
+check "slot cap full: marker older than the TTL is kept, not retried" "0:yes" "$(calls):$(has 77)"
+SLOTS=2; run_pass
+check "a slot frees: the marker (TTL held while full) is retried" "1:no" "$(calls):$(has 77)"
 reset; marker 77 dispatch_paused; RC=3; OUT="cap.refused reason=dispatch_paused"; run_pass
 check "re-paused (exit 3): dispatch_paused marker kept" "yes" "$(has 77)"
 reset; marker 77 spawn_stagger; DRY_RUN=1; run_pass; DRY_RUN=0
