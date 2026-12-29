@@ -169,4 +169,47 @@ B4
 reset; run --body-file "$T/a4.md"
 check "A4 two parts" 2 "$(jq '.parts|length' "$BODIES")"
 check "A4 nested text folded" 'Parent — first sub one sub two' "$(jq -r '.parts[0].text' "$BODIES")"
+# ── A5: comment markers in code / unclosed comments ─────────────────────────
+cat > "$T/a5.md" <<'B5'
+## Follow-up suggestions
+- before
+
+```
+<!-- unclosed marker quoted in a fence
+```
+- after fence
+B5
+reset; run --body-file "$T/a5.md"
+check "A5 fenced <!-- hides nothing" 'before|after fence' "$(jq -r '[.parts[].text]|join("|")' "$BODIES")"
+cat > "$T/a5b.md" <<'B5'
+## Follow-up suggestions
+- one
+<!-- real comment
+```
+still comment
+-->
+- two
+B5
+reset; run --body-file "$T/a5b.md"
+check "A5 fence line inside comment skipped" 'one|two' "$(jq -r '[.parts[].text]|join("|")' "$BODIES")"
+cat > "$T/a6.md" <<'B6'
+## Follow-up suggestions
+- quote `<!--` marker here
+- next
+B6
+reset; run --body-file "$T/a6.md"
+check "A6 inline-code marker ignored" 'quote <!-- marker here|next' "$(jq -r '[.parts[].text]|join("|")' "$BODIES")"
+cat > "$T/a7.md" <<'B7'
+## Follow-up suggestions
+- kept
+<!-- never closed
+- hidden
+B7
+reset; echo '{"parts":[{"text":"old","state":"active"}]}' > "$VIEW_FILE"
+run --body-file "$T/a7.md"
+check "A7 unclosed comment: no calls" 0 "$(calls)"
+printf '<!-- never closed\n' > "$T/a7b.md"
+reset; echo '{"parts":[{"text":"old","state":"active"}]}' > "$VIEW_FILE"
+run --body-file "$T/a7b.md"
+check "A7 unclosed, nothing parsed: no PUT" 0 "$(calls)"
 echo "all passed"

@@ -23,6 +23,9 @@
 # <repo> is the repository name WITHOUT the owner. No letter is sent: corpusminder
 # matches active parts by text and keeps their letters stable.
 #
+# Comment markers: fences are checked first, a `<!--` inside backticks is ignored, and a
+# comment still open at the end of the body skips the sync (warning, no PUT).
+#
 # Opt-in and fail-open: exits 0 without any network call unless
 # NEEDS_YOU_BACKEND=corpusminder and CMINDER_URL / CMINDER_API_KEY / CMINDER_FORUM_ID
 # are set; also exits 0 when the body has no parts or the PUT fails (warning on stderr).
@@ -109,10 +112,22 @@ parse_parts() {
     function flush_item() { if (item != "") emit("follow-up", item); item = "" }
     BEGIN { sec = ""; item = ""; fence = 0; hdr = 0; cmt = 0; base = 0 }
     function indent_of(l,   t) { t = l; sub(/[^ \t].*$/, "", t); gsub(/\t/, "    ", t); return length(t) }
-    cmt { if ($0 ~ /-->/) { sub(/^.*-->/, ""); cmt = 0 } else next }
-    /<!--/ && !/-->/ { sub(/<!--.*$/, ""); cmt = 1 }
+    # Blank out `inline code` spans (same length) so a marker inside them is ignored.
+    function mask(s,   o, t) {
+        o = ""
+        while (match(s, /`[^`]*`/)) {
+            t = substr(s, RSTART, RLENGTH); gsub(/./, "x", t)
+            o = o substr(s, 1, RSTART - 1) t; s = substr(s, RSTART + RLENGTH)
+        }
+        return o s
+    }
+    # Fences win: nothing inside a fenced block opens or closes a comment. A fence line
+    # inside a real comment is skipped by the comment rule (it never toggles the fence).
+    !fence && cmt { if ($0 ~ /-->/) { sub(/^.*-->/, ""); cmt = 0 } else next }
     /^[ \t]*(```|~~~)/ { fence = !fence; next }
     fence { next }
+    { m = mask($0); i = index(m, "<!--")
+      if (i && index(substr(m, i + 4), "-->") == 0) { $0 = substr($0, 1, i - 1); cmt = 1 } }
     /^#{1,6}[ \t]/ {
         flush_item()
         h = tolower($0); sub(/^#+[ \t]+/, "", h)
@@ -150,11 +165,17 @@ parse_parts() {
         emit("check", line)
         next
     }
-    END { flush_item() }
+    END { flush_item(); if (cmt) print "unclosed-comment\t" }
     ' <<<"$body"
 }
 
-parts_json="$(parse_parts \
+parsed="$(parse_parts)"
+# A comment still open at the end means the parse cannot be trusted: no PUT (an empty
+# list would supersede parts that are still open).
+case $'\n'"$parsed" in
+    *$'\n'unclosed-comment$'\t'*) warn "unclosed <!-- in PR body; skipping sync"; exit 0 ;;
+esac
+parts_json="$(printf '%s\n' "$parsed" \
     | jq -R -s -c --argjson max "$MAX_PARTS" 'split("\n") | map(select(length > 0) | split("\t") | {text: (.[1:] | join("\t")), partKind: .[0]}) | map(select(.text != "")) | .[:$max]')" \
     || { warn "could not build parts"; exit 0; }
 [ -n "$parts_json" ] || exit 0
