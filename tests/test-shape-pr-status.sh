@@ -15,12 +15,13 @@ T=$(mktemp -d -t shape-pr-status-XXXXXX)
 trap 'rm -rf "$T"' EXIT
 
 extract_fn() { sed -n "/^${1}() {/,/^}/p" "$COORD_WATCH"; }
-for fn in is_own_worktree_dir own_wt_dir_for_issue pr_status_desc idle_park_marker_live pr_status_sweep_pass; do
+for fn in is_own_worktree_dir own_wt_dir_for_issue pr_status_desc idle_park_marker_live live_worktree_issues pr_open_snapshot pr_open_snapshot_invalidate pr_comment_hold_cached pr_status_sweep_pass; do
     body="$(extract_fn "$fn")"
     [ -n "$body" ] || red "could not extract $fn"
     eval "$body"
 done
 declare -gA PR_STATUS_LAST=()
+PR_OPEN_SNAP=""; PR_OPEN_SNAP_AT=0; PR_OPEN_SNAP_TTL_SECS=30
 PR_STATUS_BACKOFF_UNTIL=0
 
 # Fixture: own worktrees on branches fix/issue-N (PROJECT_DIR is not a git
@@ -53,14 +54,21 @@ eval "$(sed -n "/^PR_COMMENT_HOLD_JQ='/,/(\.\[-1\] \/\/ \"\")'\$/p" "$COORD_WATC
 GH_API_RC=0
 gh() {
     case "$1" in
-        pr) if [ -f "$T/prs.json" ]; then
+        pr) if [ "$2" = "view" ]; then   # comments read: the REAL --jq filter over the fixture PR's comments
                 local a prev="" expr=""
                 for a in "$@"; do [ "$prev" = "--jq" ] && expr="$a"; prev="$a"; done
-                jq -r "$expr" "$T/prs.json"
-            else cat "$T/prs"; fi ;;
+                echo "$3" >> "$T/view.log"
+                jq -c --argjson n "$3" '.[] | select(.number == $n)' "$T/prs.json" | jq -r "$expr"
+            elif [ -f "$T/prs.json" ]; then cat "$T/prs.json"
+            else   # issue #1209: the sweep reads one JSON snapshot; build it from the TSV fixture
+                jq -Rn '[inputs | split("\t") | {number: (.[0] | tonumber), headRefName: .[1], headRefOid: .[2], isDraft: (.[3] == "true"),
+                    body: (if .[4] == "hold" then "> ⛔ **COORDINATOR HOLD** x" else "x" end), updatedAt: "", comments: []}]' "$T/prs"
+            fi ;;
         api) shift; echo "$*" >> "$T/api.log"; [ -z "${GH_API_ERR:-}" ] || echo "$GH_API_ERR" >&2; return "$GH_API_RC" ;;
     esac
 }
+# one sweep = one timer tick: drop the shared open-PR snapshot first
+sweep() { pr_open_snapshot_invalidate; pr_status_sweep_pass; }
 
 tab() { local IFS=$'\t'; printf '%s\n' "$*"; }
 { tab 1 fix/issue-1 sha1 true -
@@ -76,7 +84,7 @@ printf 'iss-6\niss-7\n' > "$T/shells"   # 6: window exists, CLI gone (bare shell
 git init -q -b fix/issue-7 "$WORKSPACE/wt-issue-7"; mkdir -p "$WORKSPACE/wt-issue-7/.swarm/tasks"   # 7 is exercised in the fixture-driven phase below
 printf 'iss-1\n' > "$T/busy"
 
-pr_status_sweep_pass
+sweep
 api() { grep -c "$1" "$T/api.log" || true; }
 has() { grep -q -- "$1" "$T/api.log" || red "missing: $1"; }
 has 'statuses/sha1 -f state=pending .*description=working: iss-1, busy as of [0-9][0-9]:[0-9][0-9]'; green "busy -> pending working"
@@ -89,20 +97,20 @@ has 'context=swarm/worker' ; green "context swarm/worker"
 [ "$(wc -l < "$T/api.log")" = 6 ] || red "expected 6 posts (operator PR and foreign-issue PR skipped), got $(wc -l < "$T/api.log")"
 green "operator's own and foreign PRs untouched"
 
-pr_status_sweep_pass
+sweep
 [ "$(wc -l < "$T/api.log")" = 6 ] || red "unchanged second cycle made an API call"
 grep -q 'reason=unchanged' "$EVENTS_LOG" || red "no unchanged skip event"
 green "unchanged second cycle: no API call"
 
 tab 1 fix/issue-1 sha1b true - > "$T/prs"
-pr_status_sweep_pass
+sweep
 [ "$(wc -l < "$T/api.log")" = 7 ] || red "new SHA should repost"
 green "new push (new SHA) reposts"
 
 # Fail open: API error logs, backs off, does not abort.
 GH_API_RC=1; GH_API_ERR="gh: API rate limit exceeded (HTTP 403)"; PR_STATUS_LAST=()
 tab 2 fix/issue-2 sha2 true - > "$T/prs"
-pr_status_sweep_pass || red "api error must not fail the pass"
+sweep || red "api error must not fail the pass"
 grep -q 'reason=api_error' "$EVENTS_LOG" || red "no api_error event"
 [ "$PR_STATUS_BACKOFF_UNTIL" -gt "$(date +%s)" ] || red "no backoff set"
 green "auth/rate-limit api error fails open with backoff"
@@ -110,7 +118,7 @@ green "auth/rate-limit api error fails open with backoff"
 # A per-PR error (head moved: 422) skips only that PR; the sweep goes on.
 GH_API_ERR="gh: Validation Failed (HTTP 422)"; PR_STATUS_LAST=(); PR_STATUS_BACKOFF_UNTIL=0; : > "$T/api.log"
 { tab 2 fix/issue-2 sha2 true -; tab 1 fix/issue-1 sha1 true -; } > "$T/prs"
-pr_status_sweep_pass || red "per-PR error must not fail the pass"
+sweep || red "per-PR error must not fail the pass"
 [ "$PR_STATUS_BACKOFF_UNTIL" -le "$(date +%s)" ] || red "a per-PR 422 backed off the whole sweep"
 [ "$(wc -l < "$T/api.log")" = 2 ] || red "PR after the failing one was not attempted"
 GH_API_ERR=""
@@ -118,7 +126,7 @@ green "per-PR api error skips that PR only, no sweep backoff"
 
 # Gate off.
 GH_API_RC=0; PR_STATUS_BACKOFF_UNTIL=0; SWARM_PR_STATUS=0; n=$(wc -l < "$T/api.log")
-pr_status_sweep_pass
+sweep
 [ "$(wc -l < "$T/api.log")" = "$n" ] || red "SWARM_PR_STATUS=0 still posted"
 green "SWARM_PR_STATUS=0 disables"
 
@@ -141,7 +149,7 @@ cat > "$T/prs.json" <<'JSON'
  {"number":7,"headRefName":"fix/issue-7","headRefOid":"sha7","isDraft":true,"body":"x","comments":[]}
 ]
 JSON
-pr_status_sweep_pass
+sweep
 has 'statuses/sha1 -f state=pending .*description=held by coordinator'; green "SWARM_COORDINATOR_HOLD comment (no body banner) -> held"
 has 'statuses/sha2 -f state=pending .*description=idle: waiting on review/input'; green "hold lifted by a later comment -> not held"
 has 'statuses/sha3 -f state=pending .*description=held by coordinator'; green "body banner still holds"
@@ -152,20 +160,20 @@ M="$WORKSPACE/wt-issue-7/.swarm/tasks/.idle-parked"; PIDF="$WORKSPACE/wt-issue-7
 # by the marker's heartbeat (mtime), never by a pid it cannot see. Pid files below are deliberately misleading.
 date +%s > "$M"
 PR_STATUS_LAST=(); : > "$T/api.log"
-pr_status_sweep_pass
+sweep
 has 'statuses/sha7 -f state=pending .*description=parked: idle shell'; green "fresh heartbeat, no pid file -> parked"
 printf '%s\n' "999999" > "$PIDF"   # a container pid: names nothing (or something unrelated) on the host
 PR_STATUS_LAST=(); : > "$T/api.log"
-pr_status_sweep_pass
+sweep
 has 'statuses/sha7 -f state=pending .*description=parked: idle shell, waiting for a brief'; green "fresh heartbeat + unresolvable pid -> parked (a pid check would call this a crash)"
 touch -d '5 minutes ago' "$M"
 printf '%s\n' "$$" > "$PIDF"       # a live HOST pid must not rescue a dead heartbeat
 PR_STATUS_LAST=(); : > "$T/api.log"
-pr_status_sweep_pass
+sweep
 has 'statuses/sha7 -f state=failure .*description=worker exited: no CLI in window'; green "stale heartbeat + live host pid -> failure (a pid check would call this parked)"
 touch "$M"
 PR_STATUS_LAST=()
-pr_status_sweep_pass
+sweep
 has 'statuses/sha7 -f state=pending .*description=parked: idle shell'; green "heartbeat resumes -> parked again"
 
 # The producer side: run_idle_shell writes the marker on entry and removes it when the shell exits.
@@ -177,3 +185,27 @@ grep -q 'rm -f "\$rcfile" "\$IDLE_SHELL_PIDFILE" "\$IDLE_PARKED_MARKER"' "$LISTE
 green "run_idle_shell writes the park marker on entry and removes it on exit"
 grep -c 'touch -c "\$IDLE_PARKED_MARKER"' "$LISTENER" | grep -qx 2 || red "poll_for_brief lost its park-marker heartbeat (both loops must touch it, #925)"
 green "poll_for_brief heartbeats the park marker in both loops"
+
+# --- issue #1209: idle repo = no gh call; one open-PR read per tick; comments only when updatedAt moves ---
+: > "$T/gh.calls"; : > "$T/view.log"
+gh() { echo "$*" >> "$T/gh.calls"; case "$1 $2" in "pr view") echo "-";; "pr list") echo "[]";; esac; }
+SAVE_WS="$WORKSPACE"; WORKSPACE="$T/empty-ws"; mkdir -p "$WORKSPACE"
+sweep
+[ ! -s "$T/gh.calls" ] || red "no live worktree: the sweep still called gh: $(cat "$T/gh.calls")"
+green "#1209: no live worktree -> sweep makes 0 gh calls"
+WORKSPACE="$SAVE_WS"; PR_STATUS_BACKOFF_UNTIL=0
+sweep
+[ "$(wc -l < "$T/gh.calls")" = 1 ] || red "expected exactly one gh pr list per sweep: $(cat "$T/gh.calls")"
+green "#1209: live worktrees, empty repo -> exactly 1 gh call"
+gh() { case "$1 $2" in "pr list") cat "$T/snap.json";; "pr view") echo "$3" >> "$T/view.log"; echo "-";; esac; }
+cat > "$T/snap.json" <<'JSON'
+[{"number":1,"headRefName":"fix/issue-1","headRefOid":"s1","isDraft":true,"body":"x","updatedAt":"T1"},
+ {"number":9,"headRefName":"operator/own","headRefOid":"s9","isDraft":true,"body":"x","updatedAt":"T1"}]
+JSON
+: > "$T/view.log"; rm -rf "$PROJECT_DIR/.swarm/pr-hold-cache"
+sweep; sweep
+[ "$(cat "$T/view.log")" = "1" ] || red "comments should be read once for own PR 1 (not PR 9, not again at same updatedAt): $(cat "$T/view.log" | tr '\n' ' ')"
+sed -i 's/"updatedAt":"T1"},$/"updatedAt":"T2"},/' "$T/snap.json"
+sweep
+[ "$(cat "$T/view.log" | tr '\n' ' ')" = "1 1 " ] || red "updatedAt moved: comments should be re-read once: $(cat "$T/view.log" | tr '\n' ' ')"
+green "#1209: comments are read per own PR only when updatedAt changes"

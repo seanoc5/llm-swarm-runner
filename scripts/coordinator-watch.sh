@@ -5120,6 +5120,46 @@ def ci: (.statusCheckRollup // [] | ci_real) as $all
                       else "pass" end;
 PRCIJQ
 }
+# issue #1209: one open-PR snapshot per timer tick, shared by pr_poll_pass,
+# pr_open_details_load (pr_ci_state/pr_risk_glyph/...) and pr_status_sweep_pass,
+# which used to each run their own `gh pr list --state open`. A single page
+# (--limit 100); no `comments` (hold comments are read per PR, only when its
+# updatedAt moved: pr_status_sweep_pass). The timer loop drops it at the start
+# of every tick; the TTL only guards a caller outside the loop. Must be called
+# in the current shell (not inside $(...)) or the cache is lost.
+PR_OPEN_SNAP=""
+PR_OPEN_SNAP_AT=0
+PR_OPEN_SNAP_TTL_SECS="${PR_OPEN_SNAP_TTL_SECS:-30}"
+pr_open_snapshot_invalidate() {
+    PR_OPEN_SNAP=""
+    PR_OPEN_SNAP_AT=0
+}
+pr_open_snapshot() {
+    local now out
+    now="$(date +%s)"
+    if [ -n "$PR_OPEN_SNAP" ] && [ $((now - PR_OPEN_SNAP_AT)) -lt "$PR_OPEN_SNAP_TTL_SECS" ]; then
+        return 0
+    fi
+    out="$(cd "$PROJECT_DIR" && gh pr list --state open --limit 100 \
+            --json number,headRefName,headRefOid,isDraft,createdAt,updatedAt,body,statusCheckRollup,mergeable,baseRefName 2>/dev/null)" || return 1
+    jq -e 'type == "array"' >/dev/null 2>&1 <<< "$out" || return 1
+    PR_OPEN_SNAP="$out"
+    PR_OPEN_SNAP_AT="$now"
+}
+
+# live_worktree_issues: one issue number per line for each live own
+# $WORKSPACE/wt-issue-N directory (issue #1209). Local only, no gh call; lets the
+# gh-path passes skip GitHub entirely on a repo with no worktrees.
+live_worktree_issues() {
+    local d n
+    for d in "$WORKSPACE"/wt-issue-*; do
+        [ -d "$d" ] || continue
+        n="${d##*/wt-issue-}"
+        [[ "$n" =~ ^[0-9]+$ ]] || continue
+        is_own_worktree_dir "$d" || continue
+        printf '%s\n' "$n"
+    done
+}
 pr_open_details_load() {
     [ "$PR_RISK_LOADED" = "0" ] || return 0
     PR_RISK_LOADED=1
@@ -5176,16 +5216,18 @@ pr_open_details_load() {
         done
         return 0
     fi
+    pr_open_snapshot || return 0   # issue #1209: shared per-tick snapshot
     while IFS=$'\t' read -r n k r c m h b; do
         [ -n "$n" ] || continue
+        # "-" placeholders: a tab-IFS read collapses empty fields, which shifted a
+        # glyph-less PR's CI state into the risk column (issue #1209).
+        [ "$r" != "-" ] || r=""; [ "$m" != "-" ] || m=""; [ "$h" != "-" ] || h=""; [ "$b" != "-" ] || b=""
         PR_HOLD_CACHE[$n]="$k"
         PR_RISK_CACHE[$n]="$r"
         PR_CI_CACHE[$n]="${c:-none}"
         PR_MERGE_CACHE[$n]="$m"$'\t'"$h"$'\t'"$b"
-    done < <(cd "$PROJECT_DIR" && gh pr list --state open --limit 200 \
-            --json number,body,statusCheckRollup,mergeable,headRefOid,baseRefName \
-            --jq "$CI_ROLLUP_DROP_LIVENESS_JQ$(pr_ci_jq)"'
-                  .[] | "\(.number)\t\(if ((.body // "") | test("(?m)^> ⛔ \\*\\*COORDINATOR HOLD\\*\\*")) then "hold" else "-" end)\t\(((.body // "") | capture("(?<r>🟢|🟡|🔴)").r?) // "")\t\(ci)\t\(.mergeable // "")\t\(.headRefOid // "")\t\(.baseRefName // "")"' 2>/dev/null)
+    done < <(printf '%s\n' "$PR_OPEN_SNAP" | jq -r "$CI_ROLLUP_DROP_LIVENESS_JQ$(pr_ci_jq)"'
+                  .[] | "\(.number)\t\(if ((.body // "") | test("(?m)^> ⛔ \\*\\*COORDINATOR HOLD\\*\\*")) then "hold" else "-" end)\t\(((.body // "") | capture("(?<r>🟢|🟡|🔴)").r?) // "-")\t\(ci)\t\(.mergeable // "-")\t\(.headRefOid // "-")\t\(.baseRefName // "-")"' 2>/dev/null)
 }
 pr_risk_glyph() {
     [ "$WATCH_WINDOW_FLAG_RISK" = "1" ] || return 0
@@ -5413,12 +5455,34 @@ pr_poll_pass() {
             log_skip github_source.close_skipped pr_poll "reason=close_skipped_no_reap"
         fi
     else
-        prs="$(cd "$PROJECT_DIR" && gh pr list --state all --limit 500 \
-            --json headRefName,state,number,createdAt,isDraft \
-            --jq '.[] | "\(.headRefName)\t\(.state)\t\(.number)\t\(.createdAt)\t\(.isDraft)"' 2>/dev/null)" || {
-            log_event pr_poll.error "reason=gh_pr_list_failed"
+        # issue #1209: the old `gh pr list --state all --limit 500` cost 5
+        # paginated GraphQL calls a minute per repo, idle or not. Now: (1) no
+        # live worktree = nothing to reap or flag, so no gh call at all; (2) the
+        # shared one-page open-PR snapshot; (3) ONE small recent-PRs page, only
+        # when some live worktree's branch is not in the open list (its PR is
+        # merged/closed, or it has none yet). A terminal PR that fell out of the
+        # newest 30 is left to orphan_sweep_pass (reap-orphan-worktrees.sh).
+        local wt_issues i open_branches recent missing=0
+        wt_issues="$(live_worktree_issues)"
+        if [ -z "$wt_issues" ]; then
+            ORPHAN_PR_LOGGED=(); FOLLOWUP_SKIP_LOGGED=()   # what the per-PR loop would have dropped
             return 0
-        }
+        fi
+        pr_open_snapshot || { log_event pr_poll.error "reason=gh_pr_list_failed"; return 0; }
+        prs="$(jq -r '.[] | "\(.headRefName)\tOPEN\t\(.number)\t\(.createdAt)\t\(.isDraft)"' <<< "$PR_OPEN_SNAP" 2>/dev/null)" || prs=""
+        open_branches="$(jq -r '.[].headRefName' <<< "$PR_OPEN_SNAP" 2>/dev/null)" || open_branches=""
+        for i in $wt_issues; do
+            grep -qxF "fix/issue-$i" <<< "$open_branches" || { missing=1; break; }
+        done
+        if [ "$missing" = "1" ]; then
+            if recent="$(cd "$PROJECT_DIR" && gh pr list --state all --limit 30 \
+                    --json headRefName,state,number,createdAt,isDraft \
+                    --jq '.[] | select(.state != "OPEN") | "\(.headRefName)\t\(.state)\t\(.number)\t\(.createdAt)\t\(.isDraft)"' 2>/dev/null)"; then
+                [ -z "$recent" ] || prs="${prs:+$prs$'\n'}$recent"
+            else
+                log_event pr_poll.error "reason=gh_pr_list_failed recent=1"
+            fi
+        fi
     fi
     [ -n "$prs" ] || return 0
 
@@ -6398,16 +6462,46 @@ idle_park_marker_live() {
     [ $(( $(date +%s) - mt )) -le "${IDLE_PARK_HEARTBEAT_MAX:-30}" ]
 }
 
+# pr_comment_hold_cached <pr> <updatedAt> (issue #1209)
+#
+# Echoes "held" or "-". Reads the PR's comments with ONE `gh pr view` only when
+# <updatedAt> differs from the one last read (a new comment moves it); the
+# snapshot deliberately carries no `comments`. Run in a $(...) subshell by the
+# caller, so the cache lives in files, not variables. A failed read fails open
+# (not held) and is not cached, so the next sweep retries.
+pr_comment_hold_cached() {
+    local pr="$1" upd="$2" dir f sig="" st
+    dir="${PROJECT_DIR:-.}/.swarm/pr-hold-cache"
+    f="$dir/$pr"
+    if [ -n "$upd" ] && [ -f "$f" ]; then
+        { IFS=$'\t' read -r sig st; } < "$f" 2>/dev/null || true
+        if [ "$sig" = "$upd" ]; then printf '%s' "$st"; return 0; fi
+    fi
+    if st="$(cd "$PROJECT_DIR" && gh pr view "$pr" --json comments --jq "$PR_COMMENT_HOLD_JQ" 2>/dev/null </dev/null)"; then
+        [ "$st" = "held" ] || st="-"
+        if [ -n "$upd" ] && mkdir -p "$dir" 2>/dev/null; then
+            printf '%s\t%s\n' "$upd" "$st" > "$f" 2>/dev/null || true
+        fi
+        printf '%s' "$st"
+    else
+        printf '%s' "-"
+    fi
+}
+
 pr_status_sweep_pass() {
     [ "${SWARM_PR_STATUS:-1}" = "1" ] || return 0
     command -v gh >/dev/null 2>&1 || return 0
     local now
     now=$(date +%s)
     [ "$now" -ge "$PR_STATUS_BACKOFF_UNTIL" ] || return 0
+    # issue #1209: only own-worktree PRs get a status, so no live worktree
+    # means nothing to post: skip without calling GitHub.
+    [ -n "$(live_worktree_issues)" ] || return 0
+    pr_open_snapshot || return 0   # shared per-tick snapshot; failure = skip this sweep
 
-    local pr branch sha draft hold issue wt wt_branch win state desc key hhmm rc apierr
+    local pr branch sha draft hold upd issue wt wt_branch win state desc key hhmm rc apierr
     hhmm="$(date +%H:%M)"
-    while IFS=$'\t' read -r pr branch sha draft hold; do
+    while IFS=$'\t' read -r pr branch sha draft hold upd; do
         [ -n "$pr" ] || continue
         # Only own-worker PRs: branch ends in issue-N AND that issue's own
         # worktree currently has this branch checked out.
@@ -6419,6 +6513,12 @@ pr_status_sweep_pass() {
         if [ -z "$sha" ]; then
             log_skip pr.status.skip "$pr" "pr=$pr reason=no_sha"
             continue
+        fi
+
+        # Comment-based hold (issue #757): read the PR's comments only for an own
+        # PR, and only when its updatedAt moved since the last read (#1209).
+        if [ "$hold" != "hold" ] && [ "$(pr_comment_hold_cached "$pr" "$upd")" = "held" ]; then
+            hold=hold
         fi
 
         win="iss-$issue"
@@ -6475,9 +6575,7 @@ pr_status_sweep_pass() {
         fi
         PR_STATUS_LAST[$pr]="$sha|$state|$key"
         log_event pr.status.post "pr=$pr sha=${sha:0:7} state=$state desc=\"$desc\""
-    done < <(cd "$PROJECT_DIR" && gh pr list --state open --limit 200 \
-        --json number,headRefName,headRefOid,isDraft,body,comments \
-        --jq '.[] | "\(.number)\t\(.headRefName)\t\(.headRefOid // "")\t\(.isDraft)\t\(if (((.body // "") | test("(?m)^> ⛔ \\*\\*COORDINATOR HOLD\\*\\*")) or (('"$PR_COMMENT_HOLD_JQ"') == "held")) then "hold" else "-" end)"' 2>/dev/null || true)
+    done < <(jq -r '.[] | "\(.number)\t\(.headRefName)\t\(.headRefOid // "")\t\(.isDraft)\t\(if ((.body // "") | test("(?m)^> ⛔ \\*\\*COORDINATOR HOLD\\*\\*")) then "hold" else "-" end)\t\(.updatedAt // "")"' <<< "$PR_OPEN_SNAP" 2>/dev/null || true)
 }
 
 # stranded_brief_queue_lines <worktree-dir>
@@ -8069,6 +8167,7 @@ run_watch_timer_loop() {
     # end-of-tick marker, so keep window sweeps and pr_poll_pass BEFORE ready_sweep_pass.
     while true; do
         sleep "$WATCH_TIMER_TICK_SECS"
+        pr_open_snapshot_invalidate   # issue #1209: one open-PR fetch per tick
         # issue #457: a full pause stops every sweep here (reaps, PR polls, hold
         # retries); the main poll loop still records outcomes into coord-inbox/.
         watch_pause_full "$PROJECT_DIR/.swarm" && continue

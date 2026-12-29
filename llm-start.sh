@@ -1297,8 +1297,10 @@ watcher_pane_scan() {
     local dead idx startcmd live=0
     local corpses=()
     while IFS=' ' read -r dead idx startcmd; do
+        # issue #1209: any checkout's coordinator-watch.sh counts (a sibling
+        # llm-swarm-runner* clone ran a second watcher for the same project).
         case "$startcmd" in
-            *"$script"*)
+            *"$script"*|*/scripts/"${script##*/}"*)
                 if [ "$dead" = "1" ]; then
                     corpses+=("$idx")
                 else

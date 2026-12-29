@@ -43,7 +43,11 @@ cat > "$T/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "${*:1:5}" | head -n1 >> "$GH_LOG"   # one line per call: the jq arg is multi-line
 case "$1 $2" in
-    "pr list") cat "$FIX/gh-pr.out" 2>/dev/null ;;
+    "pr list")  # issue #1209: the open-PR snapshot (JSON, has statusCheckRollup) vs the recent-PRs TSV page
+        case "$*" in
+            *statusCheckRollup*) cat "$FIX/gh-open.json" 2>/dev/null || echo '[]' ;;
+            *)                   cat "$FIX/gh-pr.out" 2>/dev/null ;;
+        esac ;;
     "issue list") cat "$FIX/gh-issue.out" 2>/dev/null ;;
     "pr view")  # one canned file per read kind and PR; a missing file = gh failure
         case "$*" in
@@ -74,11 +78,11 @@ fresh_all() {  # fresh mirror for every kind/state the passes ask for
 }
 gh_calls() { wc -l < "$GH_LOG" | tr -d ' '; }
 curl_calls() { wc -l < "$CURL_LOG" | tr -d ' '; }
-reset() { : > "$CURL_LOG"; : > "$GH_LOG"; : > "$P/.swarm/events.log"; rm -rf "$P/.swarm/github-source-state"; echo ok > "$MODE"; }
+reset() { pr_open_snapshot_invalidate; : > "$CURL_LOG"; : > "$GH_LOG"; : > "$P/.swarm/events.log"; rm -rf "$P/.swarm/github-source-state"; echo ok > "$MODE"; }
 
 # ── pull the functions under test out of the watcher ─────────────────────────
 # shellcheck disable=SC1090
-eval "$(sed -n '/^pr_ci_jq() {/,/^}/p; /^pr_ci_read_gh() {/,/^}/p; /^conflict_brief_pass_one() {/,/^}/p; /^sidelined_ci_failing_note() {/,/^}/p; /^pr_body_fill() {/,/^}/p; /^pr_open_details_load() {/,/^}/p; /^pr_risk_glyph() {/,/^}/p; /^pr_ci_state() {/,/^}/p; /^pr_poll_pass() {/,/^}/p; /^activity_poll_pass() {/,/^}/p; /^blocked_pr_sweep_pass() {/,/^}/p; /^log_event() {/,/^}/p; /^log_skip() {/,/^}/p; /^pr_flag_apply() {/,/^}/p' "$WATCH")"
+eval "$(sed -n '/^pr_ci_jq() {/,/^}/p; /^pr_ci_read_gh() {/,/^}/p; /^conflict_brief_pass_one() {/,/^}/p; /^sidelined_ci_failing_note() {/,/^}/p; /^pr_body_fill() {/,/^}/p; /^pr_open_details_load() {/,/^}/p; /^pr_open_snapshot() {/,/^}/p; /^pr_open_snapshot_invalidate() {/,/^}/p; /^live_worktree_issues() {/,/^}/p; /^pr_risk_glyph() {/,/^}/p; /^pr_ci_state() {/,/^}/p; /^pr_poll_pass() {/,/^}/p; /^activity_poll_pass() {/,/^}/p; /^blocked_pr_sweep_pass() {/,/^}/p; /^log_event() {/,/^}/p; /^log_skip() {/,/^}/p; /^pr_flag_apply() {/,/^}/p' "$WATCH")"
 eval "$(sed -n '/^maybe_run_check() {/,/^}/p' "$WATCH" | sed '1s/maybe_run_check/real_maybe_run_check/')"
 eval "$(sed -n '/^pr_ci_green_note() {/,/^}/p' "$WATCH" | sed '1s/pr_ci_green_note/real_pr_ci_green_note/')"
 . "$ROOT/scripts/_checkout-staleness.sh"
@@ -90,7 +94,7 @@ declare -gA PR_RISK_CACHE=() PR_CI_CACHE=() PR_HOLD_CACHE=() PR_MERGE_CACHE=() P
 declare -gA PR_CI_SIG=() PR_CI_RES=() PR_CI_AT=() PR_CREATED_AT_CACHE=() CONFLICT_BRIEF_SENT=() SIDELINED_CI_NOTED=()
 PR_CI_PENDING_REFRESH_SECS=300; CI_FAILING_RING_DIR="$T/ring"
 declare -gA ORPHAN_PR_LOGGED=() FOLLOWUP_SKIP_LOGGED=() ACTIVITY_ANNOUNCED_PR=() ACTIVITY_ANNOUNCED_ISSUE=()
-PR_RISK_LOADED=0; PR_FROM_MIRROR=0; WATCH_WINDOW_FLAG_RISK=1; WATCHER_AUTOCLOSE=0; WATCHER_AUTOCLOSE_MODE=merged
+PR_OPEN_SNAP=""; PR_OPEN_SNAP_AT=0; PR_OPEN_SNAP_TTL_SECS=30; PR_RISK_LOADED=0; PR_FROM_MIRROR=0; WATCH_WINDOW_FLAG_RISK=1; WATCHER_AUTOCLOSE=0; WATCHER_AUTOCLOSE_MODE=merged
 WATCH_SIDELINED_CI_NOTE=0; WATCH_CONFLICT_BRIEF=0; WATCH_CHECK_ON_DONE=0
 ACTIVITY_POLL_OVERLAP_SECS=30; LAST_ACTIVITY_POLL_TS="2026-12-29T00:00:00Z"
 SWARM_PARKED_FILE="$T/none"; LAST_BLOCKED_PR_SWEEP=0; WATCH_BLOCKED_PR_SWEEP_SECS=1
