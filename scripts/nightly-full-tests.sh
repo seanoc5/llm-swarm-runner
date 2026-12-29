@@ -30,7 +30,8 @@
 # (default ~/.local/state/swarm-nightly), NIGHTLY_LOG_KEEP (14 runs),
 # NIGHTLY_LANE_TIMEOUT (5400 s), NIGHTLY_PAUSE_SECS (21600 s).
 #
-# Exit: 0 every lane that ran passed; 1 a lane failed; 2 config/infra error.
+# Exit: 0 every lane that ran passed; 1 a lane failed or a repo could not be
+# synced (NOT RUN row in summary.md); 2 config/infra error.
 
 set -uo pipefail
 
@@ -97,31 +98,48 @@ for dir in "${REPOS[@]}"; do
     name="$(basename "$dir")"
     clone="$NIGHTLY_HOME/nightly-$name"   # distinct basename: fand-etl derives its test DB from it
     repo_log="$RUN_DIR/$name"; mkdir -p "$repo_log"
-    repo_fail=0 repo_rows=""
+    repo_fail=0 repo_rows="" sha="-" branch="master"
+
+    # A repo that cannot be synced/updated must not vanish from the night: it gets
+    # its own NOT RUN row, counts as a failure (exit 1) and is filed like a failed lane.
+    not_run() {
+        log "$name: $1"; repo_fail=1
+        repo_rows+="| $name | (all lanes) | NOT RUN: $2 | - |"$'\n'
+    }
 
     # sync the clone to origin's default branch
-    url="$(git -C "$dir" remote get-url origin 2>/dev/null)" || { log "$name: no origin remote"; INFRA=1; continue; }
-    [ -d "$clone/.git" ] || git clone -q "$url" "$clone" || { log "$name: clone failed"; INFRA=1; continue; }
-    branch="$(git -C "$clone" remote show origin 2>/dev/null | sed -n 's/.*HEAD branch: //p')"
-    branch="${branch:-master}"
-    if ! { git -C "$clone" fetch -q origin "$branch" && git -C "$clone" checkout -q -B "$branch" "origin/$branch" \
-           && git -C "$clone" clean -q -fdx; }; then
-        log "$name: could not sync clone to origin/$branch"; INFRA=1; continue
+    synced=0
+    url="$(git -C "$dir" remote get-url origin 2>/dev/null)" || { not_run "no origin remote" "no origin remote"; url=""; }
+    if [ -n "$url" ]; then
+        if [ ! -d "$clone/.git" ] && ! git clone -q "$url" "$clone"; then
+            not_run "clone failed" "could not clone"
+        else
+            branch="$(git -C "$clone" remote show origin 2>/dev/null | sed -n 's/.*HEAD branch: //p')"
+            branch="${branch:-master}"
+            if ! { git -C "$clone" fetch -q origin "$branch" && git -C "$clone" checkout -q -B "$branch" "origin/$branch" \
+                   && git -C "$clone" clean -q -fdx; }; then
+                not_run "could not sync clone to origin/$branch" "could not sync"
+            else
+                synced=1
+            fi
+        fi
     fi
     # Submodules: checkout/clean leave them at the old pin (and clean -fdx stops at
     # their boundary), so a bumped pin would be silently ignored. No-op without .gitmodules.
-    if [ -f "$clone/.gitmodules" ]; then
+    if [ "$synced" = 1 ] && [ -f "$clone/.gitmodules" ]; then
         if ! { git -C "$clone" submodule sync -q --recursive \
                && git -C "$clone" submodule update -q --init --recursive --force \
                && git -C "$clone" submodule foreach -q --recursive 'git clean -q -ffdx'; }; then
-            log "$name: could not update submodules to the pinned commits"; INFRA=1; continue
+            not_run "could not update submodules to the pinned commits" "could not update submodules"; synced=0
         fi
     fi
-    sha="$(git -C "$clone" rev-parse --short HEAD)"
-    log "$name: clone at origin/$branch @ $sha"
-    for f in ${COPIES[$dir]:-}; do
-        [ -e "$dir/$f" ] && cp -a "$dir/$f" "$clone/$f" || log "$name: @copy $f missing in $dir"
-    done
+    if [ "$synced" = 1 ]; then
+        sha="$(git -C "$clone" rev-parse --short HEAD)"
+        log "$name: clone at origin/$branch @ $sha"
+        for f in ${COPIES[$dir]:-}; do
+            [ -e "$dir/$f" ] && cp -a "$dir/$f" "$clone/$f" || log "$name: @copy $f missing in $dir"
+        done
+    fi
 
     while IFS=$'\t' read -r lane cmd; do
         [ -n "$lane" ] || continue
@@ -141,7 +159,7 @@ for dir in "${REPOS[@]}"; do
         fi
         log "$name/$lane: $result"
         repo_rows+="| $name | $lane | $result | $mins |"$'\n'
-    done <<< "${LANES[$dir]:-}"
+    done <<< "$([ "$synced" = 1 ] && printf %s "${LANES[$dir]:-}")"
     SUMMARY+="$repo_rows"
 
     [ "$repo_fail" = 1 ] || continue
