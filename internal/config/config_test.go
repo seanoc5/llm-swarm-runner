@@ -217,6 +217,12 @@ projects:
 	if host.DefaultOwner != "seanoc5" || host.Projects[0].Slug != "pdocs" || host.Projects[1].Slug != "" {
 		t.Errorf("host slug fields not parsed: %+v", host)
 	}
+	if _, err := ParseHostConfig([]byte("host_id: h\ndefault_owner: a-github-owner-name-longer-than-twelve\n")); err != nil {
+		t.Errorf("long GitHub owner must be accepted: %v", err)
+	}
+	if _, err := ParseHostConfig([]byte("host_id: h\ndefault_owner: \"bad owner\"\n")); err == nil {
+		t.Errorf("expected invalid default_owner to be rejected")
+	}
 	if _, err := ParseHostConfig([]byte("host_id: h\nprojects:\n  - path: /a\n    slug: \"bad slug!\"\n")); err == nil {
 		t.Errorf("expected invalid host project slug to be rejected")
 	}

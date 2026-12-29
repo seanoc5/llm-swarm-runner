@@ -42,6 +42,7 @@ const (
 var (
 	hhmmRangeRe = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]-([01][0-9]|2[0-3]):[0-5][0-9]$`)
 	slugRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,11}$`)
+	ownerRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`)
 	repoSlugRe  = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 	memoryRe    = regexp.MustCompile(`^[0-9]+[kmgKMG]?$`)
 )
@@ -334,8 +335,8 @@ func (c *HostConfig) Validate() error {
 	if c.Desk.Enabled && strings.TrimSpace(c.Desk.URL) == "" {
 		errs = append(errs, "desk.url is required when desk.enabled is true")
 	}
-	if c.DefaultOwner != "" && !slugRe.MatchString(c.DefaultOwner) {
-		errs = append(errs, fmt.Sprintf("default_owner %q has invalid characters", c.DefaultOwner))
+	if c.DefaultOwner != "" && !ownerRe.MatchString(c.DefaultOwner) {
+		errs = append(errs, fmt.Sprintf("default_owner %q must be a GitHub owner name (up to 39 chars: letters, digits, hyphen)", c.DefaultOwner))
 	}
 	seen := make(map[string]struct{}, len(c.Projects))
 	for i, p := range c.Projects {
