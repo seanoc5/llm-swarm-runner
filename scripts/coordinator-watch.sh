@@ -319,13 +319,17 @@
 #                           alerts on any with no `merge.done pr=<N>` event in
 #                           events.log and no SWARM_WORKER_MERGE audit comment
 #                           (worker-merge.sh runs in the sandbox and cannot log
-#                           events). The alert is one urgent coord-inbox note
+#                           events; read per PR only when it is about to alert). The alert is one urgent coord-inbox note
 #                           (kind oob_merge) plus one Needs-you item naming who
 #                           merged it and the head sha. A merge the operator made
 #                           in the GitHub web UI alerts too; the note says so, so
 #                           the operator can dismiss it. 0 disables.
-#   WATCH_OOB_MERGE_SWEEP_SECS=60
-#                           (issue #1203) How often the pass above runs.
+#   WATCH_OOB_MERGE_SWEEP_SECS=300
+#                           (issue #1203) How often the pass above runs. 300, not 60:
+#                           ~10 swarms share one 5,000-point hourly GraphQL budget
+#                           (exhausted 2026-12-19, issues #1209/#1210). The list query
+#                           fetches no comments; a PR's comments are read only when it
+#                           has no merge.done event and is about to alert.
 #   WATCH_OOB_MERGE_GRACE_SECS=120
 #                           (issue #1203) A merge younger than this is not judged
 #                           yet: swarm-merge.sh logs merge.done and worker-merge.sh
@@ -2908,7 +2912,7 @@ ACTIVITY_POLL_OVERLAP_SECS="${ACTIVITY_POLL_OVERLAP_SECS:-30}"
 ACTIVITY_WAKE_PROMPT="${ACTIVITY_WAKE_PROMPT:-}"
 # issue #1203 — see header comment for all three.
 WATCH_OOB_MERGE_ALERT="${WATCH_OOB_MERGE_ALERT:-1}"
-WATCH_OOB_MERGE_SWEEP_SECS="${WATCH_OOB_MERGE_SWEEP_SECS:-60}"
+WATCH_OOB_MERGE_SWEEP_SECS="${WATCH_OOB_MERGE_SWEEP_SECS:-300}"
 WATCH_OOB_MERGE_GRACE_SECS="${WATCH_OOB_MERGE_GRACE_SECS:-120}"
 # issue #439 — see header comment for both.
 WATCH_WORKTREE_SWEEP_SECS="${WATCH_WORKTREE_SWEEP_SECS:-60}"
@@ -5928,9 +5932,14 @@ oob_default_branch() {
 # else gets one urgent coord-inbox note and one Needs-you item.
 #
 # Cursor: like activity_poll_pass it advances only after a successful gh query,
-# but it trails now by the grace window, so a merge too young to judge is
-# re-queried next pass. OOB_MERGE_ALERTED stops the overlap from re-alerting,
-# and is marked only after the inbox note landed, so a failed write retries.
+# but it trails now by the grace window plus the overlap, so a merge too young
+# to judge is re-queried next pass (independent of the sweep interval: an
+# unjudged merge is always newer than now-grace, hence newer than the cursor).
+# It also stays put when any alert or comment read in the pass failed, so that
+# merge is re-queried however old it has become. OOB_MERGE_ALERTED stops the
+# overlap from re-alerting, and is marked only after the inbox note landed.
+# GitHub quota: the list query carries no comments; a PR's comments are read
+# (gh pr view) only when it has no merge.done event and is about to alert.
 oob_merge_alert_pass() {
     [ "$WATCH_OOB_MERGE_ALERT" = "1" ] || return 0
     local since="$LAST_OOB_MERGE_TS" now_epoch cutoff new_cursor rows
@@ -5938,8 +5947,8 @@ oob_merge_alert_pass() {
     cutoff="$(date -u -d "@$((now_epoch - WATCH_OOB_MERGE_GRACE_SECS))" +'%Y-%m-%dT%H:%M:%SZ')"
     rows="$(cd "$PROJECT_DIR" && gh pr list --state merged --limit 100 \
             --search "merged:>=$since" \
-            --json number,title,url,baseRefName,headRefOid,mergeCommit,mergedAt,mergedBy,comments \
-            --jq '.[] | [.number, (.url // "-"), (.baseRefName // "-"), (.headRefOid // "-"), ((.mergeCommit.oid) // "-"), (.mergedAt // "-"), ((.mergedBy.login) // "-"), (([.comments[]?.body] | any(test("<!-- SWARM_WORKER_MERGE:"))) | tostring), ((.title // "-") | gsub("[\\t\\n\\r]"; " "))] | @tsv' 2>/dev/null)" || {
+            --json number,title,url,baseRefName,headRefOid,mergeCommit,mergedAt,mergedBy \
+            --jq '.[] | [.number, (.url // "-"), (.baseRefName // "-"), (.headRefOid // "-"), ((.mergeCommit.oid) // "-"), (.mergedAt // "-"), ((.mergedBy.login) // "-"), ((.title // "-") | gsub("[\\t\\n\\r]"; " "))] | @tsv' 2>/dev/null)" || {
         log_event oob_merge.error "reason=gh_pr_list_failed"
         return 0
     }
@@ -5948,9 +5957,9 @@ oob_merge_alert_pass() {
 
     local default_branch
     default_branch="$(oob_default_branch)"
-    local num url base head merge_sha merged_at by worker title
+    local num url base head merge_sha merged_at by worker title failed=0
     # Every field is non-empty ("-" placeholder): read collapses adjacent tabs.
-    while IFS=$'\t' read -r num url base head merge_sha merged_at by worker title; do
+    while IFS=$'\t' read -r num url base head merge_sha merged_at by title; do
         [ -n "$num" ] || continue
         [ "$by" != "-" ] || by=""
         [ "$merge_sha" != "-" ] || merge_sha=""
@@ -5963,14 +5972,28 @@ oob_merge_alert_pass() {
             OOB_MERGE_ALERTED[$num]=1
             continue
         fi
+        # Comments are read only here, for a PR about to alert (issue #1203: the
+        # list query used to fetch every PR's comments, burning GraphQL quota).
+        worker="$(cd "$PROJECT_DIR" && gh pr view "$num" --json comments \
+                --jq '([.comments[]?.body] | any(test("<!-- SWARM_WORKER_MERGE:"))) | tostring' 2>/dev/null)" || {
+            log_event oob_merge.error "reason=gh_pr_view_failed pr=$num"
+            failed=1
+            continue
+        }
         if [ "$worker" = "true" ]; then
             OOB_MERGE_ALERTED[$num]=1
             continue
         fi
-        oob_merge_alert "$num" "$url" "$head" "$merge_sha" "${by:-unknown}" "$merged_at" "$title" \
-            && OOB_MERGE_ALERTED[$num]=1
+        if oob_merge_alert "$num" "$url" "$head" "$merge_sha" "${by:-unknown}" "$merged_at" "$title"; then
+            OOB_MERGE_ALERTED[$num]=1
+        else
+            failed=1
+        fi
     done <<< "$rows"
-    LAST_OOB_MERGE_TS="$new_cursor"
+    # A failed alert or comment read keeps the old cursor so the next pass
+    # re-queries that merge (OOB_MERGE_ALERTED keeps the rest from re-alerting).
+    [ "$failed" = "0" ] && LAST_OOB_MERGE_TS="$new_cursor"
+    return 0
 }
 
 # oob_merge_alert <pr> <url> <head> <merge-sha> <merged-by> <merged-at> <title>

@@ -8,7 +8,9 @@
 #
 # gh is stubbed: `gh pr list` prints $PR_FIXTURE verbatim, already in the
 # tab-separated shape the pass's --jq produces:
-#   number url base head mergeSha mergedAt mergedBy workerMergeFlag title
+#   number url base head mergeSha mergedAt mergedBy title
+# `gh pr view <N>` prints "true" when N is listed in $WORKER_PRS (the
+# SWARM_WORKER_MERGE audit comment), else "false"; every call is logged.
 set -euo pipefail
 
 export SWARM_WORKTREE_GROUPING=flat
@@ -46,20 +48,25 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$FAKE_LLM_START"; chmod +x "$FAKE_LLM_
 
 PR_FIXTURE="$TEST_DIR/gh-pr-merged.tsv"
 GH_CALL_LOG="$TEST_DIR/gh-calls.log"
-: > "$PR_FIXTURE"; : > "$GH_CALL_LOG"
+LIST_LOG="$TEST_DIR/gh-list-args.log"; WORKER_PRS="$TEST_DIR/worker-prs.txt"
+: > "$PR_FIXTURE"; : > "$GH_CALL_LOG"; : > "$LIST_LOG"; : > "$WORKER_PRS"
 mkdir -p "$TEST_DIR/bin"
 cat > "$TEST_DIR/bin/gh" <<STUB
 #!/usr/bin/env bash
 printf '%s %s\n' "\$1" "\$2" >> "$GH_CALL_LOG"
-if [ "\$1" = "pr" ] && [ "\$2" = "list" ]; then cat "$PR_FIXTURE"; exit 0; fi
+if [ "\$1" = "pr" ] && [ "\$2" = "list" ]; then printf '%s\n' "\$*" >> "$LIST_LOG"; cat "$PR_FIXTURE"; exit 0; fi
+if [ "\$1" = "pr" ] && [ "\$2" = "view" ]; then
+    if grep -qx "\$3" "$WORKER_PRS"; then echo true; else echo false; fi
+    exit 0
+fi
 exit 0
 STUB
 chmod +x "$TEST_DIR/bin/gh"
 export PATH="$TEST_DIR/bin:$PATH"
 
 OLD=2020-01-01T00:00:00Z
-row() { # number base mergedAt by workerFlag
-    printf '%s\thttps://example.test/pr/%s\t%s\tabcdef0123456789\tfeedface0000\t%s\t%s\t%s\tTitle %s\n' "$1" "$1" "$2" "$3" "$4" "$5" "$1"
+row() { # number base mergedAt by
+    printf '%s\thttps://example.test/pr/%s\t%s\tabcdef0123456789\tfeedface0000\t%s\t%s\tTitle %s\n' "$1" "$1" "$2" "$3" "$4" "$1"
 }
 
 start_watcher() {
@@ -78,21 +85,22 @@ stop_watcher() {
     wait "$WATCH_PID" 2>/dev/null || true
     unset WATCH_PID
 }
-reset() { : > "$EVENTS_LOG"; rm -rf "$INBOX_DIR" "$PROJECT_DIR/.swarm/needs-you.jsonl" "$PROJECT_DIR/.swarm/needs-you.md"; : > "$GH_CALL_LOG"; }
+reset() { : > "$EVENTS_LOG"; rm -rf "$INBOX_DIR" "$PROJECT_DIR/.swarm/needs-you.jsonl" "$PROJECT_DIR/.swarm/needs-you.md"; : > "$GH_CALL_LOG"; : > "$LIST_LOG"; : > "$WORKER_PRS"; }
 notes() { find "$INBOX_DIR" -maxdepth 1 -name '*-oob_merge-*.md' -type f 2>/dev/null; }
 
 heading "Test 1: merges through the scripts are silent, an outside merge alerts once"
 reset
 {
-    row 501 master "$OLD" operator-bot false     # has merge.done below
-    row 502 master "$OLD" some-agent false       # nothing: must alert
-    row 503 master "$OLD" worker-bot true        # worker-merge.sh audit comment
-    row 504 feature/stack "$OLD" someone false   # not the default branch
-    row 505 master 2999-01-01T00:00:00Z agent2 false  # too young to judge
+    row 501 master "$OLD" operator-bot     # has merge.done below
+    row 502 master "$OLD" some-agent       # nothing: must alert
+    row 503 master "$OLD" worker-bot        # worker-merge.sh audit comment
+    row 504 feature/stack "$OLD" someone   # not the default branch
+    row 505 master 2999-01-01T00:00:00Z agent2  # too young to judge
     # Unknown merger and merge commit arrive as "-" placeholders: columns must not shift.
-    printf '506\thttps://example.test/pr/506\tmaster\tabcdef0123456789\t-\t%s\t-\tfalse\tTitle 506\n' "$OLD"
+    printf '506\thttps://example.test/pr/506\tmaster\tabcdef0123456789\t-\t%s\t-\tTitle 506\n' "$OLD"
 } > "$PR_FIXTURE"
 printf '2026-12-29T00:00:00Z  merge.done      pr=501 issue=none mode=operator\n' > "$EVENTS_LOG"
+echo 503 > "$WORKER_PRS"   # worker-merge.sh audit comment on PR 503
 start_watcher
 sleep 4   # several ticks over the same static fixture
 stop_watcher
@@ -121,7 +129,7 @@ fi
 
 heading "Test 2: WATCH_OOB_MERGE_ALERT=0 neither queries gh nor alerts"
 reset
-row 602 master "$OLD" some-agent false > "$PR_FIXTURE"
+row 602 master "$OLD" some-agent > "$PR_FIXTURE"
 start_watcher WATCH_OOB_MERGE_ALERT=0
 sleep 3
 stop_watcher
@@ -140,10 +148,49 @@ sleep 2
 grep -q 'oob_merge.error reason=gh_pr_list_failed' "$EVENTS_LOG" || red "gh failure not logged"
 [ -z "$(notes)" ] || red "alert fired on gh failure"
 cp "$TEST_DIR/gh.good" "$TEST_DIR/bin/gh"; chmod +x "$TEST_DIR/bin/gh"
-row 702 master "$OLD" some-agent false > "$PR_FIXTURE"
+row 702 master "$OLD" some-agent > "$PR_FIXTURE"
 sleep 3
 stop_watcher
 [ "$(notes | grep -c .)" = "1" ] || red "did not recover after gh failure"
 green "gh failure logged, then recovered"
+
+heading "Test 4: a failed alert keeps the cursor, so the merge is retried and then alerts"
+reset
+row 802 master "$OLD" some-agent > "$PR_FIXTURE"
+mkdir -p "$INBOX_DIR/processed" "$INBOX_DIR/self"
+chmod 555 "$INBOX_DIR"   # inbox write fails (mktemp cannot create the temp file)
+if [ -w "$INBOX_DIR" ]; then
+    yellow "skipped: inbox dir stays writable (running as root?), cannot simulate a failed write"
+else
+    # Zero overlap lets the cursor move within seconds (it is otherwise clamped
+    # at the boot time for the first ~30s), so "held" is a real assertion.
+    start_watcher ACTIVITY_POLL_OVERLAP_SECS=0
+    sleep 5
+    [ -z "$(notes)" ] || red "note landed although the inbox was read-only"
+    grep -q 'failed to write coord-inbox oob_merge entry for PR #802' "$TEST_DIR/watch.log" || red "failed write not reported: $(cat "$TEST_DIR/watch.log")"
+    SINCES="$(grep -o 'merged:>=[0-9TZ:-]*' "$LIST_LOG" | sort -u)"
+    [ "$(printf '%s\n' "$SINCES" | grep -c .)" = "1" ] || red "cursor moved despite the failed alert; queried since: $SINCES"
+    green "cursor held at one value across failed passes ($SINCES)"
+    chmod 755 "$INBOX_DIR"
+    sleep 3
+    stop_watcher
+    [ "$(notes | grep -c .)" = "1" ] || red "alert did not arrive once the inbox recovered"
+    [ "$(grep -o 'merged:>=[0-9TZ:-]*' "$LIST_LOG" | sort -u | grep -c .)" -gt 1 ] || red "cursor never advanced after recovery"
+    green "alert arrived on the retry, then the cursor advanced"
+fi
+chmod -R u+w "$INBOX_DIR" 2>/dev/null || true
+
+heading "Test 5: a pass whose merges are all recorded reads no comments"
+reset
+{ row 902 master "$OLD" operator-bot; row 903 master "$OLD" operator-bot; } > "$PR_FIXTURE"
+printf '2026-12-29T00:00:00Z  merge.done      pr=902 issue=none mode=operator\n2026-12-29T00:00:01Z  merge.done      pr=903 issue=none mode=operator\n' > "$EVENTS_LOG"
+start_watcher
+sleep 4
+stop_watcher
+grep -q '^pr list' "$GH_CALL_LOG" || red "pass never ran (test would be vacuous)"
+grep -q '^pr view' "$GH_CALL_LOG" && red "comments were read for merges with a merge.done event: $(cat "$GH_CALL_LOG")"
+grep -q 'comments' "$LIST_LOG" && red "list query still asks for comments"
+[ -z "$(notes)" ] || red "recorded merges alerted"
+green "all-recorded pass: no comment read, no alert, list query carries no comments"
 
 green "all oob-merge tests passed"
