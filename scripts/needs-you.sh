@@ -562,12 +562,14 @@ case "$cmd" in
         # differs from what the store renders (the Updated: time is ignored).
         [ -f "$md" ] || exit 0
         # A missing store counts as an empty list, so `render --write` clears a stale file.
-        if diff <(grep -v '^Updated:' "$md") <(render_md | grep -v '^Updated:') >/dev/null; then exit 0; fi
+        # The verified/unverified age text on Claim lines flips by itself as a stamp ages (#1240), so it is ignored too.
+        ny_norm() { grep -v '^Updated:' | sed -E 's/(verified|\(unverified since) [0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}\)?$/<stamp>/'; }
+        if diff <(ny_norm < "$md") <(render_md | ny_norm) >/dev/null; then exit 0; fi
         # Older needs-you.sh layout: same header and same open labels as the store
         # means a render wrote it, not a hand (it is rewritten at the next add/done).
         IFS= read -r first_line < "$md" || true
         if [ -e "$store" ] && [[ $first_line =~ ^'## Needs you ('[0-9]+' open)'$ ]] \
-            && [ "$(grep -oE '^- \*\*([A-Za-z][0-9]+|[a-z]*[0-9]+[a-z]+)\*\*' "$md" | tr -d '* -' | sort | paste -sd,)" = "$(open_items | jq -r '[.[].label] | sort | join(",")')" ]; then
+            && [ "$(grep -oE '^- \*\*([A-Za-z][0-9]+|[a-z]*[0-9]+[a-z]+)\*\*' "$md" | tr -d '* -' | LC_ALL=C sort | paste -sd,)" = "$(open_items | jq -r '[.[].label] | sort | join(",")')" ]; then
             exit 0
         fi
         echo "needs-you.md does not match needs-you.jsonl (or no list exists): it was written by hand" >&2
