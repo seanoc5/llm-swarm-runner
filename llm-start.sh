@@ -32,7 +32,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LLM_SWARM_DIR="${LLM_SWARM_DIR:-$SCRIPT_DIR}"
 
-SESSION_NAME="llm-$(basename "$PWD")"
+# SESSION_NAME, SWARM_SOCKET and SWARM_RESURRECT_DIR depend on the target
+# project directory (-C/--project, default $PWD), so they are set after flag
+# parsing and validation below (issue #1214).
 SYSTEM_PROMPT_FILE="$LLM_SWARM_DIR/prompts/coordinator.md"
 # Matches install-tmux-binding.sh's own default — same file, same override.
 TMUX_CONF="${TMUX_CONF:-$HOME/.tmux.conf}"
@@ -47,8 +49,9 @@ TMUX_CONF="${TMUX_CONF:-$HOME/.tmux.conf}"
 # Resurrect state for the swarm lives inside the repo (.swarm/tmux-resurrect/),
 # so save/restore is genuinely per-project. tmux-continuum is left disabled on
 # the swarm server; rely on manual prefix+Ctrl-s / prefix+Ctrl-r when desired.
-SWARM_SOCKET="swarm-$(basename "$PWD")"
-SWARM_RESURRECT_DIR="$PWD/.swarm/tmux-resurrect"
+SWARM_SOCKET=""
+SWARM_RESURRECT_DIR=""
+SESSION_NAME=""
 
 # Shadow `tmux` for the lifetime of this script so every tmux call below
 # routes to the swarm socket. Commands sent into panes (via send-keys) run in
@@ -66,6 +69,14 @@ llm-start.sh — Bootstrap a multi-agent tmux coordinator session
 USAGE
     llm-start.sh [FLAGS] [PROMPT]
 
+TARGET DIRECTORY
+    Defaults to \$PWD. Pick another with -C DIR / --project DIR (like
+    'git -C'). A positional argument is ALWAYS the PROMPT, never a directory.
+    Validation runs before any side effect (exit 2 on failure): DIR must
+    exist, be the top level of a git repository (not a subdirectory), and
+    already contain .swarm/. For a first-time bootstrap of a valid repo
+    root, pass --init.
+
 ARGUMENTS
     PROMPT          Initial prompt for the coordinator
                     (default: "Execute the Initial Startup Checklist.")
@@ -75,6 +86,8 @@ ARGUMENTS
 
 FLAGS
     -h, --help                       Show this help and exit
+    -C, --project DIR                Target project directory (default: \$PWD)
+        --init                       Allow first-time .swarm/ bootstrap
     -w, --watch                      Spawn coordinator-watch.sh   (= WATCH=1)
     -y, --yolo                       Opinionated automation bundle (see below)
         --status                     Spawn gh-status-bar window   (= STATUS=1)
@@ -154,9 +167,17 @@ require_value() {
 }
 
 YOLO=0
+PROJECT_ARG=""
+INIT=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -h|--help)              usage; exit 0 ;;
+        -C|--project)           if [ -z "${2:-}" ]; then echo "ERROR: $1 requires a directory" >&2; exit 2; fi
+                                PROJECT_ARG="$2"; shift 2 ;;
+        --project=*)            PROJECT_ARG="${1#*=}"
+                                if [ -z "$PROJECT_ARG" ]; then echo "ERROR: --project requires a directory" >&2; exit 2; fi
+                                shift ;;
+        --init)                 INIT=1; shift ;;
         -w|--watch)             export WATCH=1; shift ;;
         -y|--yolo)              YOLO=1; shift ;;
         --status)               export STATUS=1; shift ;;
@@ -174,6 +195,33 @@ while [[ $# -gt 0 ]]; do
         *)                      break ;;   # positional PROMPT starts here
     esac
 done
+
+# --- Target directory validation (issue #1214) -------------------------------
+# Runs before any side effect (.swarm/ creation, tmux, env loading). The
+# positional PROMPT is never interpreted as a directory.
+PROJECT_ARG="${PROJECT_ARG:-$PWD}"
+if [ ! -d "$PROJECT_ARG" ]; then
+    echo "llm-start.sh: directory not found: $PROJECT_ARG" >&2
+    exit 2
+fi
+PROJECT_DIR="$(cd "$PROJECT_ARG" && pwd -P)"
+_git_top="$(git -C "$PROJECT_DIR" rev-parse --show-toplevel 2>/dev/null || true)"
+if [ -z "$_git_top" ]; then
+    echo "llm-start.sh: not a git repository: $PROJECT_DIR (swarm projects are git repo roots)" >&2
+    exit 2
+fi
+if [ "$(cd "$_git_top" && pwd -P)" != "$PROJECT_DIR" ]; then
+    echo "llm-start.sh: $PROJECT_DIR is inside a git repository but is not its top level ($_git_top); use -C $_git_top" >&2
+    exit 2
+fi
+if [ ! -d "$PROJECT_DIR/.swarm" ] && [ "$INIT" != "1" ]; then
+    echo "llm-start.sh: $PROJECT_DIR has no .swarm/ directory; pass --init to bootstrap a new swarm here" >&2
+    exit 2
+fi
+cd "$PROJECT_DIR"
+SESSION_NAME="llm-$(basename "$PWD")"
+SWARM_SOCKET="swarm-$(basename "$PWD")"
+SWARM_RESURRECT_DIR="$PWD/.swarm/tmux-resurrect"
 
 # --yolo bundle: apply opinionated defaults AFTER explicit flags. The
 # `:= ` form only sets when unset, so any flag/env value the user already
