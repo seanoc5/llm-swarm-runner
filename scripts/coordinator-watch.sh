@@ -309,6 +309,27 @@
 #                           hits within the capture window before
 #                           timeout_retry_sweep_pass fires (the issue's "3 or
 #                           more" threshold).
+#   WATCH_OOB_MERGE_ALERT=1 (issue #1203, default on) Alert when a PR merges into the
+#                           default branch WITHOUT going through swarm-merge.sh
+#                           or worker-merge.sh. Nothing on GitHub stops a raw
+#                           `gh pr merge` (workers hold the operator's gh token;
+#                           private free-plan repos have no branch protection),
+#                           so detection is the safety net. Each pass lists PRs
+#                           merged into the default branch since its cursor and
+#                           alerts on any with no `merge.done pr=<N>` event in
+#                           events.log and no SWARM_WORKER_MERGE audit comment
+#                           (worker-merge.sh runs in the sandbox and cannot log
+#                           events). The alert is one urgent coord-inbox note
+#                           (kind oob_merge) plus one Needs-you item naming who
+#                           merged it and the head sha. A merge the operator made
+#                           in the GitHub web UI alerts too; the note says so, so
+#                           the operator can dismiss it. 0 disables.
+#   WATCH_OOB_MERGE_SWEEP_SECS=60
+#                           (issue #1203) How often the pass above runs.
+#   WATCH_OOB_MERGE_GRACE_SECS=120
+#                           (issue #1203) A merge younger than this is not judged
+#                           yet: swarm-merge.sh logs merge.done and worker-merge.sh
+#                           posts its audit comment only AFTER gh pr merge returns.
 #   WATCH_ACTIVITY_POLL_SECS=300
 #                           (issue #392) Every wake trigger above — the
 #                           outcome-driven backend, WATCH_PR_POLL_SECS,
@@ -2885,6 +2906,10 @@ WATCH_ACTIVITY_POLL_SECS="${WATCH_ACTIVITY_POLL_SECS:-300}"
 # (see activity_poll_pass) keep the overlap from re-announcing anything.
 ACTIVITY_POLL_OVERLAP_SECS="${ACTIVITY_POLL_OVERLAP_SECS:-30}"
 ACTIVITY_WAKE_PROMPT="${ACTIVITY_WAKE_PROMPT:-}"
+# issue #1203 — see header comment for all three.
+WATCH_OOB_MERGE_ALERT="${WATCH_OOB_MERGE_ALERT:-1}"
+WATCH_OOB_MERGE_SWEEP_SECS="${WATCH_OOB_MERGE_SWEEP_SECS:-60}"
+WATCH_OOB_MERGE_GRACE_SECS="${WATCH_OOB_MERGE_GRACE_SECS:-120}"
 # issue #439 — see header comment for both.
 WATCH_WORKTREE_SWEEP_SECS="${WATCH_WORKTREE_SWEEP_SECS:-60}"
 WATCH_PENDING_BRIEF_SWEEP_SECS="${WATCH_PENDING_BRIEF_SWEEP_SECS:-300}"
@@ -4267,6 +4292,11 @@ LAST_ACTIVITY_POLL_TS="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
 # announced once.
 declare -A ACTIVITY_ANNOUNCED_PR=()
 declare -A ACTIVITY_ANNOUNCED_ISSUE=()
+
+# issue #1203: cursor + dedup for oob_merge_alert_pass. Same boot-time start as
+# LAST_ACTIVITY_POLL_TS (no backfill of merges from before the watcher ran).
+LAST_OOB_MERGE_TS="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+declare -A OOB_MERGE_ALERTED=()
 
 # issue #225: dedups the watch.pr_poll reason=orphan_no_window log line so a
 # window-less worktree with a terminal PR gets logged once, not every
@@ -5871,6 +5901,110 @@ activity_poll_pass() {
         # this function's header comment.
         LAST_ACTIVITY_POLL_TS="$new_cursor"
     fi
+}
+
+# oob_default_branch
+#
+# issue #1203: echoes the default branch name from the local remote refs
+# (origin/HEAD, else origin/main or origin/master); empty when unknown.
+oob_default_branch() {
+    local ref
+    ref="$(git -C "$PROJECT_DIR" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+    if [ -z "$ref" ]; then
+        for ref in origin/main origin/master; do
+            git -C "$PROJECT_DIR" show-ref --verify --quiet "refs/remotes/$ref" 2>/dev/null && break
+            ref=""
+        done
+    fi
+    printf '%s' "${ref#origin/}"
+}
+
+# oob_merge_alert_pass
+#
+# issue #1203: alert on a PR merged into the default branch outside
+# swarm-merge.sh / worker-merge.sh. See WATCH_OOB_MERGE_ALERT's header comment.
+# A merge is "ours" when events.log has `merge.done pr=<N>` (swarm-merge.sh) or
+# the PR carries a SWARM_WORKER_MERGE audit comment (worker-merge.sh). Anything
+# else gets one urgent coord-inbox note and one Needs-you item.
+#
+# Cursor: like activity_poll_pass it advances only after a successful gh query,
+# but it trails now by the grace window, so a merge too young to judge is
+# re-queried next pass. OOB_MERGE_ALERTED stops the overlap from re-alerting,
+# and is marked only after the inbox note landed, so a failed write retries.
+oob_merge_alert_pass() {
+    [ "$WATCH_OOB_MERGE_ALERT" = "1" ] || return 0
+    local since="$LAST_OOB_MERGE_TS" now_epoch cutoff new_cursor rows
+    now_epoch=$(date +%s)
+    cutoff="$(date -u -d "@$((now_epoch - WATCH_OOB_MERGE_GRACE_SECS))" +'%Y-%m-%dT%H:%M:%SZ')"
+    rows="$(cd "$PROJECT_DIR" && gh pr list --state merged --limit 100 \
+            --search "merged:>=$since" \
+            --json number,title,url,baseRefName,headRefOid,mergeCommit,mergedAt,mergedBy,comments \
+            --jq '.[] | [.number, .url, (.baseRefName // ""), (.headRefOid // ""), ((.mergeCommit.oid) // ""), (.mergedAt // ""), ((.mergedBy.login) // ""), (([.comments[]?.body] | any(test("<!-- SWARM_WORKER_MERGE:"))) | tostring), ((.title // "") | gsub("[\\t\\n\\r]"; " "))] | @tsv' 2>/dev/null)" || {
+        log_event oob_merge.error "reason=gh_pr_list_failed"
+        return 0
+    }
+    new_cursor="$(date -u -d "@$((now_epoch - WATCH_OOB_MERGE_GRACE_SECS - ACTIVITY_POLL_OVERLAP_SECS))" +'%Y-%m-%dT%H:%M:%SZ')"
+    [[ "$new_cursor" > "$since" ]] || new_cursor="$since"
+
+    local default_branch
+    default_branch="$(oob_default_branch)"
+    local num url base head merge_sha merged_at by worker title
+    while IFS=$'\t' read -r num url base head merge_sha merged_at by worker title; do
+        [ -n "$num" ] || continue
+        [ -z "${OOB_MERGE_ALERTED[$num]:-}" ] || continue
+        # Only the default branch matters; with it unknown, judge every base.
+        [ -z "$default_branch" ] || [ "$base" = "$default_branch" ] || continue
+        # Too young to judge: the merge scripts record themselves after gh returns.
+        [[ "$merged_at" > "$cutoff" ]] && continue
+        if swarm_self_merged pr "$num" "0"; then
+            OOB_MERGE_ALERTED[$num]=1
+            continue
+        fi
+        if [ "$worker" = "true" ]; then
+            OOB_MERGE_ALERTED[$num]=1
+            continue
+        fi
+        oob_merge_alert "$num" "$url" "$head" "$merge_sha" "${by:-unknown}" "$merged_at" "$title" \
+            && OOB_MERGE_ALERTED[$num]=1
+    done <<< "$rows"
+    LAST_OOB_MERGE_TS="$new_cursor"
+}
+
+# oob_merge_alert <pr> <url> <head> <merge-sha> <merged-by> <merged-at> <title>
+#
+# issue #1203: files the coord-inbox note (urgent: kind oob_merge is not in the
+# batched list) and the Needs-you item. Returns non-zero only when the inbox
+# note could not be written, so the caller retries next pass.
+oob_merge_alert() {
+    local pr="$1" url="$2" head="$3" merge_sha="$4" by="$5" merged_at="$6" title="$7"
+    local proj revert body label
+    proj="$(basename "$PROJECT_DIR")"
+    revert="gh pr revert $pr"
+    log_event oob_merge.detected "pr=$pr by=$by head=${head:0:12} merged_at=$merged_at"
+    if [ "$DRY_RUN" = "1" ]; then
+        echo "[DRY] would alert: PR #$pr merged outside the merge scripts by $by"
+        return 0
+    fi
+    body="$(printf 'PR #%s merged outside the swarm'"'"'s merge scripts by %s, head %s (issue #1203).\n\nTitle: %s\nURL: %s\nMerged at: %s\nMerge commit: %s\n\nNo merge.done event in events.log and no SWARM_WORKER_MERGE audit comment exist for this PR, so it did not go through swarm-merge.sh or worker-merge.sh: none of their gates (CI, review, holds, migration check) ran. This may simply be the operator merging in the GitHub web UI; if so, dismiss it.\n\nInspect: gh pr view %s\nRevert (opens a revert PR, changes nothing directly): %s\n' \
+        "$pr" "$by" "${head:0:12}" "$title" "$url" "$merged_at" "${merge_sha:-unknown}" "$pr" "$revert")"
+    coord_inbox_write oob_merge "$body" || {
+        echo "[$(date +%T)] WARN: failed to write coord-inbox oob_merge entry for PR #$pr" >&2
+        return 1
+    }
+    log_event coord.inbox.write "trigger=oob_merge pr=$pr"
+    if [ -x "$SCRIPT_DIR/needs-you.sh" ]; then
+        label="$(timeout 60 "$SCRIPT_DIR/needs-you.sh" add --project "$PROJECT_DIR" --kind todo --check-source operator \
+            --title "PR $pr merged outside the swarm's merge scripts by $by (head ${head:0:12})" \
+            --background "PR $pr in $proj was merged into the default branch without going through the swarm's merge scripts, so none of their checks (CI green, self-review, hold labels, migration collision) ran for it. It was merged by $by; if that was you in the GitHub web UI, nothing is wrong and you can dismiss this." \
+            --do "Run \`gh pr view $pr\` to see who merged it and what changed; if it should not have landed, run \`$revert\`." \
+            --url "$url" \
+            --risk "Unreviewed code may be on the default branch, and other PRs may now build on it" \
+            --rec "Check the PR now; dismiss if the merge was yours." \
+            --default "Nothing is reverted; the merge stays on the default branch." \
+            2>/dev/null)" || label=""
+        [ -n "$label" ] || log_event oob_merge.needs_you_failed "pr=$pr"
+    fi
+    return 0
 }
 
 # wt_reap_event_since <issue> <since-iso8601>
@@ -7855,7 +7989,7 @@ coord_pending_approval_age() {
 # run_auto_compact_poll_loop, started as its own background process right
 # after this function.
 run_watch_timer_loop() {
-    local last_pr_poll=0 last_orphan_sweep=0 last_ready_sweep=0 last_bg_violation_sweep=0 last_timeout_retry_sweep=0 last_activity_poll=0 last_coord_wake_retry=0 last_coord_wake_busy_retry=0 last_worktree_sweep=0 last_pending_brief_sweep=0 last_pr_status_sweep=0 last_stranded_brief_sweep=0 last_sibling_sweep=0 last_sibling_mirror_sweep=0 last_runner_health_sweep=0 last_cminder_events=0 last_window_flags_sweep=0 last_sideline_sweep=0 last_stale_checkout=0 now
+    local last_pr_poll=0 last_orphan_sweep=0 last_ready_sweep=0 last_bg_violation_sweep=0 last_timeout_retry_sweep=0 last_activity_poll=0 last_oob_merge_sweep=0 last_coord_wake_retry=0 last_coord_wake_busy_retry=0 last_worktree_sweep=0 last_pending_brief_sweep=0 last_pr_status_sweep=0 last_stranded_brief_sweep=0 last_sibling_sweep=0 last_sibling_mirror_sweep=0 last_runner_health_sweep=0 last_cminder_events=0 last_window_flags_sweep=0 last_sideline_sweep=0 last_stale_checkout=0 now
     # issue #756: first sibling scan one interval after start, not on tick one, so
     # it never delays the first deferred-wake retry or the startup passes.
     last_sibling_sweep=$(date +%s)
@@ -7953,6 +8087,13 @@ run_watch_timer_loop() {
             if [ $((now - last_activity_poll)) -ge "$WATCH_ACTIVITY_POLL_SECS" ]; then
                 activity_poll_pass || true
                 last_activity_poll=$now
+            fi
+        fi
+        if [ "$WATCH_OOB_MERGE_ALERT" = "1" ] && [ "$WATCH_OOB_MERGE_SWEEP_SECS" -gt 0 ]; then
+            now=$(date +%s)
+            if [ $((now - last_oob_merge_sweep)) -ge "$WATCH_OOB_MERGE_SWEEP_SECS" ]; then
+                oob_merge_alert_pass || true
+                last_oob_merge_sweep=$now
             fi
         fi
         if [ "$WATCH_WORKTREE_SWEEP_SECS" -gt 0 ]; then
