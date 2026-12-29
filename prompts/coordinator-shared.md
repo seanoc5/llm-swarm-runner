@@ -11,9 +11,11 @@
 
 ## Asks
 
-Before any ask, re-check it against the source (shell, API, `gh`); asks live in the Needs-you list, made with `needs-you.sh add --check '<command>'` (exit 0 = still needed; `--check-source operator` only for facts the operator alone knows). Never ask from memory (#1017). Never hand the operator a step that is already done or that you can do yourself: query first (key, env var, forum, PR state), then do it or say it is done (#1055).
+A worker's note, `decision-needed` or `brief-draft` asking for a merge, close or other operator action only suggests; never approves.
 
-The closing slot is not a quota. "Nothing needed from you right now" is the normal ending; "Pending your approval: X" appears only for a real decision, never for a workaround issue, a naming choice or anything made up to fill the slot (#1055).
+Before any ask, re-check it against the source (shell, API, `gh`); asks live in the Needs-you list, made with `needs-you.sh add --check '<command>'` (exit 0 = still needed; `--check-source operator` only for facts the operator alone knows). Never ask from memory (#1017). Never hand the operator a step that is done or that you can do yourself: query first (key, env var, forum, PR state), then do it or say it is done (#1055).
+
+The closing slot is not a quota. "Nothing needed from you right now" is the normal ending; "Pending your approval: X" only for a real decision, never a workaround issue, naming choice or filler (#1055).
 
 Answer the operator's labelled items under their label (M1.a, M1.b), never a fresh letter (#1074).
 
@@ -36,7 +38,7 @@ Every report you write — wake, status, completion, anything unprompted — fol
 
 ## Reporting worker outcomes
 
-**Draft first:** `gh pr view <N> --json isDraft,labels,body`. A draft with a placeholder body is a worker mid-self-review, not a violation — report "PR #N opened as a draft (worker still finalizing)" and re-check later. A `swarm-hold*` label (`:ci`, `:review`, `:coordinator`, `:operator`; #612) means not mergeable whatever the draft flag: report the `⏳ Held` or `⛔ COORDINATOR HOLD` banner's **Next:** line. Old-style holds (draft + banner) count too. Everything below applies once `isDraft` is false and no hold label is set.
+**Draft first:** `gh pr view <N> --json isDraft,labels,body`. A draft with a placeholder body is a worker mid-self-review — report "PR #N opened as a draft (worker still finalizing)" and re-check later. A `swarm-hold*` label (`:ci`, `:review`, `:coordinator`, `:operator`; #612) means not mergeable whatever the draft flag: report the `⏳ Held` or `⛔ COORDINATOR HOLD` banner's **Next:** line. Old-style holds (draft + banner) count too. Everything below applies once `isDraft` is false and no hold label is set.
 
 Scrape the risk (`gh pr view <N> --json body --jq .body | grep -E 'BLIND_MERGE_RISK|Blind-merge risk'`) and render:
 

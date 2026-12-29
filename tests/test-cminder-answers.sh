@@ -200,8 +200,8 @@ poll
 mapfile -t ans_files < <(find "$IN" -maxdepth 1 -name '*-cminder_answer-*.md' | sort)
 mapfile -t info_files < <(find "$IN" -maxdepth 1 -name '*-cminder_info-*.md' | sort)
 check "desk actions: 9 trusted answers (4 valid actions + 5 fallbacks), 3 untrusted info" "9|3" "${#ans_files[@]}|${#info_files[@]}"
-check "trusted merge has structured desk action header and swarm-merge.sh + high-risk typed-phrase gate" "1|1|1|1" \
-  "$(grep -c '^CORPUSMINDER DESK ACTION$' "${ans_files[0]}")|$(grep -c '^Action: merge$' "${ans_files[0]}")|$(grep -c '^Target: 1234$' "${ans_files[0]}")|$(grep -c 'swarm-merge\.sh.*🔴 high-risk.*do NOT merge from a desk button alone.*typed merge phrase' "${ans_files[0]}")"
+check "trusted merge has structured desk action header and swarm-merge.sh gate + any-rating approval" "1|1|1|1" \
+  "$(grep -c '^CORPUSMINDER DESK ACTION$' "${ans_files[0]}")|$(grep -c '^Action: merge$' "${ans_files[0]}")|$(grep -c '^Target: 1234$' "${ans_files[0]}")|$(grep -c 'swarm-merge\.sh.*approval at any rating.*--expect-head' "${ans_files[0]}")"
 check "...merge with no body note records Note: (none)" "1" "$(grep -c '^Note: (none)$' "${ans_files[0]}")"
 check "trusted dispatch matches case-insensitively with trimmed line-1 whitespace and names provision-worker.sh / requeue.sh" "1|1|1|1" \
   "$(grep -c '^CORPUSMINDER DESK ACTION$' "${ans_files[1]}")|$(grep -c '^Action: dispatch$' "${ans_files[1]}")|$(grep -c '^Target: 567$' "${ans_files[1]}")|$(grep -c 'provision-worker\.sh.*requeue\.sh' "${ans_files[1]}")"

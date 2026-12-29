@@ -43,8 +43,8 @@
 # Desk actions (issue #1196, #1066 R3): corpusminder desk buttons post answers whose first line
 # is `action: merge|dispatch|rethink <digits[a-z]?>` (optional blank line + note body). For an
 # Admin/Owner with no viaApiClientId, the cminder_answer item prepends a structured action
-# header with gate instructions (swarm-merge.sh gates and the typed merge phrase for high-risk
-# PRs still apply). Untrusted answers stay cminder_info; unknown verbs or targets fall back to
+# header with gate instructions (swarm-merge.sh gates still apply; a merge click approves at any
+# rating, issue #1202). Untrusted answers stay cminder_info; unknown verbs or targets fall back to
 # ordinary answer text.
 #
 # Status echo (issue #1131): the stream also carries item status changes, as
@@ -140,7 +140,7 @@ deliver() {
             fi
             case "$act_verb" in
                 merge)
-                    act_gate="Verify all scripts/swarm-merge.sh gates before merging (no desk button ever bypasses swarm-merge.sh). For 🔴 high-risk PRs, do NOT merge from a desk button alone — ask for the typed merge phrase in the coordinator session." ;;
+                    act_gate="Verify all scripts/swarm-merge.sh gates before merging (no desk button ever bypasses swarm-merge.sh). The click is the operator's approval at any rating if newer than the PR head; it pins no head, so merge with --expect-head." ;;
                 dispatch)
                     act_gate="Provision or requeue $act_target via scripts/provision-worker.sh or scripts/requeue.sh." ;;
                 rethink)
