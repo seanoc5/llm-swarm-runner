@@ -449,6 +449,44 @@ EOF
 printf 'docs/foo.md\n' > "$FILES"
 run unknown "the flow/scalar on: form with workflow_run also fails toward unknown"
 
+heading "Test 22c: tag-only push plus workflow_run -> unknown (issue #1207)"
+cat > "$WF" <<'EOF2'
+name: tag-push-and-workflow-run
+on:
+  push:
+    tags: ['v*']
+  workflow_run:
+    workflows: ['CI']
+    types: [completed]
+EOF2
+printf 'src/main.py\n' > "$FILES"
+run unknown "a no-trigger push entry must not clear a sibling workflow_run"
+
+heading "Test 22d: non-matching branch-filtered push plus workflow_run -> unknown (issue #1207)"
+cat > "$WF" <<'EOF2'
+name: branch-push-and-workflow-run
+on:
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: ['CI']
+    types: [completed]
+EOF2
+run unknown "a branch-filtered push that misses the head branch must not clear workflow_run"
+
+heading "Test 22e: path-excluded pull_request plus workflow_run -> unknown (issue #1207)"
+cat > "$WF" <<'EOF2'
+name: excluded-pr-and-workflow-run
+on:
+  pull_request:
+    paths: ['src/**']
+  workflow_run:
+    workflows: ['CI']
+    types: [completed]
+EOF2
+printf 'docs/foo.md\n' > "$FILES"
+run unknown "a confidently excluded pull_request must not clear workflow_run"
+
 # ─── Tests 23-23g: issue #670 — pull_request branches/branches-ignore vs the PR's BASE branch ───
 #
 # A stacked PR (base = another PR's branch) never gets a run when every

@@ -460,13 +460,15 @@ def verdict(text, changed_files, head_branch, base_branch=None):
         else:
             verdicts.append(_path_filtered_trigger_verdict(pr_rest, pr_children, changed_files, base_branch))
 
-    if not verdicts:
-        for key in OTHER_RUN_TRIGGER_KEYS:
-            if find_key(on_entries, key) is not None:
-                return "unknown"
-        return "no-trigger"
     if "triggers" in verdicts:
         return "triggers"
+    # workflow_run is never cleared (module docstring): it can attach a run
+    # to a PR head whatever the sibling triggers' filters say, so it beats
+    # every "no-trigger"/"excluded" outcome below (issue #1207).
+    if any(find_key(on_entries, key) is not None for key in OTHER_RUN_TRIGGER_KEYS):
+        return "unknown"
+    if not verdicts:
+        return "no-trigger"
     if "unknown" in verdicts:
         return "unknown"
     if all(v == "no-trigger" for v in verdicts):
