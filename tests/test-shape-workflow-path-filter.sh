@@ -510,5 +510,53 @@ on:
 EOF
 run unknown "negation in a branch filter is not guessed at" feature/change fix/issue-1823
 
+# ─────────────── Test 24: tag-only push workflows never attach to a PR (issue #1207) ───────────────
+
+heading "Test 24a: tag-only push + workflow_dispatch -> no-trigger"
+cat > "$WF" <<'EOF'
+name: publish-remote-crawler
+on:
+  push:
+    tags:
+      - 'remote-crawler-v*'
+  workflow_dispatch:
+EOF
+printf 'docs/readme.md\n' > "$FILES"
+run no-trigger "a tag-only push trigger can never attach a run to a PR's branch head"
+
+heading "Test 24b: path-filtered pull_request workflow, no matching file -> excluded"
+cat > "$WF" <<'EOF'
+name: template-lint
+on:
+  pull_request:
+    paths:
+      - 'src/main/resources/templates/**'
+EOF
+run excluded "the issue's second workflow excludes a docs-only PR"
+
+heading "Test 24c: tags plus branches on push -> still triggers for a matching branch"
+cat > "$WF" <<'EOF'
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+EOF
+run triggers "a push with a branches filter that matches the head branch still fires" main
+
+heading "Test 24d: tags-ignore only -> still triggers (fires for every branch)"
+cat > "$WF" <<'EOF'
+on:
+  push:
+    tags-ignore: ['v*']
+EOF
+run triggers "tags-ignore alone does not stop branch pushes"
+
+heading "Test 24e: flow-form push with tags -> unknown (not guessed)"
+cat > "$WF" <<'EOF'
+on:
+  push: { tags: ['v*'] }
+EOF
+run unknown "inline flow map carrying tags is not parsed"
+
 heading "Results: $PASS checks passed"
 green "All checks passed."

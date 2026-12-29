@@ -355,13 +355,25 @@ def _push_trigger_verdict(push_rest, push_children, head_branch):
         # Inline value (e.g. "{}" or a one-line flow map). Only a flow map
         # could embed a branches filter — fail toward "unknown" rather than
         # assume unrestricted.
-        return "unknown" if "branches" in push_rest else "triggers"
+        return "unknown" if "branches" in push_rest or "tags" in push_rest else "triggers"
 
     push_entries = own_level_entries(push_children)
     branches = find_key(push_entries, "branches")
     branches_ignore = find_key(push_entries, "branches-ignore")
+    tags = find_key(push_entries, "tags")
 
     if branches is None and branches_ignore is None:
+        # issue #1207: `push: tags: [...]` with no branch filter fires only
+        # for tag pushes. A PR's head is a branch, so no run can ever attach
+        # to it. (`tags-ignore` alone does NOT qualify: GitHub still fires
+        # for every branch push then.) A tags list we can't read is unknown.
+        if tags is not None:
+            rest, nested = tags
+            patterns = extract_list(rest, nested)
+            if patterns is None:
+                return "unknown"
+            if patterns:
+                return "no-trigger"
         return "triggers"  # no branch filter at all -> fires for any branch
 
     if branches is not None:
