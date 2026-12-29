@@ -62,3 +62,11 @@ case "$out" in *"$T/escape"*) red "project TEST_SLOT_DIR leaked: $out" ;; esac
 case "$out" in *"count=99"*) red "project TEST_SLOT_COUNT leaked: $out" ;; esac
 case "$out" in *"host-only keys are ignored"*) ;; *) red "no warning: $out" ;; esac
 green "project .swarm/.env cannot move the shared cap"
+
+# #1217: a nested call inside a held slot runs directly (no second slot, no deadlock).
+out=$("$SLOT" --slots 1 --wait 3 -- "$SLOT" --slots 1 --wait 3 -- echo nested-ok 2>/dev/null); rc=$?
+[ "$rc" -eq 0 ] && [ "$out" = "nested-ok" ] || red "nested call with 1 slot should complete (rc=$rc out=$out)"
+# The marker must not leak past the outer call.
+"$SLOT" --slots 1 -- true 2>/dev/null
+[ -z "${TEST_SLOT_HELD:-}" ] || red "TEST_SLOT_HELD leaked into caller"
+green "nested call reuses the held slot"
