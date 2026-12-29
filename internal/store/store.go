@@ -253,6 +253,8 @@ type Project struct {
 	Paused       bool   `json:"paused"`
 	LastRestETag string `json:"last_rest_etag"`
 	LastSyncedAt string `json:"last_synced_at"`
+	// Slug is the resolved display slug; filled by the control server, not persisted.
+	Slug string `json:"slug,omitempty"`
 }
 
 type Issue struct {

@@ -2,6 +2,7 @@
 # Tier 1 isolation (no-dood): pure Python, no Docker socket mounted.
 repo: seanoc5/publicdocs-harvest-py
 default_branch: main
+# slug: pdocs                       # optional compact display slug for the dashboard (max 12 chars)
 driver: claude
 model: claude-sonnet-5-5
 max_budget_usd: 4.0

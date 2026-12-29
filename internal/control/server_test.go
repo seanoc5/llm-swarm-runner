@@ -3,6 +3,9 @@ package control
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -135,5 +138,35 @@ func TestControlServer_UnixSocketEndToEnd(t *testing.T) {
 	res, err := client.ResolveDecision(ctx, "dec-1", ResolveRequest{Option: "merge", Actor: "sean"})
 	if err != nil || res.Status != "applied" {
 		t.Fatalf("ResolveDecision got (%+v, %v)", res, err)
+	}
+}
+
+func TestControlServer_StatusExposesSlug(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "swarm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	_ = st.UpsertProject(ctx, store.Project{ID: "seanoc5/oconeco-ui", LocalPath: "/a", ConfigSHA: "c"})
+	_ = st.UpsertProject(ctx, store.Project{ID: "seanoc5/publicdocs-harvest-py", LocalPath: "/b", ConfigSHA: "c"})
+	srv := NewServer("h", st, nil)
+	srv.Slugs = map[string]string{"seanoc5/publicdocs-harvest-py": "pdocs"} // oconeco-ui falls back to auto
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/status", nil))
+	var snap StatusSnapshot
+	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+		t.Fatalf("decode: %v (%s)", err, rec.Body.String())
+	}
+	got := map[string]string{}
+	for _, p := range snap.Projects {
+		got[p.ID] = p.Slug
+	}
+	if got["seanoc5/publicdocs-harvest-py"] != "pdocs" || got["seanoc5/oconeco-ui"] != "ocui" {
+		t.Errorf("slugs = %v", got)
+	}
+	if !strings.Contains(rec.Body.String(), `"id":"seanoc5/oconeco-ui"`) {
+		t.Errorf("canonical id must remain in snapshot: %s", rec.Body.String())
 	}
 }
