@@ -138,8 +138,8 @@ parse_parts() {
     ' <<<"$body"
 }
 
-parts_json="$(parse_parts | head -n "$MAX_PARTS" \
-    | jq -R -s -c 'split("\n") | map(select(length > 0) | split("\t") | {text: (.[1:] | join("\t")), partKind: .[0]}) | map(select(.text != ""))')" \
+parts_json="$(parse_parts \
+    | jq -R -s -c --argjson max "$MAX_PARTS" 'split("\n") | map(select(length > 0) | split("\t") | {text: (.[1:] | join("\t")), partKind: .[0]}) | map(select(.text != "")) | .[:$max]')" \
     || { warn "could not build parts"; exit 0; }
 [ -n "$parts_json" ] && [ "$(jq 'length' <<<"$parts_json")" -gt 0 ] || exit 0
 
