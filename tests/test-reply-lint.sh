@@ -180,6 +180,7 @@ check "add refuses a back-reference and a missing --do" "2 2" "$ec $ec2"
 set +e; "$NY" add --check-source operator --background "$BG" --project "$P" --title "Review plan" --do 'run `./review.sh` for the plan in §4' >/dev/null 2>&1; ec=$?
 mkdir -p "$T/cproj/.swarm"; "$NY" add --check-source operator --background "$BG" --project "$T/cproj" --title "Review the Tailwind carve plan" --rec "yes: the carve order keeps the layout stable and touches only templates, so rollback is one revert" --do 'run `./review.sh tailwind`' >/dev/null 2>&1; ec2=$?; set -e
 check "add refuses a bare section pointer (carryover) and accepts a self-contained item" "2 0" "$ec $ec2"
+mkdir -p "$T/bproj/.swarm"
 set +e; "$NY" add --check-source operator --background "$BG" --project "$T/bproj" --title "Start load" --do "$(printf 'run the command below
 ```
 ./load.sh
@@ -238,6 +239,7 @@ check "...and leaves an empty list" "Nothing to do." "$(tail -1 "$HW/.swarm/need
 OLD="$T/oldproj"; mkdir -p "$OLD"; "$NY" add --check-source operator --background "$BG" --project "$OLD" --title "Old layout item" --do 'Say `go`' >/dev/null
 sed -i '/What this is:/d' "$OLD/.swarm/needs-you.md"
 check "check: an older-layout list (same labels) is not flagged" "0" "$("$NY" check --project "$OLD" >/dev/null 2>&1; echo $?)"
+mkdir -p "$T/none"
 check "check: no md at all is fine" "0" "$("$NY" check --project "$T/none" >/dev/null 2>&1; echo $?)"
 
 # ── verification stamp (issue #680): claim, verified, verify, unverified-since ──
