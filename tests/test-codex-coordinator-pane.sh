@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # A completed one-shot coordinator must remain visible and accept a new run.
 set -euo pipefail
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/scrub-coord-env.sh"   # issue #1282
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEST_DIR="$(mktemp -d -t codex-pane-XXXXXX)"
 PROJECT="$TEST_DIR/codex-pane-$$"
