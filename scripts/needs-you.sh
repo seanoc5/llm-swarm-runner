@@ -133,6 +133,10 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+# Absolute first: the swarm name below is basename "$project", and `--project .` would name it ".",
+# so our own item would look like someone else's (#1212).
+project="$(cd "$project" 2>/dev/null && pwd)" || die "no such project folder ${project:-<empty>}"
+
 # shellcheck source=scripts/_cminder-auth.sh
 . "$SELF_DIR/_cminder-auth.sh"
 # shellcheck source=scripts/_cminder-item.sh

@@ -217,6 +217,16 @@ for mode in GETFAIL BADREPLY; do
 done
 mkitem vf-ours; "$NY" verify r12a --project "$T/vf-ours" 2>"$T/err"
 check "verify on our own item makes no POST" "0" "$(grep -c 'POST' "$CALLS" || true)"
+# A1 (#1212 review): a relative --project (".") must name the swarm by its folder, not ".", or our own
+# item looks like someone else's and verify files a duplicate.
+mkitem vf-dot; d="$T/vf-dot"
+( cd "$d" && NEWID=80 "$NY" verify r12a --project . 2>"$T/err" )
+check "verify --project . on our own item makes no POST" "0|42" "$(grep -c 'POST' "$CALLS" || true)|$(jq -r .cm_id "$d/.swarm/needs-you.jsonl")"
+: > "$CALLS"
+( cd "$d" && "$NY" done r12a --resolution "merged" --project . 2>"$T/err" )
+check "done --project . on our own item: one PATCH, one /complete, entry closed" "1|1|true" "$(grep -c PATCH "$CALLS")|$(grep -c '/complete' "$CALLS")|$(jq -r .done "$d/.swarm/needs-you.jsonl")"
+set +e; "$NY" verify r12a --project "$T/no-such-folder" >/dev/null 2>"$T/err"; ec=$?; set -e
+check "a missing --project folder is a clear error" "2|1" "$ec|$(grep -c 'no such project folder' "$T/err")"
 FAIL=1 "$NY" add --check-source operator --background "$BG" --project "$C" --title "Outage item" --do 'run `x`' >/dev/null 2>"$T/err" && ec=0 || ec=$?
 check "an outage does not fail add" "0" "$ec"
 check "...it warns" "1" "$(grep -c 'corpusminder filing failed' "$T/err")"
