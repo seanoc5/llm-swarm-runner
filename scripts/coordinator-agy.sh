@@ -8,6 +8,14 @@ set -euo pipefail
 # shellcheck source=_load-env.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_load-env.sh" "$PWD"
 
+# Issue #491: opt-in low-weight slice (matches coordinator-claude.sh). The
+# guard var stops a second wrap after the re-exec; batch-run.sh falls back to
+# a plain exec where systemd --user is unavailable.
+if [ "${SWARM_BATCH_SLICE:-0}" = "1" ] && [ -z "${_SWARM_BATCH_WRAPPED:-}" ]; then
+    export _SWARM_BATCH_WRAPPED=1
+    exec "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/batch-run.sh" "${BASH_SOURCE[0]}" "$@"
+fi
+
 SYSTEM_PROMPT_FILE="${1:?missing coordinator prompt file}"
 INITIAL_PROMPT_FILE="${2:?missing request file}"
 ARGS=(--dangerously-skip-permissions)

@@ -2030,6 +2030,11 @@
 #                           (#1046 A) "Unchanged" means nothing NEW: a set that only
 #                           shrank (issues closed or picked up) stays quiet; a newly
 #                           listed issue, or a newly night-ok one, notes within one check.
+#   WATCH_IDLE_CAPACITY_RETEST_SECS=3600
+#                           (#1156) With zero live iss-* workers, the unchanged-set
+#                           suppression above lapses this long after the last note, so
+#                           an idle swarm with open issues is asked again instead of
+#                           staying silent until the next outside event. 0=off.
 #   WATCH_APPROVAL_REMIND=1 (#1046 B) An open "Pending your approval:" question is
 #                           re-pinged to the OPERATOR (not as a coordinator wake) at
 #                           approval ages WAKE_SECS x1, x2, x4, x8 (45 min, 1.5 h, 3 h,
@@ -2176,6 +2181,7 @@ CONFIG  (precedence: shell env > <project>/.swarm/.env > <sandbox>/.env.example)
     WORKER_AUTO_DELIVER               1       (issue #313) end a parked-at-rest interactive worker session (/quit) so its listener claims an already-queued requeue.sh brief; see header comment
     WORKER_DELIVER_POLL_SECS                2       capture-pane poll interval while waiting for the session to end
     WORKER_DELIVER_END_TIMEOUT_SECS         15      max wait for the session to actually end after /quit
+    WORKER_DELIVER_LISTENER_WAIT_SECS       900     (issue #1145) total wait when claude exited but the listener is still running its acceptance check / outcome write
     WORKER_DELIVER_BACKOFF_SECS             600     cooldown for a window after a failed delivery attempt
     WORKER_DELIVER_MAX_FAILURES             3       consecutive failures before giving up on a window entirely
     WORKER_DELIVER_HARD_RESTART_AFTER       1       failed /quit attempts before hard-restarting a clean finished worker (#941)
@@ -2198,6 +2204,8 @@ CONFIG  (precedence: shell env > <project>/.swarm/.env > <sandbox>/.env.example)
     WATCH_IDLE_CAPACITY_WAKE_SECS 2700  at most one idle-capacity note per interval while slots are free and issues are dispatchable (0=off); see header comment
     WATCH_IDLE_CAPACITY_CHECK_SECS 600  minimum gap between available-issues.sh queries for the above
     WATCH_IDLE_CAPACITY_REPEAT_SECS 21600  no repeat idle-capacity note for an unchanged issue set within this window
+    WATCH_IDLE_CAPACITY_RETEST_SECS 3600  with zero live workers, note again after this long even if the issue set is unchanged (#1156; 0=off)
+    WATCH_DISPATCH_RETRY_TTL_SECS 1200  a spawn_stagger/host_load refusal queued by provision-worker.sh is retried this long, then dropped (#1156; 0=off)
     WATCH_CAPACITY_POLL_SECS 60   tick of the loop running both checks above
 
 DEFAULT WAKE_PROMPT (top-up mode)
@@ -2221,6 +2229,10 @@ EVENTS LOG
                            (issue #468). Logged and durably recorded (sweep
                            post + coord-inbox write still run) but never
                            fires a second coord.wake — see on_outcome.
+      watch.outcome_folded  (issue #1174) an ok outcome whose task already has an
+                           unprocessed outbox message (ci-handoff fyi) got no
+                           inbox item of its own; task=<id>. err outcomes and
+                           ok outcomes with no outbox message are unaffected.
       coord.wake           the one-line inbox nudge was pasted via llm-start.sh
                            (or coord.wake.skip reason=debounce|pane_busy — the
                            latter only on a coord_wake_retry_pass dirty-draft
@@ -2412,6 +2424,7 @@ EVENTS LOG
       pr.status.post       (issue #536) pr_status_sweep_pass posted the swarm/worker commit status
                            (pr, sha, state=pending|failure|success, desc)
       pr.status.skip       (issue #536) no post this cycle (pr, reason=unchanged|no_sha|api_error)
+                           (issue #1144: *.skip lines log only when the reason changes per subject, or hourly: SKIP_LOG_REPEAT_SECS)
       watch.check_on_done  check-on-done result (issue, task_id, result=running|pass|fail|skipped)
       watch.reconcile      (issue #451, superseded issue #314's watch.outcome.synth
                            — see WATCH_SYNTH_OUTCOME's removal note below) a
@@ -2566,6 +2579,8 @@ EVENTS LOG
                            does NOT reset those (a human's manual release must not re-arm
                            automatic /quit delivery — see worker_deliver_detect_claim's header
                            comment); see worker.deliver.giving_up below)
+      worker.deliver.extend   (issue #1145) END_TIMEOUT passed but claude had exited and the listener is still
+                           running its check/outcome write; keeps waiting up to WORKER_DELIVER_LISTENER_WAIT_SECS (once per attempt)
       worker.deliver.timeout  gave up waiting for the session to end after /quit (issue, waited) —
                            counted as a failure (worker_deliver_record_failure)
       worker.deliver.delivered_as_text  composer already empty at the end-timeout — no ghost text
@@ -3036,6 +3051,8 @@ WORKER_COMPACT_MAX_FAILURES="${WORKER_COMPACT_MAX_FAILURES:-3}"
 WORKER_AUTO_DELIVER="${WORKER_AUTO_DELIVER:-1}"
 WORKER_DELIVER_POLL_SECS="${WORKER_DELIVER_POLL_SECS:-2}"
 WORKER_DELIVER_END_TIMEOUT_SECS="${WORKER_DELIVER_END_TIMEOUT_SECS:-15}"
+# issue #1145: extended wait once claude has exited but the listener is still busy (check/outcome).
+WORKER_DELIVER_LISTENER_WAIT_SECS="${WORKER_DELIVER_LISTENER_WAIT_SECS:-900}"
 WORKER_DELIVER_BACKOFF_SECS="${WORKER_DELIVER_BACKOFF_SECS:-600}"
 WORKER_DELIVER_MAX_FAILURES="${WORKER_DELIVER_MAX_FAILURES:-3}"
 # issue #941: failed /quit attempts before hard-restarting a clean, finished worker.
@@ -3770,8 +3787,9 @@ WATCH_DISPATCH_PAUSE_WAKE="${WATCH_DISPATCH_PAUSE_WAKE:-1}"
 WATCH_IDLE_CAPACITY_WAKE_SECS="${WATCH_IDLE_CAPACITY_WAKE_SECS:-2700}"
 WATCH_IDLE_CAPACITY_CHECK_SECS="${WATCH_IDLE_CAPACITY_CHECK_SECS:-600}"
 WATCH_IDLE_CAPACITY_REPEAT_SECS="${WATCH_IDLE_CAPACITY_REPEAT_SECS:-21600}"
+WATCH_IDLE_CAPACITY_RETEST_SECS="${WATCH_IDLE_CAPACITY_RETEST_SECS:-3600}"
 WATCH_CAPACITY_POLL_SECS="${WATCH_CAPACITY_POLL_SECS:-60}"
-for _v in WATCH_IDLE_CAPACITY_WAKE_SECS WATCH_IDLE_CAPACITY_CHECK_SECS WATCH_IDLE_CAPACITY_REPEAT_SECS WATCH_CAPACITY_POLL_SECS; do
+for _v in WATCH_IDLE_CAPACITY_WAKE_SECS WATCH_IDLE_CAPACITY_CHECK_SECS WATCH_IDLE_CAPACITY_REPEAT_SECS WATCH_IDLE_CAPACITY_RETEST_SECS WATCH_CAPACITY_POLL_SECS; do
     if ! [[ "${!_v}" =~ ^[0-9]+$ ]]; then
         echo "ERROR: $_v must be a non-negative integer (got: ${!_v})" >&2
         exit 1
@@ -3791,6 +3809,10 @@ APPROVAL_REMIND_LOG="$PROJECT_DIR/.swarm/approval-reminders.log"
 DISPATCH_PAUSE_SEEN_FILE="$PROJECT_DIR/.swarm/dispatch-pause-seen"
 # issue #803: provision-worker.sh writes "<epoch> <max_load> <issue>" here when it refuses for host_load.
 HOST_LOAD_REFUSED_FILE="$PROJECT_DIR/.swarm/host-load-refused"
+# issue #1156: provision-worker.sh queues spawn_stagger/host_load refusals here, one "<epoch> <reason>" file per issue.
+DISPATCH_RETRY_DIR="$PROJECT_DIR/.swarm/dispatch-retry"
+WATCH_DISPATCH_RETRY_TTL_SECS="${WATCH_DISPATCH_RETRY_TTL_SECS:-1200}"
+WATCH_DISPATCH_RETRY_LOAD_GAP_SECS="${WATCH_DISPATCH_RETRY_LOAD_GAP_SECS:-300}"
 # issue #729: ready_sweep_pass (timer-loop process) drops one file per new ci_failing
 # note here; ci_failing_ring_pass (run_capacity_wake_loop process) rings for them.
 CI_FAILING_RING_DIR="$PROJECT_DIR/.swarm/ci-failing-ring-pending"
@@ -3810,6 +3832,32 @@ log_event() {
     local ts
     ts="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
     printf '%s  %-15s %s\n' "$ts" "$cat" "$*" >> "$EVENTS_LOG" 2>/dev/null || true
+}
+
+# log_skip <category> <subject> <detail...>   (issue #1144)
+# A *.skip event that repeats every tick is pure noise (fand-etl logged ~169k
+# pr.status.skip reason=unchanged lines; corpusminder-spring ~30k worker.compact.skip a
+# week). Log it only when the detail differs from the last one logged for the same
+# <category>+<subject>, or once per SKIP_LOG_REPEAT_SECS (default 3600) as a heartbeat.
+# State is a file per subject (the callers run in subshells and separate loop processes,
+# so an in-memory array would not survive); `remaining=Ns` countdowns are ignored when comparing.
+log_skip() {
+    local cat="$1" subj="$2"; shift 2
+    local msg="$*" key now last_ts last_key f dir
+    key="$(printf '%s' "$msg" | sed -E 's/remaining=[0-9]+s?//')"
+    dir="$(dirname "$EVENTS_LOG")/skip-log-state"
+    f="$dir/$(printf '%s.%s' "$cat" "$subj" | tr -c 'A-Za-z0-9._-' '_')"
+    now="$(date +%s)"
+    if [ -f "$f" ]; then
+        { IFS=$'\t' read -r last_ts last_key; } < "$f" 2>/dev/null || true
+        if [ "$last_key" = "$key" ] && [[ "$last_ts" =~ ^[0-9]+$ ]] \
+            && [ $(( now - last_ts )) -lt "${SKIP_LOG_REPEAT_SECS:-3600}" ]; then
+            return 0
+        fi
+    fi
+    mkdir -p "$dir" 2>/dev/null || true
+    printf '%s\t%s\n' "$now" "$key" > "$f" 2>/dev/null || true
+    log_event "$cat" "$msg"
 }
 
 # format_event_line <raw-events.log-line>
@@ -4267,6 +4315,10 @@ declare -A STRANDED_BRIEF_LOGGED=()
 # dir. Cleared once that sibling stops being reported (watcher back, silenced
 # or no recent workers), so a later death notes again.
 declare -A SIBLING_DEAD_LOGGED=()
+# issue #1143: the "reported dead" memory above is in-process, so the first sibling
+# sweep after a watcher restart rescans recent watcher_dead notes (see
+# sibling_back_restart_scan). 1 once that scan ran.
+SIBLING_BACK_SCANNED=0
 
 # issue #899: runner_health_sweep_pass's dedup, keyed "<check>:<repo>:<runner>".
 # Dropped once ci-runner-health.sh stops reporting that finding, so a later
@@ -5023,7 +5075,7 @@ pr_open_details_load() {
                        | group_by((.workflowName // "") + "\u0000" + (.name // .context // ""))
                        | map(. as $g | ($g | map(select((.conclusion // "") | test("^(SKIPPED|NEUTRAL)$") | not))) as $ns
                                        | if ($ns | length) > 0 then $ns else $g end
-                                       | max_by(.completedAt // .startedAt // .createdAt // ""))
+                                       | max_by([((.status // "COMPLETED") != "COMPLETED"), (.completedAt // .startedAt // .createdAt // "")]))
                       ) as $r
                     | if ($r | length) == 0 or all($r[]; (.conclusion // "") | test("^(SKIPPED|NEUTRAL)$")) then "none"
                       elif any($r[]; ((.conclusion // "") | test("^(FAILURE|TIMED_OUT|CANCELLED|ACTION_REQUIRED|STARTUP_FAILURE)$"))
@@ -5193,15 +5245,17 @@ conflict_brief_pass_one() {
 # head sat 13-15h. Write ONE ci_failing inbox note per PR + head sha and queue
 # the doorbell file for ci_failing_ring_pass (never rings here). Drafts are
 # left to ready_sweep_pass, coordinator-held PRs to the coordinator. The dedup
-# entry drops when the head turns non-red or changes, so a re-broken PR notes
-# again. Caller has run pr_open_details_load.
+# entry drops when CI passes or the head changes (it is keyed on the head sha),
+# not on a pending flap (issue #1187): a PR that passes then breaks again notes again; fail->pending->fail on one head does not. Caller has run pr_open_details_load.
 declare -gA SIDELINED_CI_NOTED=()   # issue #1081: pr -> head sha already noted red
 sidelined_ci_failing_note() {
     local issue="$1" pr="$2" is_draft="$3" wt_dir="$4" m h b
     [ -e "$wt_dir/.swarm/sidelined" ] || { unset "SIDELINED_CI_NOTED[$pr]" 2>/dev/null; return 0; }
     [ "$is_draft" = "true" ] && return 0
+    # issue #1187: keep the entry across a pending/none flap; only a pass
+    # (or the head changing, below) clears it, so a flapping state cannot re-alert.
     if [ "${PR_CI_CACHE[$pr]:-none}" != "fail" ]; then
-        unset "SIDELINED_CI_NOTED[$pr]" 2>/dev/null
+        [ "${PR_CI_CACHE[$pr]:-none}" != "pass" ] || unset "SIDELINED_CI_NOTED[$pr]" 2>/dev/null
         return 0
     fi
     [ "${PR_HOLD_CACHE[$pr]:-}" = "hold" ] && return 0
@@ -5601,6 +5655,22 @@ swarm_already_reaped() {
     ' "$EVENTS_LOG"
 }
 
+# swarm_self_merged <field> <value> <since-iso8601>
+#
+# issue #1166: true if swarm-merge.sh logged `merge.done` with <field>=<value>
+# (field is pr or issue) at/after $since. The swarm merged that PR itself, so
+# announcing it as outside activity is noise. Merges done in the web UI or via
+# raw `gh pr merge` log no merge.done and are still announced. Same awk/cursor
+# idiom as swarm_already_reaped.
+swarm_self_merged() {
+    local field="$1" value="$2" since="$3"
+    [ -f "$EVENTS_LOG" ] || return 1
+    awk -v since="$since" -v needle="$field=$value " '
+        $1 >= since && $2 == "merge.done" && index($0 " ", needle) { found=1; exit }
+        END { exit !found }
+    ' "$EVENTS_LOG"
+}
+
 # activity_worktree_still_live <issue>
 #
 # issue #392 self-review: deliberately NOT is_own_worktree_dir (used by
@@ -5754,6 +5824,10 @@ activity_poll_pass() {
             log_event watch.activity_poll "reason=skipped_worktree_live pr=$pr_number issue=$issue"
             continue
         fi
+        if swarm_self_merged pr "$pr_number" "$since"; then
+            log_event watch.activity_poll "reason=skipped_self_merged pr=$pr_number issue=${issue:-none}"
+            continue
+        fi
         pending_prs+=("$pr_number")
         lines="$lines"$'\n'"PR #$pr_number merged: $title"
     done <<< "$merged_prs"
@@ -5772,6 +5846,10 @@ activity_poll_pass() {
         fi
         if activity_worktree_still_live "$issue_number"; then
             log_event watch.activity_poll "reason=skipped_worktree_live issue=$issue_number"
+            continue
+        fi
+        if swarm_self_merged issue "$issue_number" "$since"; then
+            log_event watch.activity_poll "reason=skipped_self_merged issue=$issue_number"
             continue
         fi
         pending_issues+=("$issue_number")
@@ -6156,7 +6234,7 @@ pr_status_sweep_pass() {
         wt_branch="$(git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null)" || continue
         [ "$wt_branch" = "$branch" ] || continue
         if [ -z "$sha" ]; then
-            log_event pr.status.skip "pr=$pr reason=no_sha"
+            log_skip pr.status.skip "$pr" "pr=$pr reason=no_sha"
             continue
         fi
 
@@ -6190,7 +6268,7 @@ pr_status_sweep_pass() {
         desc="$(pr_status_desc "$desc")"
 
         if [ "${PR_STATUS_LAST[$pr]:-}" = "$sha|$state|$key" ]; then
-            log_event pr.status.skip "pr=$pr reason=unchanged"
+            log_skip pr.status.skip "$pr" "pr=$pr reason=unchanged"
             continue
         fi
         if [ "$DRY_RUN" = "1" ]; then
@@ -6284,16 +6362,83 @@ stranded_brief_body() {
         "$issue" "$wt_dir" "$issue" "$lines" "$issue" "$issue"
 }
 
+# sibling_fields_line <dir>: the machine-readable last line of a watcher_dead / watcher_back
+# note (issue #1143). cminder-events.sh lifts it into the event payload (project, dir) so
+# corpusminder need not regex the project out of the text; it survives the note moving to processed/.
+sibling_fields_line() {
+    printf 'swarm-fields: '
+    jq -nc --arg project "$(basename "$1")" --arg dir "$1" '{project:$project, dir:$dir}' 2>/dev/null \
+        || printf '{"project":"%s","dir":"%s"}' "$(basename "$1")" "$1"
+}
+
+# sibling_watcher_running <dir>: true when watcher-check.sh --status says "running (pid N)".
+sibling_watcher_running() {
+    case "$("$WATCHER_CHECK" --status "$1" 2>/dev/null)" in running*) return 0 ;; *) return 1 ;; esac
+}
+
+# sibling_back_note <dir> <why>: one watcher_back coord-inbox note for a sibling that was
+# reported dead and is running again (issue #1143). No doorbell: it is a recovery, and
+# corpusminder's desk clears the banner on it.
+sibling_back_note() {
+    local dir="$1" why="$2" body
+    if [ "$DRY_RUN" = "1" ]; then
+        echo "[DRY] would write coord-inbox watcher_back entry for $dir"
+        return 0
+    fi
+    body="$(printf 'The coordinator-watch.sh watcher for sibling project %s is running again (%s). The earlier watcher_dead report for it no longer applies (issue #1143).\n%s' \
+        "$dir" "$why" "$(sibling_fields_line "$dir")")"
+    if coord_inbox_write watcher_back "$body"; then
+        log_event watch.sibling_watcher_back "dir=$dir why=$why"
+    else
+        echo "[$(date +%T)] WARN: failed to write coord-inbox watcher_back entry for $dir" >&2
+        return 1
+    fi
+}
+
+# sibling_back_restart_scan <dead-dirs-now...> (issue #1143): SIBLING_DEAD_LOGGED is lost on a
+# watcher restart, so once per process look at the watcher_dead notes in this swarm's
+# coord-inbox and processed/ from the last 3 days. For each sibling that is running now and has
+# no watcher_back note newer than its latest dead note, send watcher_back.
+sibling_back_restart_scan() {
+    local f dir newest back
+    local -A latest=()
+    while IFS= read -r f; do
+        [ -f "$f" ] || continue
+        dir="$(sed -n 's/^swarm-fields: //p' "$f" | tail -n 1 | jq -r '.dir // empty' 2>/dev/null)"
+        [ -n "$dir" ] || dir="$(sed -n 's/.*sibling project \(\/[^ ]*\) is not running.*/\1/p' "$f" | tail -n 1)"
+        [ -n "$dir" ] || continue
+        # Sorted by file name (UTC timestamp), not path, so processed/ notes don't all outrank inbox ones; the last per dir wins.
+        latest["$dir"]="$f"
+    done < <(find "$COORD_INBOX_DIR" "$COORD_INBOX_PROCESSED_DIR" -maxdepth 1 -name '*-watcher_dead-*.md' -type f -mtime -3 2>/dev/null | awk -F/ '{print $NF "\t" $0}' | sort | cut -f2-)
+    for dir in "${!latest[@]}"; do
+        newest="${latest[$dir]}"
+        [ -n "${SIBLING_DEAD_LOGGED[$dir]:-}" ] && continue
+        sibling_watcher_running "$dir" || continue
+        back="$(find "$COORD_INBOX_DIR" "$COORD_INBOX_PROCESSED_DIR" -maxdepth 1 -name '*-watcher_back-*.md' -type f -newer "$newest" 2>/dev/null \
+            | while IFS= read -r f; do
+                [ "$(sed -n 's/^swarm-fields: //p' "$f" | tail -n 1 | jq -r '.dir // empty' 2>/dev/null)" = "$dir" ] && echo "$f"
+            done)"
+        [ -z "$back" ] || continue
+        sibling_back_note "$dir" "seen after a watcher restart" || true
+    done
+}
+
 # watcher_sibling_sweep_pass
 #
 # issue #756: tell this swarm's coordinator about a SIBLING project whose
 # watcher is dead while it still has recent workers (civicstrata, 2026-11:
 # no watcher for days, an unread decision-needed file, a green PR stuck in
 # draft). The dead swarm cannot run its own check, so a live one reports.
+# issue #1143: when a reported sibling's watcher is running again, send a matching
+# watcher_back note so corpusminder's desk drops the banner.
 watcher_sibling_sweep_pass() {
     [ -x "$WATCHER_CHECK" ] || return 0
     local dir secs last body
     local -A now_dead=()
+    if [ "${SIBLING_BACK_SCANNED:-0}" != "1" ]; then
+        SIBLING_BACK_SCANNED=1
+        sibling_back_restart_scan || true
+    fi
     while IFS=$'\t' read -r dir secs last; do
         [ -n "$dir" ] || continue
         now_dead["$dir"]=1
@@ -6302,9 +6447,9 @@ watcher_sibling_sweep_pass() {
             echo "[DRY] would write coord-inbox watcher_dead entry for $dir"
             continue
         fi
-        body="$(printf 'The coordinator-watch.sh watcher for sibling project %s is not running, and that project started a worker at %s. While it is down nothing there delivers outcomes, outbox messages or ready sweeps, and its coordinator may not know (issue #756; a dead watcher is otherwise silent).\n\nIf it was stopped on purpose, silence this with `%s --pause %s`. Otherwise restart it: `cd %s && NON_INTERACTIVE=1 %s/llm-start.sh`. Tell the operator rather than restarting another swarm yourself.\n' \
-            "$dir" "$last" "$WATCHER_CHECK" "$dir" "$dir" "$LLM_SWARM_DIR")"
-        if coord_inbox_write watcher_dead "$body" "$(coord_meta project="$(basename "$dir")")"; then
+        body="$(printf 'The coordinator-watch.sh watcher for sibling project %s is not running, and that project started a worker at %s. While it is down nothing there delivers outcomes, outbox messages or ready sweeps, and its coordinator may not know (issue #756; a dead watcher is otherwise silent).\n\nIf it was stopped on purpose, silence this with `%s --pause %s`. Otherwise restart it: `cd %s && NON_INTERACTIVE=1 %s/llm-start.sh`. Tell the operator rather than restarting another swarm yourself.\n%s' \
+            "$dir" "$last" "$WATCHER_CHECK" "$dir" "$dir" "$LLM_SWARM_DIR" "$(sibling_fields_line "$dir")")"
+        if coord_inbox_write watcher_dead "$body"; then
             log_event watch.sibling_watcher_dead "dir=$dir last_worker_start=$last"
             log_event coord.inbox.write "trigger=watcher_dead dir=$dir"
             # coord_inbox_write drops a self-marker, so nothing rings for this note. Queue a ring for
@@ -6316,7 +6461,13 @@ watcher_sibling_sweep_pass() {
         fi
     done < <("$WATCHER_CHECK" --siblings "$PROJECT_DIR" 2>/dev/null || true)
     for dir in "${!SIBLING_DEAD_LOGGED[@]}"; do
-        [ -n "${now_dead[$dir]:-}" ] || unset "SIBLING_DEAD_LOGGED[$dir]"
+        [ -n "${now_dead[$dir]:-}" ] && continue
+        # Only a watcher that is actually running again counts as back; a silenced
+        # (paused/stopped on purpose) or quiet sibling just drops out of the dedup.
+        if sibling_watcher_running "$dir"; then
+            sibling_back_note "$dir" "reported dead earlier by this watcher" || continue
+        fi
+        unset "SIBLING_DEAD_LOGGED[$dir]"
     done
 }
 
@@ -7411,6 +7562,12 @@ execute_check() {
         printf 'WT_LOG_FILE=%q\n' "$wt_log_file"
         printf 'HEAD_SHA=%q\n'    "$head_sha"
         printf 'PASS_CLOSE_SECS=%q\n' "${CHECK_PASS_CLOSE_SECS:-10}"
+        printf 'SLOT_LIB=%q\n'    "$SCRIPT_DIR/check-slot.sh"
+        printf 'SLOT_DIR=%q\n'    "${CHECK_SLOT_DIR:-$HOST_STATE_DIR/check-slots}"
+        printf 'SLOT_COUNT=%q\n'  "${WORKER_CHECK_MAX_CONCURRENT:-1}"
+        # issue #1161: marker the worker-listener reads to tell "queued for a slot"
+        # (waits, not counted against its timeout) from "check running".
+        printf 'QUEUED_MARK=%q\n' "${claim_dir%.check-claim}.check-queued"
         # Mirrors record_check_result's output shape exactly — see that
         # function if this drifts. Kept as inline shell (not a call back
         # into this script) because this runs as a separate tmux process.
@@ -7418,6 +7575,7 @@ execute_check() {
 record() {  # <state> <check_exit|null> [reason]
     local ts; ts=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
     printf '{"task_id":"%s","state":"%s","check_exit":%s,"head_sha":"%s","ts":"%s"}\n' "$TASK_ID" "$1" "$2" "$HEAD_SHA" "$ts" > "$CHECK_JSON"
+    rm -f "$QUEUED_MARK"
     rmdir "$CLAIM_DIR" 2>/dev/null || true
     printf '%s  %-15s %s\n' "$ts" 'watch.check_on_done' \
         "issue=$ISSUE task_id=$TASK_ID result=$1 check_exit=$2${3:+ reason=$3} log=$LOG_FILE" >> "$EVENTS_LOG"
@@ -7430,14 +7588,33 @@ superseded() {  # pane respawned for a newer check, or killed with its window
 }
 trap superseded HUP TERM
 interrupted=0
-trap 'interrupted=1; [ -n "$tpid" ] && kill -INT -- "-$tpid" 2>/dev/null' INT
+trap 'interrupted=1; check_slot_abort=1; [ -n "$tpid" ] && kill -INT -- "-$tpid" 2>/dev/null' INT
 
 { echo "--- check-on-done: issue #$ISSUE (task $TASK_ID) ---"; echo "check: $CHECK_CMD"; } | tee "$LOG_FILE" "$WT_LOG_FILE"
-timeout -k 30 "$TIMEOUT_SECS" bash -c "$CHECK_CMD" > >(tee -ia "$LOG_FILE" "$WT_LOG_FILE") 2>&1 &
+# issue #1160: wait for a host-wide check slot BEFORE the timeout clock starts.
+# 0 = unlimited (no cap). The slot rides on this shell's fd 9; the check runs with 9>&-.
+if [ "$SLOT_COUNT" != 0 ] && [ -r "$SLOT_LIB" ]; then
+    . "$SLOT_LIB"
+    : > "$QUEUED_MARK" 2>/dev/null || true
+    # Called directly (not in a pipe): a subshell would drop the fd-9 lock.
+    check_slot_acquire "$SLOT_DIR" "$SLOT_COUNT" 0 5 "$CLAIM_DIR" || [ "$interrupted" = 1 ] || true
+    rm -f "$QUEUED_MARK"
+    if [ "${CHECK_SLOT_WAITED:-0}" -gt 0 ]; then
+        echo "--- check queued ${CHECK_SLOT_WAITED}s for a check slot; timeout clock starts now ---" | tee -a "$LOG_FILE" "$WT_LOG_FILE"
+        printf '%s  %-15s %s\n' "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" 'watch.check_slot' \
+            "issue=$ISSUE task_id=$TASK_ID result=acquired queued_secs=$CHECK_SLOT_WAITED" >> "$EVENTS_LOG"
+    fi
+fi
+if [ "$interrupted" = 1 ]; then   # Ctrl-C while queued: never start the check
+    rc=130
+else
+timeout -k 30 "$TIMEOUT_SECS" bash -c "$CHECK_CMD" 9>&- > >(tee -ia "$LOG_FILE" "$WT_LOG_FILE") 2>&1 &
 tpid=$!
 rc=0; wait "$tpid" || rc=$?
 while kill -0 "$tpid" 2>/dev/null; do rc=0; wait "$tpid" || rc=$?; done
 tpid=""
+fi
+exec 9>&-   # release the check slot now: a failed check's pane stays open for review
 
 reason=""
 [ "$interrupted" = 1 ] && reason=interrupted
@@ -7451,7 +7628,10 @@ if [ "$rc" -eq 0 ] && [ -z "$reason" ]; then
 fi
 [ "$rc" -eq 0 ] && rc=130
 record fail "$rc" "$reason"
-echo "--- check FAILED (exit $rc${reason:+, $reason}) — pane kept for review; Ctrl-D closes it. Log: $LOG_FILE ---"
+case "$reason" in
+    timeout_*) echo "--- check TIMED OUT (exit $rc, $reason) — not a test failure; the run was killed mid-build. Pane kept for review; Ctrl-D closes it. Log: $LOG_FILE ---" ;;
+    *) echo "--- check FAILED (exit $rc${reason:+, $reason}) — pane kept for review; Ctrl-D closes it. Log: $LOG_FILE ---" ;;
+esac
 trap - HUP TERM INT
 exec bash
 SCRIPT
@@ -7681,7 +7861,7 @@ coord_pending_approval_age() {
 # run_auto_compact_poll_loop, started as its own background process right
 # after this function.
 run_watch_timer_loop() {
-    local last_pr_poll=0 last_orphan_sweep=0 last_ready_sweep=0 last_bg_violation_sweep=0 last_timeout_retry_sweep=0 last_activity_poll=0 last_coord_wake_retry=0 last_coord_wake_busy_retry=0 last_worktree_sweep=0 last_pending_brief_sweep=0 last_pr_status_sweep=0 last_stranded_brief_sweep=0 last_sibling_sweep=0 last_runner_health_sweep=0 last_cminder_events=0 last_window_flags_sweep=0 last_sideline_sweep=0 last_stale_checkout=0 now
+    local last_pr_poll=0 last_orphan_sweep=0 last_ready_sweep=0 last_bg_violation_sweep=0 last_timeout_retry_sweep=0 last_activity_poll=0 last_coord_wake_retry=0 last_coord_wake_busy_retry=0 last_worktree_sweep=0 last_pending_brief_sweep=0 last_pr_status_sweep=0 last_stranded_brief_sweep=0 last_sibling_sweep=0 last_sibling_mirror_sweep=0 last_runner_health_sweep=0 last_cminder_events=0 last_window_flags_sweep=0 last_sideline_sweep=0 last_stale_checkout=0 now
     # issue #756: first sibling scan one interval after start, not on tick one, so
     # it never delays the first deferred-wake retry or the startup passes.
     last_sibling_sweep=$(date +%s)
@@ -7735,6 +7915,15 @@ run_watch_timer_loop() {
             if [ $((now - last_orphan_sweep)) -ge "$WATCH_ORPHAN_SWEEP_SECS" ]; then
                 orphan_sweep_pass || true
                 last_orphan_sweep=$now
+            fi
+        fi
+        if [ -n "${SIBLING_REPOS:-}" ]; then
+            # issue #1168: keep read-only sibling mirrors fresh between provisions.
+            # sibling-mirrors.sh is itself rate-limited (SIBLING_REFRESH_SECS) and locked.
+            now=$(date +%s)
+            if [ $((now - last_sibling_mirror_sweep)) -ge "${SIBLING_REFRESH_SECS:-900}" ]; then
+                "$LLM_SWARM_DIR/scripts/sibling-mirrors.sh" ensure >/dev/null 2>&1 || true
+                last_sibling_mirror_sweep=$now
             fi
         fi
         if [ "$WATCH_READY_SWEEP_SECS" -gt 0 ]; then
@@ -8284,7 +8473,7 @@ maybe_auto_compact() {
     # COORD_MODE=split (#765, #767): nothing types into the coordinator pane
     # but the operator, so the watcher never injects /compact into it.
     if coord_split_active; then
-        log_event coord.compact.skip "reason=split_mode trigger=$trigger"
+        log_skip coord.compact.skip "$trigger" "reason=split_mode trigger=$trigger"
         return 0
     fi
 
@@ -8311,13 +8500,13 @@ maybe_auto_compact() {
         [ "$state" = "cli" ] || exit 0   # no live session to compact
 
         if coordinator_pane_busy; then
-            log_event coord.compact.skip "reason=pane_busy trigger=$trigger"
+            log_skip coord.compact.skip "$trigger" "reason=pane_busy trigger=$trigger"
             exit 0   # don't race a live turn — see docs/tmux-as-channel.md on send-keys races
         fi
 
         local used
         used="$(probe_ctx_used)" || {
-            log_event coord.compact.skip "reason=no_fresh_probe trigger=$trigger"
+            log_skip coord.compact.skip "$trigger" "reason=no_fresh_probe trigger=$trigger"
             exit 0
         }
 
@@ -8348,7 +8537,7 @@ maybe_auto_compact() {
         # elsewhere in this file — restoring the pre-#296 behavior of
         # trusting the flat fallback verbatim.
         if [ "$AUTO_COMPACT_REQUIRE_WINDOW" = "1" ] && ! probe_ctx_window >/dev/null 2>&1; then
-            log_event coord.compact.skip "reason=no_window_for_floor trigger=$trigger"
+            log_skip coord.compact.skip "$trigger" "reason=no_window_for_floor trigger=$trigger"
             exit 0
         fi
 
@@ -8569,7 +8758,7 @@ auto_compact_poll_pass() {
     now=$(date +%s)
     if [ "$LAST_AUTO_COMPACT_POLL_TRIGGER" -gt 0 ] \
         && [ $((now - LAST_AUTO_COMPACT_POLL_TRIGGER)) -lt "$AUTO_COMPACT_COOLDOWN_SECS" ]; then
-        log_event coord.compact.skip "reason=cooldown trigger=poll"
+        log_skip coord.compact.skip poll "reason=cooldown trigger=poll"
         return 0
     fi
 
@@ -9702,6 +9891,29 @@ worker_deliver_record_gave_up_stall() {
 # so a dirty worktree logs the skip once per brief, not every sweep.
 declare -A WORKER_DELIVER_HARD_RESTART_SKIP_BRIEF=()
 
+# worker_deliver_listener_busy <win> <wt_dir> (issue #1145)
+#
+# True (rc 0) when a /quit that did not free the brief within
+# WORKER_DELIVER_END_TIMEOUT_SECS is nonetheless NOT ignored: claude already
+# exited and the worker's listener is doing its post-agent work (the
+# acceptance check, outcome write) before its claim_next_task. That work takes
+# minutes, so the 15 s wait read it as "ignored /quit" and hard-restarted a
+# live listener (losing the worker's context). Evidence of "listener busy":
+# the pane's foreground is no longer an agent ("shell"), or a fresh
+# <task_id>.check-claim dir exists under status/ (the check's own process can
+# make the pane read "cli"). A claim older than WORKER_DELIVER_LISTENER_WAIT_SECS
+# is stale (crashed check) and does not count.
+worker_deliver_listener_busy() {
+    local win="$1" wt_dir="$2" claims_only="${3:-}" claim mtime
+    [ -n "$claims_only" ] || [ "$(worker_pane_state "$win")" != "shell" ] || return 0
+    for claim in "$wt_dir"/.swarm/tasks/status/*.check-claim; do
+        [ -d "$claim" ] || continue
+        mtime="$(mtime_epoch "$claim")" || continue
+        [ $(( $(date +%s) - mtime )) -lt "$WORKER_DELIVER_LISTENER_WAIT_SECS" ] && return 0
+    done
+    return 1
+}
+
 # worker_deliver_hard_restart <issue> <wt_dir> <brief>
 #
 # Issue #659: a done worker whose session ignores /quit (an active /loop
@@ -9737,6 +9949,8 @@ worker_deliver_hard_restart() {
     elif [ "$unpushed" != "0" ]; then
         reason=unpushed
     fi
+    # issue #1145: never kill a window whose listener is mid-check/outcome write.
+    [ -n "$reason" ] || { worker_deliver_listener_busy "iss-$issue" "$wt_dir" claims_only && reason=listener_busy; }
     if [ -n "$reason" ]; then
         if [ "${WORKER_DELIVER_HARD_RESTART_SKIP_BRIEF[$issue]:-}" != "$brief" ]; then
             WORKER_DELIVER_HARD_RESTART_SKIP_BRIEF[$issue]="$brief"
@@ -10090,10 +10304,22 @@ maybe_worker_deliver_brief() {
     # same-poll-window pane-state flap can, and it's true success — the
     # brief left inbox/ — independent of whatever the pane happens to be
     # rendering at that instant.
-    local waited=0
+    local waited=0 listener_busy_logged=""
     while worker_pending_brief "$wt_dir"; do
         sleep "$WORKER_DELIVER_POLL_SECS"
         waited=$((waited + WORKER_DELIVER_POLL_SECS))
+        # issue #1145: past the base wait, keep waiting while the listener is
+        # demonstrably alive and busy (claude exited; check/outcome running).
+        # Only a session still ignoring /quit falls through to timeout.
+        if [ "$waited" -ge "$WORKER_DELIVER_END_TIMEOUT_SECS" ] &&
+           [ "$waited" -lt "$WORKER_DELIVER_LISTENER_WAIT_SECS" ] &&
+           worker_deliver_listener_busy "$win" "$wt_dir"; then
+            if [ -z "${listener_busy_logged:-}" ]; then
+                listener_busy_logged=1
+                log_event worker.deliver.extend "issue=$issue waited=${waited}s reason=listener_busy"
+            fi
+            continue
+        fi
         if [ "$waited" -ge "$WORKER_DELIVER_END_TIMEOUT_SECS" ]; then
             # Final re-check right at the boundary: the mv could land in the
             # gap between the loop's last poll and this instant. Never let a
@@ -10214,7 +10440,7 @@ maybe_worker_compact() {
     [ "$state" = "cli" ] || return 0   # parked at a bash prompt, or gone — nothing live to compact
 
     if worker_task_done "$win" "$wt_dir"; then
-        log_event worker.compact.skip "issue=$issue reason=task_done"
+        log_skip worker.compact.skip "$issue" "issue=$issue reason=task_done"
         return 0   # about to be reaped, or just finished — see worker_task_done's header comment
     fi
 
@@ -10226,18 +10452,18 @@ maybe_worker_compact() {
     bo_now=$(date +%s)
     bo_last_fail="${WORKER_COMPACT_LAST_FAIL[$issue]:-0}"
     if [ "$bo_last_fail" -gt 0 ] && [ $(( bo_now - bo_last_fail )) -lt "$WORKER_COMPACT_BACKOFF_SECS" ]; then
-        log_event worker.compact.skip "issue=$issue reason=backoff remaining=$(( WORKER_COMPACT_BACKOFF_SECS - (bo_now - bo_last_fail) ))s"
+        log_skip worker.compact.skip "$issue" "issue=$issue reason=backoff remaining=$(( WORKER_COMPACT_BACKOFF_SECS - (bo_now - bo_last_fail) ))s"
         return 0
     fi
 
     if worker_pane_busy "$win"; then
-        log_event worker.compact.skip "issue=$issue reason=pane_busy"
+        log_skip worker.compact.skip "$issue" "issue=$issue reason=pane_busy"
         return 0   # don't race a live turn — see docs/tmux-as-channel.md on send-keys races
     fi
 
     local used
     used="$(worker_pane_ctx_used "$win")" || {
-        log_event worker.compact.skip "issue=$issue reason=no_ctx_parsed"
+        log_skip worker.compact.skip "$issue" "issue=$issue reason=no_ctx_parsed"
         return 0
     }
 
@@ -10263,7 +10489,7 @@ maybe_worker_compact() {
     # the flat WORKER_COMPACT_THRESHOLD_TOKENS default.
     # WORKER_COMPACT_REQUIRE_WINDOW=0 disables this check.
     if [ "$WORKER_COMPACT_REQUIRE_WINDOW" = "1" ] && ! worker_pane_ctx_window "$win" >/dev/null 2>&1; then
-        log_event worker.compact.skip "issue=$issue reason=no_window_for_floor"
+        log_skip worker.compact.skip "$issue" "issue=$issue reason=no_window_for_floor"
         return 0
     fi
 
@@ -10280,7 +10506,7 @@ maybe_worker_compact() {
     # across several windows, and tmux buffer names are session-global, so
     # a shared name would race between concurrent windows' load/paste pairs.
     local tmp_compact
-    tmp_compact=$(mktemp) || { log_event worker.compact.skip "issue=$issue reason=mktemp_failed"; return 0; }
+    tmp_compact=$(mktemp) || { log_skip worker.compact.skip "$issue" "issue=$issue reason=mktemp_failed"; return 0; }
     printf '/compact' > "$tmp_compact" 2>/dev/null || true
     tmux load-buffer -b "llm-worker-autocompact-$issue" "$tmp_compact" 2>/dev/null || true
     tmux paste-buffer -b "llm-worker-autocompact-$issue" -t "$SESSION_NAME:$win.0" -d 2>/dev/null || true
@@ -11799,6 +12025,29 @@ coord_wake_retry_pass() {
 }
 
 # Trigger logic — called when a NEW outcome JSON path is observed
+# outcome_fold_outbox_msg <ok-outcome-path> <task_id>
+#
+# (issue #1174) Prints the path of an UNPROCESSED ci-handoff outbox message from
+# the same worktree and task_id (exact `task_id: <id>` frontmatter line plus a
+# `ci-handoff:` body line), but only while its coord-inbox item still sits
+# unarchived — otherwise nothing, and the outcome keeps its own item. A
+# decision-needed or other mid-task message never matches: it does not say the
+# task finished. Archived messages live in outbox/processed/ and are not matched.
+outcome_fold_outbox_msg() {
+    local path="$1" task_id="$2" outbox hits f
+    [ -n "$task_id" ] || return 0
+    outbox="$(dirname "$(dirname "$path")")/outbox"
+    [ -d "$outbox" ] || return 0
+    hits="$(grep -lxF -- "task_id: $task_id" "$outbox"/*.md 2>/dev/null || true)"
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        grep -q '^ci-handoff:' "$f" 2>/dev/null || continue
+        grep -qF -- "Triggering message: $f" "$COORD_INBOX_DIR"/*.md 2>/dev/null || continue
+        printf '%s' "$f"
+        return 0
+    done <<< "$hits"
+}
+
 on_outcome() {
     local path="$1"
     local now issue outcome task_id is_correction
@@ -11875,6 +12124,24 @@ on_outcome() {
     # This is also what fixes the "content existed nowhere but the failed
     # paste" gap a coord.wake.submit_failed used to leave (see this file's
     # own header comment): the payload is durable before any paste attempt.
+    # issue #1174: an ok outcome whose task already has an unprocessed ci-handoff
+    # message with a live inbox item gets no inbox item of its own (the item is
+    # not edited: a touched file would be re-announced by the inbox poll) — one item per
+    # finished task. The slot-freeing autoclose pass still runs; no doorbell,
+    # because the outbox message's own wake covers it. Reverse order (outbox
+    # arrives AFTER the ok outcome) is not merged: the outcome item is already
+    # on disk by then. err outcomes and ok outcomes with no outbox keep theirs.
+    local fold_msg=""
+    [ "$outcome" = "ok" ] && [ "$ONCE" != "1" ] && [ "$is_correction" = "0" ] && fold_msg="$(outcome_fold_outbox_msg "$path" "$task_id")" || fold_msg=""
+    if [ -n "$fold_msg" ] && [ "$DRY_RUN" != "1" ]; then
+        log_event watch.outcome_folded "task=$task_id issue=$issue msg=$fold_msg"
+        echo "[$(date +%T)] outcome: $path — folded into outbox message $fold_msg, no separate inbox item"
+        if [ "$WATCHER_AUTOCLOSE" = "1" ]; then
+            cleanup_eligible_workers outcome
+        fi
+        return 0
+    fi
+
     if [ "$DRY_RUN" = "1" ]; then
         echo "[$(date +%T)] [DRY] would write coord-inbox entry: issue=$issue outcome=$outcome path=$path"
     else
@@ -13079,6 +13346,61 @@ host_load_wake_pass() {
     coord_ring_doorbell host_load_cleared "slots=$slots"
 }
 
+# dispatch_retry_pass (issue #1156 D5)
+#
+# provision-worker.sh refuses a spawn for a short wait (cap.refused reason=
+# spawn_stagger or host_load, exit 3) and leaves .swarm/dispatch-retry/<issue>
+# ("<epoch> <reason> [<last attempt epoch>]"). Nothing used to retry those, so a
+# direct dispatch that lost the stagger race (3 of 4 workers in the 2026-12-08
+# fand-etl incident) waited for a human. This pass re-runs provision-worker.sh
+# for each marker: exit 0/5/6 (started, already running, still starting) drops
+# it; exit 3 for the same short wait keeps it; any other outcome drops it and is
+# logged (the issue is visible to idle_capacity again, since a refusal discards
+# its fresh worktree). Markers expire after WATCH_DISPATCH_RETRY_TTL_SECS, and
+# host_load retries are spaced WATCH_DISPATCH_RETRY_LOAD_GAP_SECS apart.
+# Silent while parked or paused (markers kept for when that lifts).
+dispatch_retry_pass() {
+    [ -d "$DISPATCH_RETRY_DIR" ] || return 0
+    [ "$WATCH_DISPATCH_RETRY_TTL_SECS" -gt 0 ] || return 0
+    [ -e "$SWARM_PARKED_FILE" ] && return 0
+    dispatch_pause_active && return 0
+    local f issue ts reason last now out rc slots wins
+    now=$(date +%s)
+    for f in "$DISPATCH_RETRY_DIR"/*; do
+        [ -f "$f" ] || continue
+        issue="$(basename "$f")"
+        [[ "$issue" =~ ^[0-9]+$ ]] || continue
+        read -r ts reason last < "$f" 2>/dev/null || continue
+        [[ "$ts" =~ ^[0-9]+$ ]] || { rm -f "$f"; continue; }
+        [[ "${last:-}" =~ ^[0-9]+$ ]] || last=0
+        if [ $((now - ts)) -ge "$WATCH_DISPATCH_RETRY_TTL_SECS" ]; then
+            rm -f "$f"; log_event dispatch.retry_expired "issue=$issue reason=$reason"; continue
+        fi
+        wins="$(tmux list-windows -t "$SESSION_NAME" -F '#{window_name}' 2>/dev/null || true)"
+        if grep -qx "iss-$issue" <<<"$wins"; then
+            rm -f "$f"; log_event dispatch.retry_dropped "issue=$issue reason=window_alive"; continue
+        fi
+        if [ "$reason" = host_load ] && [ $((now - last)) -lt "$WATCH_DISPATCH_RETRY_LOAD_GAP_SECS" ]; then continue; fi
+        slots="$(capacity_free_slots)" || slots=0
+        [ "$slots" -gt 0 ] || continue
+        if [ "$DRY_RUN" = "1" ]; then echo "[DRY] would retry queued dispatch of issue #$issue ($reason)"; continue; fi
+        printf '%s %s %s\n' "$ts" "$reason" "$now" > "$f" 2>/dev/null || true
+        rc=0
+        out="$(timeout 300 "$PROVISION_WORKER" "$issue" "$PROJECT_DIR" 2>&1)" || rc=$?
+        case "$rc" in
+            0|5|6) rm -f "$f"; log_event dispatch.retry "issue=$issue reason=$reason result=rc$rc" ;;
+            3)
+                case "$out" in
+                    # still waiting: the marker stays and its reason follows the latest refusal
+                    *"cap.refused reason=host_load"*) printf '%s host_load %s\n' "$ts" "$now" > "$f" 2>/dev/null || true ;;
+                    *"cap.refused reason=spawn_stagger"*) printf '%s spawn_stagger %s\n' "$ts" "$now" > "$f" 2>/dev/null || true ;;
+                    *) rm -f "$f"; log_event dispatch.retry_dropped "issue=$issue reason=cap_other" ;;
+                esac ;;
+            *) rm -f "$f"; log_event dispatch.retry_dropped "issue=$issue reason=exit_$rc" ;;
+        esac
+    done
+}
+
 # idle_capacity_outcome_pass (issue #901, ADR 0008 F4/D7)
 #
 # Measures what an idle_capacity wake achieved. The wake pass leaves a snapshot
@@ -13135,7 +13457,7 @@ idle_capacity_wake_pass() {
     [ -e "$SWARM_PARKED_FILE" ] && return 0
     dispatch_pause_active && return 0
 
-    local now last slots age counts ready night_ok set_hash set_nums seen_hash seen_ts seen_nums
+    local now last slots age counts ready night_ok set_hash set_nums seen_hash seen_ts seen_nums retest
     now=$(date +%s)
     last="$(cat "$IDLE_CAPACITY_WAKE_FILE" 2>/dev/null)" || last=0
     [[ "$last" =~ ^[0-9]+$ ]] || last=0
@@ -13169,7 +13491,16 @@ idle_capacity_wake_pass() {
     seen_hash=""; seen_ts=0; seen_nums=""
     [ -r "$IDLE_CAPACITY_SET_FILE" ] && read -r seen_hash seen_ts seen_nums < "$IDLE_CAPACITY_SET_FILE"
     [[ "$seen_ts" =~ ^[0-9]+$ ]] || seen_ts=0
-    if [ -n "$set_hash" ] && [ $((now - seen_ts)) -lt "$WATCH_IDLE_CAPACITY_REPEAT_SECS" ] \
+    # #1156: zero live workers for RETEST_SECS since the last note is not "unchanged,
+    # nothing to do": a run that read a stale hold or found "0 dispatchable" must be
+    # asked again, or the swarm stays silent until the next outside event (3.5 h).
+    retest=0
+    if [ "$WATCH_IDLE_CAPACITY_RETEST_SECS" -gt 0 ] && [ $((now - seen_ts)) -ge "$WATCH_IDLE_CAPACITY_RETEST_SECS" ] \
+        && [ "$(tmux list-windows -t "$SESSION_NAME" -F '#{window_name}' 2>/dev/null | grep -c '^iss-' || true)" -eq 0 ]; then
+        retest=1
+        log_event capacity.idle_check "slots=$slots ready=$ready reason=idle_retest"
+    fi
+    if [ "$retest" -eq 0 ] && [ -n "$set_hash" ] && [ $((now - seen_ts)) -lt "$WATCH_IDLE_CAPACITY_REPEAT_SECS" ] \
         && { [ "$set_hash" = "$seen_hash" ] || { [ -n "$seen_nums" ] && ! idle_set_has_new "$set_nums" "$seen_nums"; }; }; then
         [ "$set_hash" = "$seen_hash" ] || printf '%s %s %s\n' "$set_hash" "$seen_ts" "$set_nums" > "$IDLE_CAPACITY_SET_FILE" 2>/dev/null || true
         log_event capacity.idle_check "slots=$slots ready=$ready reason=unchanged_set"
@@ -13180,7 +13511,7 @@ idle_capacity_wake_pass() {
     printf '%s\n' "$now" > "$IDLE_CAPACITY_WAKE_FILE" 2>/dev/null || true
     if [ "$DRY_RUN" = "1" ]; then
         echo "[DRY] would write coord-inbox entry: trigger=idle_capacity slots=$slots ready=$ready"
-    elif coord_inbox_write idle_capacity "Idle capacity: $slots worker slot(s) free and $ready open issue(s) pass available-issues.sh with no worktree here ($night_ok of them labelled night-ok). Dispatch AVAILABLE work without asking (\`night-ok\` first); \`night_ok=0\` is not \"nothing to do\". Act, then report; if none of it is really dispatchable (epics, open PRs), say so in one line."; then
+    elif coord_inbox_write idle_capacity "Idle capacity: $slots worker slot(s) free and $ready open issue(s) pass available-issues.sh with no worktree here ($night_ok of them labelled night-ok). Dispatch AVAILABLE work without asking (\`night-ok\` first); \`night_ok=0\` is not \"nothing to do\". Act, then report; if none of it is really dispatchable (epics, open PRs), re-check any standing hold's condition and carve 1-3 issues from the standing priorities in operator-notes before saying so (one line)."; then
         log_event coord.inbox.write "trigger=idle_capacity slots=$slots ready=$ready"
         printf '%s %s %s\n' "$set_hash" "$now" "$set_nums" > "$IDLE_CAPACITY_SET_FILE" 2>/dev/null || true
         { printf '%s %s %s %s\n' "$now" "$slots" "$ready" "$night_ok"; tmux list-windows -t "$SESSION_NAME" -F '#{window_name}' 2>/dev/null | grep '^iss-' || true; } > "$IDLE_CAPACITY_OUTCOME_FILE" 2>/dev/null || true
@@ -13426,6 +13757,7 @@ run_capacity_wake_loop() {
         sleep "$WATCH_CAPACITY_POLL_SECS"
         dispatch_pause_wake_pass || true
         host_load_wake_pass || true
+        dispatch_retry_pass || true
         idle_capacity_wake_pass || true
         approval_reminder_pass || true
         blocked_pr_sweep_pass || true

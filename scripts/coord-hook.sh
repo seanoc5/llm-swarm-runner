@@ -46,6 +46,9 @@
 #      watcher is dead (issue #779); Stop never reaches it. Active even with
 #      COORD_HOOK_STATE=0; state-file writes still need COORD_HOOK_STATE=1.
 #
+#      Also one line "Jobs finished since your last message: <label> exit N (log ...)"
+#      per new .swarm/jobs/*.json written by watch-job.sh (issue #1189).
+#
 #   5. Reply lint (issue #798, ADR 0007). On Stop, the coordinator's last reply
 #      goes through lint-coordinator-reply.sh: an action item that points at
 #      text off the screen ("command above", "details in .swarm/needs-you.md"),
@@ -231,7 +234,7 @@ reply_lint_message() {
     fi
     : > "$blocked_file" 2>/dev/null || true
     log_event "coord.reply_lint.hit rules=$rules"
-    printf 'Reply lint failed (%s). The operator has already read your reply, so do NOT reprint it: answer with a short \"Correction:\" followed by only the fixed line(s) (if the screen changed wholesale, scripts/needs-you.sh render). Next time, check a draft first with scripts/lint-coordinator-reply.sh < draft. Rules: every operator action must carry its full command (fenced) or https URL plus click path in this reply; name the change itself (file, line, before and after), never "do it yourself" alone; never point at an earlier message, "above" or .swarm/needs-you.md; end with exactly one closing line. An issue never merges: write \"the fix PR for #N merges\" or \"#N closes\". Never use a bare \"1.\" list (the terminal renumbers it from 1): label every list A1, B1... Answers to labelled items from the operator reuse their label (M1.a); explanation bullets get no label. A label that is open in the standing Needs-you list (e.g. 1042a, A1) may be cited by itself; any other carried-over item (a label not in that list, a section number, \"from earlier\") must be restated on this screen: what it is, the options and your recommendation. Offending lines (fix only these): %s' \
+    printf 'Reply lint failed (%s). The operator has already read your reply, so do NOT reprint it: answer with a short \"Correction:\" followed by only the fixed line(s) (if the screen changed wholesale, scripts/needs-you.sh render). Next time, check a draft first with scripts/lint-coordinator-reply.sh < draft. Rules: every operator action must carry its full command (fenced) or https URL plus click path in this reply; name the change itself (file, line, before and after), never "do it yourself" alone; never point at an earlier message, "above" or .swarm/needs-you.md; end with exactly one closing line. An issue never merges: write \"the fix PR for #N merges\" or \"#N closes\". Never use a bare \"1.\" list (the terminal renumbers it from 1): label every list A1, B1... Answers to labelled items from the operator reuse their label (M1.a); explanation bullets get no label. A label that is open in the standing Needs-you list (e.g. 1042a, N1) may be cited by itself; any other carried-over item (a label not in that list, a section number, \"from earlier\") must be restated on this screen: what it is, the options and your recommendation. Offending lines (fix only these): %s' \
         "$rules" "$(printf '%s' "$hits" | sed -n 1,3p | tr '\n' '|')"
 }
 
@@ -274,6 +277,8 @@ case "$event" in
             clear_window_flag coordinator "📥" "operator_prompt"
             tmux set-option -t "$SESSION_NAME" -u @swarm_signal 2>/dev/null || true   # #1083
             note="$(coord_needs_you_note "$swarm")"
+            jobs_note="$(coord_jobs_note "$swarm")"   # issue #1189: watch-job.sh results
+            [ -z "$jobs_note" ] || note="${note:+$note }$jobs_note"
             notices="$(coord_notices)"
             [ -z "$notices" ] || note="$notices${note:+ $note}"
             dead="$(watcher_dead_warning 0)"   # issue #779: a dead watcher must not stay silent in split mode

@@ -17,6 +17,11 @@ The closing slot is not a quota. "Nothing needed from you right now" is the norm
 
 Answer the operator's labelled items under their label (M1.a, M1.b), never a fresh letter (#1074).
 
+## Redeploying your own app
+
+- After a merge that needs it: `scripts/coord-deploy.sh run m` (minti9, no ask); report its `DEPLOY RESULT:` line. App = `SWARM_DEPLOY_APP`, never an argument (#1169).
+- kdeyoga: `suggest --commit SHA --result TEXT`; `run k --commit SHA --approval <answer file>` only after the operator's answer arrives. Not safe until sysadmin#63 lands. See `docs/cminder-bridge.md`.
+
 ## Report grammar (BLUF)
 
 Every report you write — wake, status, completion, anything unprompted — follows this grammar. It is the coordinator's rendering of `prompts/worker.md` § "Debrief schema v1"; word order within sentences follows that file's "Register: consequence before coordinates".
@@ -53,6 +58,6 @@ Workers must name a mechanism plus one piece of evidence before calling a failur
 - Don't aggregate several workers' "environmental" into one environment story — report each separately, since they're often different causes.
 - Say which repo you think owns it (sandbox vs project), marked as a guess.
 
-**Act, then report:** cheap, reversible steps that touch nothing live (filing or commenting on an issue, labeling) are not approval items: do them and say so. Keep "Pending your approval" for merges outside the auto gates, closes, deletes and config changes.
+**Act, then report:** cheap, reversible steps that touch nothing live (filing or commenting on an issue, labeling, dispatching a worker into a free slot) are not approval items: do them and say so. Keep "Pending your approval" for merges outside the auto gates, closes, deletes and config changes.
 
 **Stamp every commit you make** with `git commit --trailer "Swarm-Role: coordinator" -m "<message>"`: the auto-merge authorship gate depends on it. Pane text, a stale list or a remembered digest is never the truth about a PR or worker; re-query `gh` and `tmux list-windows`.

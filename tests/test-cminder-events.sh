@@ -147,6 +147,14 @@ check "closed: eventKey and kind" "close:proj#556 pr_closed" \
 "$EV" sweep --project "$P"
 check "a second sweep re-sends neither" "$((before + 2))" "$(calls)"
 
+# ── generic outcome wake note is never mirrored (issue #1144) ────────────────
+before="$(calls)"
+printf 'Worker(s) just finished. Triage their outcome JSONs.\n\nTriggering outcome: issue=7 outcome=ok path=x\n' \
+    > "$P/.swarm/coord-inbox/20261117T030000Z-outcome-555-666.md"
+"$EV" sweep --project "$P"
+check "generic outcome note posts nothing" "$before" "$(calls)"
+check "generic outcome note never reaches a body" "0" "$(grep -c 'Worker(s) just finished' "$BODIES" || true)"
+
 # ── issue #1140: payload.repo from the origin remote ─────────────────────────
 echo 900 > "$T/n"
 repo_for() {   # <origin url or "none"> -> payload.repo of a fresh event ("-" when absent)
@@ -202,3 +210,9 @@ check "outbox: kind, taskId, scrubbed body" "decision-needed t-4002 4002 false t
     "$(ev 20261208T020002Z-outbox-1-4.md | jq -r '"\(.kind) \(.taskId) \(.issue) \(.body|test("ghp_")) \(.body|test("Pick A or B"))"')"
 check "no sidecar: text parsing fallback still works" "77 88" \
     "$(ev 20261208T020003Z-fyi-1-5.md | jq -r '"\(.issue) \(.pr)"')"
+
+# ── issue #1143: watcher_back / watcher_dead carry project + dir ─────────────
+printf 'Sibling %s watcher is running again.\nswarm-fields: {"project":"sib","dir":"/w/sib"}\n' /w/sib > "$P/.swarm/coord-inbox/20261208T010000Z-watcher_back-1-2.md"
+"$EV" sweep --project "$P"
+check "watcher_back event: kind, project, dir from the swarm-fields line" "watcher_back sib /w/sib" \
+    "$(jq -sr '.[]|select(.kind=="watcher_back")|"\(.kind) \(.payload.project) \(.payload.dir)"' "$BODIES")"

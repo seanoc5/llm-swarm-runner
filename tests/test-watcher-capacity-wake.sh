@@ -34,6 +34,7 @@ WATCH_DISPATCH_PAUSE_WAKE=1
 WATCH_IDLE_CAPACITY_WAKE_SECS=2700
 WATCH_IDLE_CAPACITY_CHECK_SECS=0
 WATCH_IDLE_CAPACITY_REPEAT_SECS=21600
+WATCH_IDLE_CAPACITY_RETEST_SECS=3600
 IDLE_CAPACITY_SET_FILE="$PROJECT_DIR/.swarm/idle-capacity-set.last"
 IDLE_CAPACITY_OUTCOME_FILE="$PROJECT_DIR/.swarm/idle-capacity-outcome.pending"
 CI_FAILING_RING_DIR="$PROJECT_DIR/.swarm/ci-failing-ring-pending"
@@ -627,6 +628,40 @@ iss-10"
 idle_capacity_outcome_pass
 check "a new iss window appeared: no dispatch.idle_none" "0" "$(grep -c dispatch.idle_none "$EV" || true)"
 check "snapshot cleared when a worker started" "no" "$([ -e "$IDLE_CAPACITY_OUTCOME_FILE" ] && echo yes || echo no)"
+WINDOWS="$SAVED_WINDOWS"
+
+
+# ── idle retest (#1156): zero live workers lets the unchanged-set suppression lapse ──
+SPLIT=0; RUNBUSY=0
+reset
+echo '[{"number":10,"labels":[]},{"number":11,"labels":[]}]' > "$AVAILABLE_JSON"
+SAVED_WINDOWS="$WINDOWS"; WINDOWS="coordinator
+util"
+idle_capacity_wake_pass || true
+mv "$COORD_INBOX_DIR"/*-idle_capacity-*.md "$T/"
+echo "$(( $(date +%s) - 2700 ))" > "$IDLE_CAPACITY_WAKE_FILE"
+idle_capacity_wake_pass || true
+check "0 workers, last note 45 min ago, same set: still suppressed" "0" "$(notes idle_capacity)"
+echo "$(( $(date +%s) - 3700 ))" > "$IDLE_CAPACITY_WAKE_FILE"
+echo "$(cut -d' ' -f1 "$IDLE_CAPACITY_SET_FILE") $(( $(date +%s) - 3700 )) $(cut -d' ' -f3 "$IDLE_CAPACITY_SET_FILE")" > "$IDLE_CAPACITY_SET_FILE"
+idle_capacity_wake_pass || true
+check "0 workers, last note over an hour ago, same set: notes again" "1" "$(notes idle_capacity)"
+grep -q "reason=idle_retest" "$EV" && got=yes || got=no
+check "idle retest logged" "yes" "$got"
+mv "$COORD_INBOX_DIR"/*-idle_capacity-*.md "$T/"
+WINDOWS="coordinator
+util
+iss-1"
+echo "$(( $(date +%s) - 3700 ))" > "$IDLE_CAPACITY_WAKE_FILE"
+echo "$(cut -d' ' -f1 "$IDLE_CAPACITY_SET_FILE") $(( $(date +%s) - 3700 )) $(cut -d' ' -f3 "$IDLE_CAPACITY_SET_FILE")" > "$IDLE_CAPACITY_SET_FILE"
+idle_capacity_wake_pass || true
+check "a worker is alive: the same-set suppression still holds" "0" "$(notes idle_capacity)"
+WINDOWS="coordinator
+util"
+WATCH_IDLE_CAPACITY_RETEST_SECS=0
+idle_capacity_wake_pass || true
+check "RETEST_SECS=0: off" "0" "$(notes idle_capacity)"
+WATCH_IDLE_CAPACITY_RETEST_SECS=3600
 WINDOWS="$SAVED_WINDOWS"
 
 green "all capacity-wake checks passed"

@@ -1,0 +1,14 @@
+[Unit]
+Description=swarmd — Single-host Go swarm control plane (ADR 0010)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/swarmd --config %h/.config/swarm/host.yml --ui-addr 127.0.0.1:7777
+Restart=on-failure
+RestartSec=5
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=default.target

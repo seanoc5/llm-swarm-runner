@@ -1,0 +1,45 @@
+# Pilot #2: SAMlytics (.swarm/config.yml)
+# Tier 2 isolation (standard): Gradle + Testcontainers requires Docker socket (accident prevention only).
+repo: seanoc5/SAMlytics
+default_branch: main
+driver: claude
+model: claude-sonnet-5-5
+max_budget_usd: 5.0
+resource_weight: 2.0
+max_workers: 3
+
+sandbox:
+  profile: standard
+  image: llm-swarm-runner:latest
+  cpus: 4
+  memory: 8g
+  gradle_limits: true
+
+verify:
+  cmd: "./gradlew test"
+  timeout_secs: 600
+  retry_on_fail: 1
+
+queue:
+  owner_labels: [sean]
+  stop_labels: [blocked, deferred, awaiting-review, demo]
+  night_window: "00:00-08:00"
+  night_issue_cap: 10
+  night_eligible_labels: [night-ok, swarm-followup]
+  followup_daily_cap: 10
+
+governance:
+  automerge:
+    low: true
+    medium: false
+    high: false                   # forced false in Phases 1-2 (ADR 0010 / C4)
+  risk_floor:
+    max_lines: 300
+    extra_protected_paths: []
+  migration_gate: true
+  rebased_green_shortcut: true
+
+deploy:
+  app: samlytics
+  dev_auto: true
+  prod_requires_approval: true

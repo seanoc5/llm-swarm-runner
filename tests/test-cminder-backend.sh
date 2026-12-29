@@ -38,10 +38,15 @@ for a in "$@"; do
     prev="$a"
 done
 printf '%s\t%s\n' "$*" "$body" >> "$CALLS"
+[ "${SLUG_TAKEN:-0}" = 1 ] && [[ "$body" == *'"slug"'* ]] && { echo "curl: (22) The requested URL returned error: 409" >&2; exit 22; }
 [ "${FAIL:-0}" = 1 ] && { echo "curl: (22) The requested URL returned error: 503" >&2; exit 22; }
+# Item 42 is stateful and its PATCH REPLACES fields (the worst case, issue #1172).
 case "$*" in
     *"/complete"*)    echo '{"id":42,"status":"DONE"}' ;;
-    *"/api/items"*)   echo '{"id":42}' ;;
+    *"/comments"*)    echo '{"id":1}' ;;
+    *"-X PATCH"*)     jq -c '{id: 42, fields: .fields}' <<<"$body" | tee "$CALLS.item" ;;
+    *"-X GET"*)       [ "${GETFAIL:-0}" = 1 ] && exit 22; cat "$CALLS.item" ;;
+    *"/api/items"*)   jq -c '{id: 42, fields: .fields}' <<<"$body" > "$CALLS.item"; echo '{"id":42}' ;;
 esac
 EOF
 chmod +x "$T/bin/curl"
@@ -59,7 +64,7 @@ NEEDS_YOU_BACKEND=file "$NY" add --check-source operator --background "$BG" --pr
 check "backend=file: no calls either" "0" "$(calls)"
 set +e; NEEDS_YOU_BACKEND=bogus "$NY" render --project "$P" >/dev/null 2>&1; ec=$?; set -e
 check "an unknown backend is refused" "2" "$ec"
-NEEDS_YOU_BACKEND=file "$NY" done A1 --project "$P"
+NEEDS_YOU_BACKEND=file "$NY" done N1 --project "$P"
 
 # ── render closing line, both backends (no contradictory endings) ────────────
 for B in file corpusminder; do
@@ -75,7 +80,7 @@ for B in file corpusminder; do
     out="$("$NY" render --project "$Q")"
     check "$B: open items print exactly one Do now line" "1" "$(grep -c '^Do now:' <<<"$out")"
     check "$B: open items never print Nothing to do / Nothing needed" "0" "$(grep -ciE 'nothing (to do|needed)' <<<"$out" || true)"
-    check "$B: the Do now line names the label only (issue #1016)" "Do now: A1" "$(grep '^Do now:' <<<"$out")"
+    check "$B: the Do now line names the label only (issue #1016)" "Do now: N1" "$(grep '^Do now:' <<<"$out")"
     check "$B: the rendered list passes the reply lint" "" "$("$LINT" <<<"$out" | cut -d: -f1 | paste -sd, -)"
 done
 check "the 2026-11-09 fixture is flagged by the lint" "two-endings" "$("$LINT" < "$FX/incident-contradictory-ending.txt" | cut -d: -f1 | sort -u | paste -sd, -)"
@@ -87,6 +92,7 @@ C="$T/c"; mkdir -p "$C/.swarm"
 check "add prints the label" "r9a" "$("$NY" add --check-source operator --background "$BG" --project "$C" --title "Approve PR 9" --kind decision --risk "touches auth" --rec "yes, high confidence" --default "automerges at 18:00" --do 'Say `merge PR 9`' --url https://github.com/o/r/pull/9)"
 check "add made one POST /api/items" "1" "$(cut -f1 "$CALLS" | grep -c 'POST .*cm.test/api/items$' || true)"
 body="$(cut -f2 "$CALLS" | tail -1)"
+check "item slug is the lower-cased Needs-you label" "r9a" "$(jq -r .slug <<<"$body")"
 check "item kind is DECISION" "DECISION" "$(jq -r .kind <<<"$body")"
 check "item targetUrl is the PR" "https://github.com/o/r/pull/9" "$(jq -r .targetUrl <<<"$body")"
 check "fields carry the do, risk and issue number" "Say \`merge PR 9\`|touches auth|9" "$(jq -r '.fields | [.do, .blast_radius, .issue] | join("|")' <<<"$body")"
@@ -99,12 +105,96 @@ grep -q -- '- \*\*r9a\*\*' "$C/.swarm/needs-you.md" && got=yes || got=no
 check "the local copy is written too" "yes" "$got"
 "$NY" done r9a --project "$C"
 check "done completes the corpusminder item" "1" "$(cut -f1 "$CALLS" | grep -c 'POST .*cm.test/api/items/42/complete' || true)"
+# a taken slug (409) falls back to filing without one
+: > "$CALLS"
+clash="$(SLUG_TAKEN=1 "$NY" add --check-source operator --background "$BG" --project "$C" --title "Slug clash" --do 'run `y`')"
+check "a 409 on the slug retries once without it" "2" "$(calls)"
+check "...the retry carries no slug" "null" "$(cut -f2 "$CALLS" | tail -1 | jq -r '.slug // "null"')"
+check "...and the corpusminder id is still kept" "42" "$(jq -r 'select(.title == "Slug clash") | .cm_id' "$C/.swarm/needs-you.jsonl")"
+"$NY" done "$clash" --project "$C" >/dev/null
+# issue #1172: done records the answer and follow-up links; find prints them
+E="$T/e"; mkdir -p "$E/.swarm"
+"$NY" add --check-source operator --background "$BG" --project "$E" --title "Accept guidance" --do 'Say `accept`' >/dev/null
+: > "$CALLS"
+"$NY" done N1 --resolution "accept all 10" --followup https://github.com/o/ui/issues/213 --followup https://github.com/o/ui/pull/214 --project "$E"
+check "done stores the resolution" "accept all 10" "$(jq -r .resolution "$E/.swarm/needs-you.jsonl")"
+check "done stores both follow-ups" "2" "$(jq -r '.followups | length' "$E/.swarm/needs-you.jsonl")"
+check "PATCH carries resolution and followups in fields" "accept all 10|2" "$(grep -P 'PATCH .*cm.test/api/items/42\t' "$CALLS" | cut -f2 | jq -r '.fields | [.resolution, (.followups | split("\n") | length)] | join("|")')"
+check "the replacing PATCH kept swarm/problem/do (issue #1172)" "Accept guidance|Say \`accept\`|accept all 10" "$(jq -r '.fields | [.problem, .do, .resolution] | join("|")' "$CALLS.item")"
+check "a comment is posted with the follow-up URL" "1" "$(grep 'POST .*cm.test/api/items/42/comments' "$CALLS" | cut -f2 | jq -r .body | grep -c 'issues/213' || true)"
+"$NY" find n1 --project "$E" > "$T/find.out"
+check "find shows the resolution" "1" "$(grep -c 'Resolution: accept all 10' "$T/find.out")"
+check "find shows a follow-up" "1" "$(grep -c 'issues/213' "$T/find.out")"
+# PR #1173: a done on an already-closed item attaches --resolution/--followup instead of dropping them
+H="$T/h"; mkdir -p "$H/.swarm"
+"$NY" add --check-source operator --background "$BG" --project "$H" --title "Late answer" --do 'Say `late`' >/dev/null
+"$NY" done N1 --project "$H"
+closed_at="$(jq -r .closed "$H/.swarm/needs-you.jsonl")"
+: > "$CALLS"
+set +e; "$NY" done N1 --resolution "ship it" --followup https://github.com/o/ui/issues/300 --project "$H" 2>"$T/err"; ec=$?; set -e
+check "late done exits 0" "0" "$ec"
+check "late done stores the resolution on the closed item" "ship it" "$(jq -r .resolution "$H/.swarm/needs-you.jsonl")"
+check "late done stores the follow-up" "https://github.com/o/ui/issues/300" "$(jq -r '.followups | join(",")' "$H/.swarm/needs-you.jsonl")"
+check "late done keeps the original close time" "$closed_at" "$(jq -r .closed "$H/.swarm/needs-you.jsonl")"
+check "late done PATCHes the outcome with fields kept" "ship it|Late answer" "$(grep -P 'PATCH .*cm.test/api/items/42\t' "$CALLS" | cut -f2 | jq -r '.fields | [.resolution, .problem] | join("|")')"
+check "late done posts the comment" "1" "$(grep -c 'POST .*cm.test/api/items/42/comments' "$CALLS")"
+check "late done does not complete the item twice" "0" "$(grep -c '/complete' "$CALLS" || true)"
+"$NY" done n1 --resolution "other answer" --followup https://github.com/o/ui/issues/300 --followup https://github.com/o/ui/pull/301 --project "$H" 2>"$T/err"
+check "second late done keeps the old resolution" "ship it" "$(jq -r .resolution "$H/.swarm/needs-you.jsonl")"
+check "...warns about it" "1" "$(grep -c 'already has a resolution' "$T/err")"
+check "...and dedupes follow-ups" "2" "$(jq -r '.followups | length' "$H/.swarm/needs-you.jsonl")"
+: > "$CALLS"
+"$NY" done N1 --project "$H" 2>"$T/err"
+check "late done with no flags changes nothing and calls nothing" "0" "$(wc -l < "$CALLS")"
+check "...and says already done" "1" "$(grep -c 'already done' "$T/err")"
+# GET fails: no PATCH at all (it could erase fields); the comment still goes out
+G="$T/g"; mkdir -p "$G/.swarm"
+"$NY" add --check-source operator --background "$BG" --project "$G" --title "Keep fields" --do 'Say `keep`' >/dev/null
+: > "$CALLS"
+GETFAIL=1 "$NY" done N1 --resolution "kept" --project "$G" 2>"$T/err"
+check "GET failure: no PATCH is sent" "0" "$(grep -c 'PATCH' "$CALLS" || true)"
+check "GET failure: the fields on the server are untouched" "Keep fields|Say \`keep\`" "$(jq -r '.fields | [.problem, .do] | join("|")' "$CALLS.item")"
+check "GET failure: the comment is still posted" "1" "$(grep -c 'POST .*cm.test/api/items/42/comments' "$CALLS")"
+check "GET failure: warns" "1" "$(grep -c 'fields were left alone' "$T/err")"
 FAIL=1 "$NY" add --check-source operator --background "$BG" --project "$C" --title "Outage item" --do 'run `x`' >/dev/null 2>"$T/err" && ec=0 || ec=$?
 check "an outage does not fail add" "0" "$ec"
 check "...it warns" "1" "$(grep -c 'corpusminder filing failed' "$T/err")"
-check "...and the item is still in the local list" "A1" "$(labels "$C")"
-FAIL=1 "$NY" done A1 --project "$C" 2>"$T/err"
+check "...and the item is still in the local list" "N2" "$(labels "$C")"
+FAIL=1 "$NY" done N2 --project "$C" 2>"$T/err"
 check "an outage does not fail done; the item closes locally" "" "$(labels "$C")"
+
+# ── issue #1131: structured answer options ──────────────────────────────────
+: > "$CALLS"
+"$NY" add --check-source operator --background "$BG" --project "$C" --title "Adopt 3393?" --kind decision --do 'Say `3393 adopt` or `3393 decline`' --options 'adopt*,decline' >/dev/null
+body="$(cut -f2 "$CALLS" | tail -1)"
+check "a decision filed with --options carries fields.options" '[{"key":"adopt","label":"Adopt","recommended":true},{"key":"decline","label":"Decline"}]' "$(jq -c ".fields.options | (type == \"string\") as \$s | if \$s then fromjson else \"NOT-A-STRING\" end" <<<"$body")"
+check "...and the local store keeps them for the answer poller" "adopt,decline" "$(jq -r 'select(.title == "Adopt 3393?") | .options | map(.key) | join(",")' "$C/.swarm/needs-you.jsonl")"
+: > "$CALLS"
+"$NY" add --check-source operator --background "$BG" --project "$C" --title "Pick" --kind decision --do 'Say `go`' --options '[{"key":"go","label":"Go ahead","recommended":true}]' >/dev/null
+check "a JSON list is accepted as given" '[{"key":"go","label":"Go ahead","recommended":true}]' "$(cut -f2 "$CALLS" | tail -1 | jq -c "(.fields.options | if type == \"string\" then fromjson else \"NOT-A-STRING\" end)")"
+: > "$CALLS"
+"$NY" add --check-source operator --background "$BG" --project "$C" --title "Merge PR 11" --kind decision --do 'Say `merge PR 11`' --url https://github.com/o/r/pull/11 >/dev/null
+check "a merge decision with no --options gets the one merge option" '[{"key":"merge","label":"Merge"}]' "$(cut -f2 "$CALLS" | tail -1 | jq -c "(.fields.options | if type == \"string\" then fromjson else \"NOT-A-STRING\" end)")"
+: > "$CALLS"
+"$NY" add --check-source operator --background "$BG" --project "$C" --title "Plain todo" --do 'run `x`' >/dev/null
+check "a todo with no options sends no fields.options" "null" "$(cut -f2 "$CALLS" | tail -1 | jq -c .fields.options)"
+for bad in 'Adopt' 'a b' 'x,x' '[{"key":"Up"}]' 'a,b,c,d,e,f,g' '[1,2' ; do
+    set +e; "$NY" add --check-source operator --background "$BG" --project "$C" --title "Bad" --kind decision --do 'run `x`' --options "$bad" >/dev/null 2>&1; ec=$?; set -e
+    check "bad --options '$bad' is refused" "2" "$ec"
+done
+# status echo is local only, hides snoozed from the digest, and never calls corpusminder
+: > "$CALLS"
+lbl="$("$NY" add --check-source operator --background "$BG" --project "$C" --title "Snooze me" --do 'run `x`')"
+: > "$CALLS"
+"$NY" echo-status "$lbl" snoozed --project "$C"
+check "echo-status makes no corpusminder call" "0" "$(calls)"
+check "a snoozed item leaves the open list and the digest" "0|0" "$(labels "$C" | grep -c "$lbl")|$(grep -c "$lbl" "$C/.swarm/needs-you.md" || true)"
+"$NY" echo-status "$lbl" open --project "$C"
+check "un-snoozing brings it back" "1" "$(labels "$C" | grep -c "$lbl")"
+"$NY" echo-status "$lbl" dismissed --project "$C"
+check "dismissed closes it with the reason, still no call" "0|dismissed by operator" "$(calls)|$(jq -r --arg l "$lbl" 'select(.label == $l) | .closed_reason' "$C/.swarm/needs-you.jsonl")"
+set +e; "$NY" echo-status "$lbl" bogus --project "$C" >/dev/null 2>&1; ec=$?; set -e
+check "an unknown status is refused" "2" "$ec"
 
 # ── empty fields: "none" placeholders are dropped ────────────────────────────
 D="$T/d"; mkdir -p "$D/.swarm"

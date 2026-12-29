@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-needs-you-labels.sh — issue #1052 (decision in #1023): needs-you.sh labels an
 # ask by its GitHub number + letter (1042a), takes short input on `done`, and keeps
-# the old counter label (A1) when there is no GitHub URL. Hermetic: the repo comes
+# a counter label (N1, never A1: issue #1080) when there is no GitHub URL. Hermetic: the repo comes
 # from a throwaway git origin remote (gh is not needed; a stub gh fails on purpose).
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib/clean-env.sh"  # #1130
@@ -49,9 +49,9 @@ check "unknown repo: first 3 letters" "wid5a" "$(add --url https://github.com/o/
 check "prefixed items keep their own letter sequence" "ui5b" "$(add --url https://github.com/seanoc5/oconeco-ui/issues/5)"
 
 # fallback: no url / non-GitHub url keep the counter, and the counter ignores new labels
-check "no url: counter label" "A1" "$(add)"
-check "non-GitHub url: counter label" "A2" "$(add --url https://example.com/thing/9)"
-check "a github non-PR/issue url: counter label" "A3" "$(add --url https://github.com/seanoc5/llm-swarm-runner/actions/runs/9)"
+check "no url: counter label" "N1" "$(add)"
+check "non-GitHub url: counter label" "N2" "$(add --url https://example.com/thing/9)"
+check "a github non-PR/issue url: counter label" "N3" "$(add --url https://github.com/seanoc5/llm-swarm-runner/actions/runs/9)"
 
 # the same number in another project's own repo gets no prefix (SAMlytics pilot)
 S="$T/s"; mkdir -p "$S/.swarm"; git -C "$S" init -q
@@ -60,7 +60,14 @@ check "a project's own repo has no prefix (SAMlytics)" "9a" "$("$NY" add --check
 
 # titles/backgrounds that mention a new-shape label are not refused as stubs
 check "a title naming a new-shape label is accepted" "0" "$("$NY" add --check-source operator --background "$BG" --project "$P" --title "Follow-up to 1042d after the merge" --do 'Say `merge PR 9`' >/dev/null 2>&1; echo $?)"
-"$NY" done A4 --project "$P"
+"$NY" done N4 --project "$P"
+
+# issue #1080: a store with old A<n> counter labels keeps working and the new counter continues past them
+O="$T/o"; mkdir -p "$O/.swarm"; git -C "$O" init -q
+printf '%s\n' '{"label":"A7","kind":"","title":"Old ask","background":"b","do":"Say `merge PR 9`","url":"","done":false}' > "$O/.swarm/needs-you.jsonl"
+check "counter continues past an old A<n> label as N<n>" "N8" "$("$NY" add --check-source operator --background "$BG" --project "$O" --title "New ask" --do 'Say `merge PR 9`')"
+"$NY" done A7 --project "$O"
+check "an old A<n> label still closes by exact name" "N8" "$("$NY" render --json --project "$O" | jq -r 'map(.label) | join(",")')"
 
 # short input on done
 R="$T/r"; mkdir -p "$R/.swarm"; git -C "$R" init -q
@@ -69,18 +76,18 @@ radd() { "$NY" add --check-source operator --background "$BG" --project "$R" --t
 rlabels() { "$NY" render --json --project "$R" | jq -r 'map(.label) | join(",")'; }
 radd --url $SELF/pull/1042 >/dev/null; radd --url $SELF/pull/1142 >/dev/null; radd --url https://github.com/seanoc5/oconeco-ui/pull/1042 >/dev/null; radd >/dev/null
 "$NY" done 1142a --project "$R"
-check "done with the full label" "1042a,ui1042a,A1" "$(rlabels)"
+check "done with the full label" "1042a,ui1042a,N1" "$(rlabels)"
 set +e; "$NY" done 42a --project "$R" >"$T/out" 2>"$T/err"; ec=$?; set -e
 check "ambiguous short input (suffix 42a, no prefix) exits 1" "1" "$ec"
 check "...and lists both candidates" "1042a ui1042a" "$(grep -oE '^  [a-z0-9]+' "$T/err" | tr -d ' ' | paste -sd' ' -)"
-check "...and closes nothing" "1042a,ui1042a,A1" "$(rlabels)"
+check "...and closes nothing" "1042a,ui1042a,N1" "$(rlabels)"
 "$NY" done ui42a --project "$R"
-check "short input with a prefix picks that prefix" "1042a,A1" "$(rlabels)"
+check "short input with a prefix picks that prefix" "1042a,N1" "$(rlabels)"
 "$NY" done 42a --project "$R"
-check "unique short input (last digits + letter) closes it" "A1" "$(rlabels)"
+check "unique short input (last digits + letter) closes it" "N1" "$(rlabels)"
 set +e; "$NY" done 99z --project "$R" >/dev/null 2>"$T/err"; ec=$?; set -e
 check "no match exits non-zero" "2" "$ec"
-check "short input never matches a done item" "A1" "$(rlabels)"
+check "short input never matches a done item" "N1" "$(rlabels)"
 set +e; "$NY" done 42a --project "$R" >/dev/null 2>&1; ec=$?; set -e
 check "a done item's short input matches nothing" "2" "$ec"
 # review round (PR #1060): an exact full label is final; short input is the LAST digits + letter; exact label (any case) is final
@@ -93,15 +100,15 @@ check "short suffix 42b matching 1042b and ui1042b is ambiguous" "1" "$ec"
 check "...and lists both (not 11042a, letter a)" "1042b ui1042b" "$(grep -oE '^  [a-z0-9]+' "$T/err" | tr -d ' ' | paste -sd' ' -)"
 check "...and closes nothing" "$before" "$(rlabels)"
 "$NY" done 1042b --project "$R"
-check "exact label closes only that item" "ui1042b,11042a" "$(rlabels | tr ',' '\n' | grep -v '^A1$' | paste -sd, -)"
+check "exact label closes only that item" "ui1042b,11042a" "$(rlabels | tr ',' '\n' | grep -v '^N1$' | paste -sd, -)"
 set +e; "$NY" done 1042b --project "$R" >/dev/null 2>"$T/err"; ec=$?; set -e
 check "retry of done on a closed full label exits 0" "0" "$ec"
 check "...says already done" "1" "$(grep -c 'already done' "$T/err")"
-check "...and does not close a longer-number or prefixed item" "ui1042b,11042a" "$(rlabels | tr ',' '\n' | grep -v '^A1$' | paste -sd, -)"
+check "...and does not close a longer-number or prefixed item" "ui1042b,11042a" "$(rlabels | tr ',' '\n' | grep -v '^N1$' | paste -sd, -)"
 set +e; "$NY" done 1042B --project "$R" >/dev/null 2>"$T/err"; ec=$?; set -e
 check "retry in another case exits 0" "0" "$ec"
 check "...says already done" "1" "$(grep -c 'already done' "$T/err")"
-check "...and still closes nothing else" "ui1042b,11042a" "$(rlabels | tr ',' '\n' | grep -v '^A1$' | paste -sd, -)"
+check "...and still closes nothing else" "ui1042b,11042a" "$(rlabels | tr ',' '\n' | grep -v '^N1$' | paste -sd, -)"
 "$NY" done ui1042b --project "$R"; "$NY" done 11042a --project "$R"
 
 # digit-only repo name still gets a prefix; letters continue past z (aa, ab...)
@@ -117,7 +124,7 @@ set +e; "$NY" verify 1042b --project "$R" >/dev/null 2>"$T/err"; ec=$?; set -e
 check "verify on a closed full label exits 4, not 0" "4" "$ec"
 check "...and says already done" "1" "$(grep -c 'already done' "$T/err")"
 
-"$NY" done A1 --project "$R"
+"$NY" done N1 --project "$R"
 for l in $(rlabels | tr ',' ' '); do "$NY" done "$l" --project "$R"; done
 check "old labels still close by exact name" "" "$(rlabels)"
 echo "all needs-you label checks passed"

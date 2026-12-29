@@ -104,7 +104,7 @@
 #                on a yes in the approval line, never both.
 #
 #   ask-not-listed an operator ask made in plain reply text (issue #1017): a "Pending your
-#                approval:" line that names no Needs-you label (A1, B2...) and is not
+#                approval:" line that names no Needs-you label (1042a, N1...) and is not
 #                "Nothing needed" / "Nothing to do". Asks live in the Needs-you list, where
 #                `needs-you.sh add --check` runs a real check before filing them, so an ask typed
 #                from memory skips it. coord-hook.sh runs it warn-only by default

@@ -3,8 +3,10 @@
 # needs-you.sh — the standing Needs-you list as structured items (issue #798).
 #
 #   needs-you.sh add --title T --background B --do D [--kind decision|todo]
-#                    [--risk R] [--rec TEXT] [--default TEXT] [--url U] [--claim TEXT] (--check CMD | --check-source operator) [--project DIR]
-#   needs-you.sh done <label> [--project DIR]
+#                    [--risk R] [--rec TEXT] [--default TEXT] [--url U] [--options OPTS] [--claim TEXT] (--check CMD | --check-source operator) [--project DIR]
+#   needs-you.sh done <label> [--resolution TEXT] [--followup URL]... [--project DIR]
+#   needs-you.sh find <label> [--project DIR]   # item + resolution + follow-ups, done items included
+#   needs-you.sh echo-status <label> dismissed|done|snoozed|open [--project DIR]   # local only (#1131)
 #   needs-you.sh verify <label> [--claim TEXT] [--project DIR]
 #                      (exit 4 = the label is already closed: not a passed check)
 #   needs-you.sh render [--json] [--write] [--project DIR]
@@ -40,9 +42,15 @@
 # others (oconeco-ui ui, corpusminder-spring cm, fand-app fa, fand-etl fe, SAMlytics sam,
 # else the repo's first 3 letters). The letter is the next unused one for that item across
 # the whole store, done items included, so a letter is never reused. No URL, or a
-# non-GitHub URL: the old counter label (A1, A2...). `done`/`verify` also take short input
+# non-GitHub URL: a counter label (N1, N2...; issue #1080: not A<n>, which collides with reply list letters; old A<n> labels keep working and the counter continues past them). `done`/`verify` also take short input
 # (last digits + letter, prefix optional: 42a, ui42a) when exactly one open item matches;
 # several matches are listed and the exit is 1. Old labels keep working; no migration.
+#
+# Outcome (issue #1172): `done --resolution TEXT --followup URL` (--followup repeats) stores the
+# operator's answer and the issue/PR links the answer produced on the item, so a label (A13) leads
+# to its outcome. The corpusminder backend PATCHes them into the item's swarm_fields (resolution,
+# followups) and posts them as a comment. A follow-up issue/PR body carries `Needs-you: <label>
+# (<swarm>)` so the link works from the other side too. `find <label>` prints it all from the local store.
 #
 # Store: .swarm/needs-you.jsonl (one JSON object per item; done items stay,
 # marked, so a label is never reused). Every change rewrites the human copy
@@ -68,13 +76,21 @@
 # an outage never loses an item (a failed call warns on stderr and moves on).
 # Needs CMINDER_URL + CMINDER_API_KEY; optional CMINDER_FORUM_ID. The answers
 # come back through scripts/cminder-answers.sh. render never calls corpusminder.
+#
+# --options (issue #1131): the answers the operator can click, sent as fields.options.
+# A JSON list [{"key":"adopt","label":"Adopt","recommended":true},{"key":"decline","label":"Decline"}]
+# or a comma list "adopt*,decline" (* = recommended). A decision whose --do says merge PR N /
+# sm N gets [{"key":"merge","label":"Merge"}] when --options is absent. An answer whose first
+# line is <key> (or <issue> <key>) from a forum Admin/Owner is the operator typing it.
+# echo-status (local only): cminder-answers.sh calls it when the operator presses Done,
+# Dismiss or Snooze in corpusminder; it closes or hides the entry and never acts on it.
 set -euo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LINT="$SELF_DIR/lint-coordinator-reply.sh"
 
 die() { echo "needs-you.sh: $*" >&2; exit 2; }
-usage() { sed -n '3,68p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,86p' "$0" | sed 's/^# \{0,1\}//'; }
 
 cmd="${1:-}"
 [ -n "$cmd" ] || { usage >&2; exit 2; }
@@ -82,7 +98,7 @@ case "$cmd" in -h|--help) usage; exit 0 ;; esac
 shift
 
 title=""; background=""; do_=""; kind="todo"; risk=""; rec=""; deflt=""; url=""; claim=""; check=""; check_source=""; project="${CLAUDE_PROJECT_DIR:-$PWD}"
-json=0; write=0; label=""
+options=""; status_arg=""; json=0; write=0; label=""; resolution=""; followups=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --title)   title="${2-}"; shift 2 ;;
@@ -93,14 +109,20 @@ while [ $# -gt 0 ]; do
         --rec)     rec="${2-}"; shift 2 ;;
         --default) deflt="${2-}"; shift 2 ;;
         --url)     url="${2-}"; shift 2 ;;
+        --options) options="${2-}"; shift 2 ;;
         --claim)   claim="${2-}"; shift 2 ;;
         --check)   check="${2-}"; shift 2 ;;
+        --resolution) resolution="${2-}"; shift 2 ;;
+        --followup) followups="${followups:+$followups$'\n'}${2-}"; shift 2 ;;
         --check-source) check_source="${2-}"; shift 2 ;;
         --project) project="${2-}"; shift 2 ;;
         --json)    json=1; shift ;;
         --write)   write=1; shift ;;
         -*)        die "unknown flag $1" ;;
-        *)         [ -z "$label" ] || die "unexpected argument $1"; label="$1"; shift ;;
+        *)         if [ -z "$label" ]; then label="$1"
+                   elif [ "$cmd" = echo-status ] && [ -z "$status_arg" ]; then status_arg="$1"
+                   else die "unexpected argument $1"; fi
+                   shift ;;
     esac
 done
 
@@ -125,7 +147,7 @@ md="$swarm/needs-you.md"
 # open_items: the open items as a JSON array.
 open_items() {
     [ -s "$store" ] || { echo '[]'; return; }
-    jq -s '[.[] | select(.done != true)]' "$store"
+    jq -s '[.[] | select(.done != true and .snoozed != true)]' "$store"
 }
 
 # render_md: the human list. Items keep the "- **A1**" shape coord-hook.sh counts.
@@ -197,6 +219,27 @@ jargon_hit() {
     return 1
 }
 
+# norm_options <spec>: prints the answer options as a compact JSON list, or fails with a
+# message. Spec is a JSON list [{"key","label","recommended"}] or a comma list
+# "adopt*,decline" (a trailing * marks the recommended one; the label is the key capitalised).
+# Keys are what the operator types as an answer, so they are lowercase words.
+norm_options() {
+    local spec="$1" out
+    if [[ "$spec" == \[* ]]; then
+        out="$(jq -c 'if type == "array" then map({key: (.key // "" | tostring), label: (.label // .key // "" | tostring)} + (if .recommended == true then {recommended: true} else {} end)) else error("not a list") end' <<<"$spec" 2>/dev/null)" \
+            || { echo "--options is not a JSON list of {key,label,recommended}" >&2; return 1; }
+    else
+        out="$(jq -cn --arg s "$spec" '$s | split(",") | map(gsub("^\\s+|\\s+$"; "") | select(. != "")) | map(
+            (endswith("*")) as $r | (if $r then .[:-1] else . end) as $k
+            | {key: $k, label: ($k | (.[:1] | ascii_upcase) + .[1:])} + (if $r then {recommended: true} else {} end))')" \
+            || { echo "--options is not a comma list" >&2; return 1; }
+    fi
+    jq -e 'length > 0 and length <= 6 and all(.[]; (.key | test("^[a-z0-9][a-z0-9_-]{0,31}$")) and (.label | length > 0 and length <= 40))
+           and ([.[].key] | length) == ([.[].key] | unique | length)' <<<"$out" >/dev/null \
+        || { echo "--options needs 1-6 distinct keys of lowercase letters, digits, - or _ (the word the operator would type), each with a short label" >&2; return 1; }
+    printf '%s' "$out"
+}
+
 # cm_file <label>: files the item; prints the corpusminder item id (or nothing).
 cm_file() {
     local item repo_url repo issue body resp
@@ -208,16 +251,22 @@ cm_file() {
         --arg forum "${CMINDER_FORUM_ID:-}" --arg lbl "$1" '
         {kind: (if .kind == "decision" then "DECISION" else "TODO" end),
          label: .title,
+         slug: ($lbl | ascii_downcase),
          description: (if (.background // "") != "" then .background else .rec end),
          targetUrl: (if .url != "" then .url else null end),
          fields: ({swarm: $swarm, repo: $repo, issue: $issue, item: $lbl, problem: .title, background: (.background // ""), recommendation: .rec,
-                   blast_radius: .risk, do: .do, default_if_silent: .default,
+                   blast_radius: .risk, do: .do, default_if_silent: .default, options: ((.options // "") | if type == "array" then tojson else . end),
                    claim: (.claim // ""), check_cmd: (.checkCmd // ""), checked_at: (.checkedAt // ""),
                    check_result: (if .checkResult == null then "" else (.checkResult | tostring) end)}
                   | with_entries(select(.value != "")))}
         + (if $forum != "" then {forumId: ($forum | tonumber)} else {} end)
         | if .description == "" then del(.description) else . end' <<<"$item")"
-    resp="$(cm_api POST /api/items "$body")" && jq -r '.id // empty' <<<"$resp"
+    # The slug is the Needs-you label, so searching the label finds the item (#1183). A taken slug
+    # answers 409 (cm_api's --fail hides the code), so any failure retries once without the slug.
+    if ! resp="$(cm_api POST /api/items "$body")"; then
+        resp="$(cm_api POST /api/items "$(jq -c 'del(.slug)' <<<"$body")")" || return 1
+    fi
+    jq -r '.id // empty' <<<"$resp"
 }
 
 # run_check <cmd>: sets check_ec and check_out (last output line). Never aborts the script.
@@ -299,7 +348,11 @@ resolve_open() {
     state="$(jq -rs --arg l "$lc" '[.[] | select((.label | ascii_downcase) == $l)] | if length == 0 then "none" elif any(.[]; .done != true) then "open:" + (map(select(.done != true))[0].label) else "done" end' "$store")"
     case "$state" in
         open:*) label="${state#open:}"; return ;;
-        done) if [ "${resolve_closed_ec:-0}" -ne 0 ]; then echo "needs-you.sh: $in is already done, so there is nothing to verify (exit $resolve_closed_ec)." >&2; exit "$resolve_closed_ec"; fi
+        done) if [ "${resolve_closed_attach:-0}" = 1 ]; then
+                  label="$(jq -rs --arg l "$lc" '[.[] | select((.label | ascii_downcase) == $l)] | last | .label' "$store")"
+                  already_closed=1; return
+              fi
+              if [ "${resolve_closed_ec:-0}" -ne 0 ]; then echo "needs-you.sh: $in is already done, so there is nothing to verify (exit $resolve_closed_ec)." >&2; exit "$resolve_closed_ec"; fi
               echo "needs-you.sh: $in is already done; nothing to do." >&2; exit 0 ;;
     esac
     m="$(jq -rs --arg i "$lc" '
@@ -369,6 +422,12 @@ case "$cmd" in
         ! is_placeholder "$risk" || risk=""
         ! is_placeholder "$rec" || rec=""
         ! is_placeholder "$deflt" || deflt=""
+        opts_json='[]'
+        if [ -n "$options" ]; then
+            opts_json="$(norm_options "$options")" || die "refusing the item"
+        elif [ "$kind" = decision ] && grep -qiE '(^|[^a-z])(merge PR [0-9]|sm [0-9]|swarm-merge\.sh)' <<<"$do_"; then
+            opts_json='[{"key":"merge","label":"Merge"}]'   # a merge item: one button (issue #1131)
+        fi
         mkdir -p "$swarm"
         new=""
         if [ -n "$url" ] && base="$(gh_label_base "$url")"; then
@@ -379,12 +438,12 @@ case "$cmd" in
             if [ -s "$store" ]; then
             max="$(jq -s '[.[].label | select(test("^[A-Za-z][0-9]+$")) | sub("^[A-Za-z]"; "") | tonumber] | max // 0' "$store")"
             fi
-            new="A$((max + 1))"
+            new="N$((max + 1))"   # not A<n>: reply list letters are A1, B1... (issue #1080)
         fi
         jq -cn --arg label "$new" --arg title "$title" --arg bg "$background" --arg act "$do_" --arg kind "$kind" \
             --arg risk "$risk" --arg rec "$rec" --arg default "$deflt" --arg url "$url" --arg claim "$claim" \
             --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            '{label: $label, kind: $kind, title: $title, background: $bg, do: $act, risk: $risk, rec: $rec, default: $default, url: $url, claim: $claim, added: $at, verified: $at, done: false} + $chk' --argjson chk "$check_json" >> "$store"
+            '{label: $label, kind: $kind, title: $title, background: $bg, do: $act, risk: $risk, rec: $rec, default: $default, url: $url, claim: $claim, added: $at, verified: $at, done: false} + $chk | if ($opts | length) > 0 then .options = $opts else . end' --argjson chk "$check_json" --argjson opts "$opts_json" >> "$store"
         if [ "$backend" = corpusminder ]; then
             errf="$(mktemp -p "$swarm" .tmp.needs-you-cm.XXXXXX)"
             if cmid="$(cm_file "$new" 2>"$errf")" && [ -n "$cmid" ]; then
@@ -400,7 +459,7 @@ case "$cmd" in
         echo "$new"
         ;;
     verify)
-        [ -n "$label" ] || die "verify needs a label (e.g. A1)"
+        [ -n "$label" ] || die "verify needs a label (e.g. 1042a or N1)"
         resolve_closed_ec=4 resolve_open "$label"
         vcheck="$(jq -r --arg l "$label" 'select(.label == $l and .done != true) | .checkCmd // empty' "$store")"
         check_ec=0; check_out=""
@@ -421,20 +480,82 @@ case "$cmd" in
         fi
         ;;
     done)
-        [ -n "$label" ] || die "done needs a label (e.g. A1)"
+        [ -n "$label" ] || die "done needs a label (e.g. 1042a or N1)"
+        already_closed=0
+        # A done on an already-closed item with --resolution/--followup attaches them to it.
+        [ -z "$resolution$followups" ] || resolve_closed_attach=1
         resolve_open "$label"
+        fu_json="$(printf '%s' "$followups" | jq -Rsc 'split("\n") | map(select(. != ""))')"
+        if [ "$already_closed" = 1 ]; then
+            old="$(jq -r --arg l "$label" 'select(.label == $l) | .resolution // empty' "$store")"
+            if [ -n "$old" ] && [ -n "$resolution" ] && [ "$old" != "$resolution" ]; then
+                echo "needs-you.sh: $label already has a resolution (\"$old\"); kept it and ignored the new one. Follow-ups were still added." >&2
+                resolution=""
+            fi
+        fi
         tmp="$(mktemp -p "$swarm" .tmp.needs-you-store.XXXXXX)"
-        jq -c --arg l "$label" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            'if .label == $l then .done = true | .closed = $at else . end' "$store" > "$tmp" && mv -f "$tmp" "$store" \
+        jq -c --arg l "$label" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg res "$resolution" --argjson fu "$fu_json" --argjson ac "$already_closed" \
+            'if .label == $l then (if $ac == 1 then . else .done = true | .closed = $at end)
+                | (if $res != "" then .resolution = $res else . end)
+                | (if ($fu | length) > 0 then .followups = ((.followups // []) + $fu | unique) else . end)
+             else . end' "$store" > "$tmp" && mv -f "$tmp" "$store" \
             || { rm -f "$tmp"; die "could not update $store"; }
         write_md
         if [ "$backend" = corpusminder ]; then
             cmid="$(jq -r --arg l "$label" 'select(.label == $l) | .cm_id // empty' "$store")"
             if [ -n "$cmid" ]; then
-                cm_api POST "/api/items/$cmid/complete" >/dev/null 2>&1 \
+                outcome="$(jq -c --arg l "$label" 'select(.label == $l) | {resolution: (.resolution // ""), followups: (.followups // [])}' "$store")"
+                if [ "$(jq -r '(.resolution != "") or (.followups | length > 0)' <<<"$outcome")" = true ]; then
+                    # The PATCH shape is a guess: if the server replaces fields instead of merging,
+                    # sending only resolution/followups would erase swarm/problem/do. So GET the item,
+                    # merge locally and send every field back; no readable fields = comment only.
+                    cur="$(cm_api GET "/api/items/$cmid" 2>/dev/null)" || cur=""
+                    merged="$(jq -c --argjson o "$outcome" 'select((.fields? | type) == "object")
+                        | {fields: (.fields + ({resolution: $o.resolution, followups: ($o.followups | join("\n"))} | with_entries(select(.value != ""))))}' <<<"$cur" 2>/dev/null)" || merged=""
+                    if [ -n "$merged" ]; then
+                        cm_api PATCH "/api/items/$cmid" "$merged" >/dev/null 2>&1 \
+                            || echo "needs-you.sh: could not record the outcome on corpusminder item $cmid for $label; add it there by hand" >&2
+                    else
+                        echo "needs-you.sh: could not read corpusminder item $cmid, so its fields were left alone; the outcome goes in a comment only ($label)" >&2
+                    fi
+                    cm_api POST "/api/items/$cmid/comments" "$(jq -c --arg l "$label" '{body: ("Closed " + $l + "."
+                        + (if .resolution != "" then "\nResolution: " + .resolution else "" end)
+                        + (if (.followups | length) > 0 then "\nFollow-ups:\n" + (.followups | map("- " + .) | join("\n")) else "" end))}' <<<"$outcome")" >/dev/null 2>&1 \
+                        || echo "needs-you.sh: could not comment the outcome on corpusminder item $cmid for $label" >&2
+                fi
+                [ "$already_closed" = 1 ] || cm_api POST "/api/items/$cmid/complete" >/dev/null 2>&1 \
                     || echo "needs-you.sh: could not complete corpusminder item $cmid for $label; close it there by hand" >&2
             fi
         fi
+        ;;
+    find)
+        [ -n "$label" ] || die "find needs a label (e.g. A13)"
+        [ -s "$store" ] || die "no item $label"
+        lc="$(printf '%s' "$label" | tr '[:upper:]' '[:lower:]')"
+        found="$(jq -rs --arg l "$lc" '[.[] | select((.label | ascii_downcase) == $l)] | last // empty
+            | "\(.label) [\(if .done == true then "done " + (.closed // "") else "open" end)] \(.title)"
+            + (if (.url // "") != "" then "\n  Item: \(.url)" else "" end)
+            + (if (.cm_id // null) != null then "\n  corpusminder item: \(.cm_id)" else "" end)
+            + "\n  Resolution: \(if (.resolution // "") != "" then .resolution else "(none recorded)" end)"
+            + (if ((.followups // []) | length) > 0 then "\n  Follow-ups:" + ((.followups) | map("\n  - " + .) | join("")) else "\n  Follow-ups: (none recorded)" end)' "$store")"
+        [ -n "$found" ] || die "no item $label"
+        printf '%s\n' "$found"
+        ;;
+    echo-status)
+        # Local only, never calls corpusminder: the operator already acted there (issue #1131).
+        # Dismissed/done close the entry; snoozed hides it from digests; open un-snoozes.
+        [ -n "$label" ] && [ -n "$status_arg" ] || die "echo-status needs a label and dismissed|done|snoozed|open"
+        case "$status_arg" in dismissed|done|snoozed|open) ;; *) die "echo-status status is dismissed, done, snoozed or open, not '$status_arg'" ;; esac
+        resolve_open "$label"
+        tmp="$(mktemp -p "$swarm" .tmp.needs-you-store.XXXXXX)"
+        jq -c --arg l "$label" --arg st "$status_arg" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            'if .label != $l then .
+             elif $st == "dismissed" then .done = true | .closed = $at | .closed_by = "corpusminder" | .closed_reason = "dismissed by operator"
+             elif $st == "done" then .done = true | .closed = $at | .closed_by = "corpusminder" | .closed_reason = "operator says it is handled"
+             elif $st == "snoozed" then .snoozed = true | .snoozed_at = $at
+             else del(.snoozed, .snoozed_at) end' "$store" > "$tmp" && mv -f "$tmp" "$store" \
+            || { rm -f "$tmp"; die "could not update $store"; }
+        write_md
         ;;
     check)
         # A hand-written list: a needs-you.md with no store, or one whose body

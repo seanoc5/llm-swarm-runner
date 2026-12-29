@@ -20,6 +20,8 @@ cat > "$T/bin/tmux" <<STUB
 echo "\$*" >> "$T/tmux.log"
 case "\$1" in
     has-session) exit 0 ;;
+    set-option) if [ "\$4" = -u ]; then rm -f "$T/opt"; else printf '%s' "\${@:5}" > "$T/opt"; fi ;;
+    show-option) cat "$T/opt" 2>/dev/null ;;
     list-clients) echo /dev/pts/7; echo /dev/pts/8 ;;
 esac
 exit 0
@@ -60,11 +62,43 @@ check "COORD_SIGNAL_NOTIFY_CMD gets the line" "hello" "$(cat "$T/notified" 2>/de
 printf '# Needs you\n- **9a** 🟡 only item\n' > "$P/.swarm/needs-you.md"; rm -f "$P/.swarm/needs-you.signaled"
 reset
 COORD_WORK_RUN_CMD='printf "%s\n" "- **9b** 🟡 added by the run" >> .swarm/needs-you.md' "$RUN" "$P" "go" >/dev/null 2>&1
-check "work run that adds an item: exactly one signal" "1" "$(log | grep -c 'set-option -t llm-proj @swarm_signal')"
+check "work run that adds an item: exactly one needs-you signal" "1" "$(log | grep -c 'set-option -t llm-proj @swarm_signal needs you')"
 check "...naming 2 new (the list had no snapshot yet)" "yes" "$(log | grep -qF 'needs you: 2 new, newest: 9b' && echo yes || echo no)"
 reset
 COORD_WORK_RUN_CMD=true "$RUN" "$P" "go" >/dev/null 2>&1
-check "work run that changes nothing: no signal" "" "$(log)"
+check "work run that changes nothing: no needs-you signal" "0" "$(log | grep -c '@swarm_signal needs you' || true)"
+
+# Issue #1181: busy line at start, refresh with the latest action, done/failed at the end.
+rm -f "$T/opt"
+printf '# Needs you\n' > "$P/.swarm/needs-you.md"; cp "$P/.swarm/needs-you.md" "$P/.swarm/needs-you.signaled"
+reset
+rm -f "$T/opt"; COORD_BUSY_REFRESH_SECS=1 COORD_WORK_RUN_CMD='sleep 0.3; echo "{\"command\":\"swarm-merge.sh 3700 --expect-head abc\"}"; sleep 2.5' "$RUN" "$P" "go" >/dev/null 2>&1
+check "run start: busy line with local start time" "yes" \
+    "$(log | grep -qE 'set-option -t llm-proj @swarm_signal coordinator busy since [0-9]{2}:[0-9]{2}$' && echo yes || echo no)"
+check "refresh: latest action from the run log" "yes" \
+    "$(log | grep -qE '@swarm_signal coordinator busy since [0-9:]{5}, merging ##3700$' && echo yes || echo no)"
+check "ok end: done line with status and minutes" "yes" \
+    "$(log | grep -qE '@swarm_signal coordinator done [0-9:]{5} \(ok, 0 min\)$' && echo yes || echo no)"
+check "no pane writes during a run" "0" "$(log | grep -cE 'send-keys|paste-buffer|load-buffer' || true)"
+reset
+COORD_WORK_RUN_CMD='exit 3' "$RUN" "$P" "go" >/dev/null 2>&1 || true
+check "failed end: failed line" "yes" \
+    "$(log | grep -qE '@swarm_signal coordinator failed [0-9:]{5} \(error, 0 min\)$' && echo yes || echo no)"
+reset
+COORD_WORK_RUN_CMD='printf "%s\n" "- **7a** 🟡 new thing" >> .swarm/needs-you.md' "$RUN" "$P" "go" >/dev/null 2>&1
+check "new Needs-you items replace the done line" "yes" \
+    "$(log | grep -qF '@swarm_signal needs you: 1 new, newest: 7a' && ! log | grep -q 'coordinator done' && echo yes || echo no)"
+reset
+COORD_SIGNAL=0 COORD_WORK_RUN_CMD=true "$RUN" "$P" "go" >/dev/null 2>&1
+check "COORD_SIGNAL=0: no busy/done lines" "" "$(log)"
+
+# Review fix: an unread needs-you alert survives the next run's busy/done lines, and they never pop up or notify.
+reset; printf '# Needs you\n- **8a** 🟡 unread\n' > "$P/.swarm/needs-you.md"
+COORD_WORK_RUN_CMD=true "$RUN" "$P" "go" >/dev/null 2>&1   # run A: signals needs-you
+reset
+COORD_SIGNAL_NOTIFY_CMD='echo x >> '"$T"'/notified2' COORD_WORK_RUN_CMD=true "$RUN" "$P" "go" >/dev/null 2>&1   # run B: nothing new
+check "run B leaves the unread needs-you line alone" "0" "$(log | grep -c 'set-option .*@swarm_signal coordinator' || true)"
+check "busy/done lines: no popup, no notify cmd" "00" "$(log | grep -c '^display-message' || true)$(cat "$T/notified2" 2>/dev/null | wc -l)"
 
 # The operator's next message clears it.
 cat > "$T/hookin.json" <<<'{}'
@@ -72,4 +106,26 @@ reset
 mkdir -p "$P/.swarm"; printf 'COORD_MODE=split\n' > "$P/.swarm/.env"
 CLAUDE_PROJECT_DIR="$P" "$ROOT/scripts/coord-hook.sh" UserPromptSubmit < "$T/hookin.json" >/dev/null 2>&1 || true
 check "UserPromptSubmit clears @swarm_signal" "yes" "$(log | grep -qF 'set-option -t llm-proj -u @swarm_signal' && echo yes || echo no)"
+
+# Orphaned refresh loop: SIGKILL runs no trap, so the loop must notice the dead
+# wrapper itself and exit instead of rewriting a stale "busy" line forever.
+OP="$T/orphan"; mkdir -p "$OP/.swarm"
+COORD_BUSY_REFRESH_SECS=1 COORD_WORK_RUN_CMD='sleep 60' "$RUN" "$OP" p >/dev/null 2>&1 &
+WRAP=$!
+LOOP=""
+for _ in $(seq 1 50); do
+    LOOP="$(ps -o pid=,comm= --ppid "$WRAP" 2>/dev/null | awk '$2 != "timeout" && $2 != "tee" && $2 != "sleep" {print $1; exit}' || true)"
+    [ -n "$LOOP" ] && break
+    sleep 0.1
+done
+[ -n "$LOOP" ] || red "could not find the refresh loop under wrapper $WRAP"
+kill -KILL "$WRAP"; wait "$WRAP" 2>/dev/null || true
+GONE=no
+for _ in $(seq 1 40); do
+    kill -0 "$LOOP" 2>/dev/null || { GONE=yes; break; }
+    sleep 0.1
+done
+pkill -x sleep -P 1 2>/dev/null || true
+[ "$GONE" = yes ] || kill -KILL "$LOOP" 2>/dev/null || true
+check "refresh loop exits within a couple of ticks after the wrapper is SIGKILLed" "yes" "$GONE"
 echo "all ok"

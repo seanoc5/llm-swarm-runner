@@ -312,6 +312,16 @@ refuse_cap() {
     # backoff on it (short waits like spawn_stagger must not be backed off).
     echo "cap.refused reason=$reason" >&2
     log_event cap.refused "issue=$ISSUE reason=$reason $*"
+    # #1156: a short wait (spawn_stagger, host_load) is queued, not dropped: the watcher
+    # retries it when the wait clears. Written once, so the TTL counts from the first refusal.
+    case "$reason" in
+        spawn_stagger|host_load)
+            if [ "${WAKE:-0}" != 1 ] && [ -n "${PROJECT_DIR:-}" ]; then
+                mkdir -p "$PROJECT_DIR/.swarm/dispatch-retry" 2>/dev/null || true
+                [ -e "$PROJECT_DIR/.swarm/dispatch-retry/$ISSUE" ] || printf '%s %s\n' "$(date +%s)" "$reason" > "$PROJECT_DIR/.swarm/dispatch-retry/$ISSUE" 2>/dev/null || true
+                echo "       Queued: the watcher retries issue #$ISSUE when the wait clears (.swarm/dispatch-retry/$ISSUE)." >&2
+            fi ;;
+    esac
     # Release the host cap lock first (#816): removing and later re-checking-out
     # a large worktree must not block other swarms' cap checks.
     { exec 9>&-; } 2>/dev/null || true
@@ -447,6 +457,7 @@ host_admission_check() {
     # failure: the attempt itself still loaded the host.
     echo "$HOST_PENDING_TTL_SECS" > "$HOST_STATE_DIR/pending-$CONTAINER"
     touch "$HOST_STATE_DIR/last-spawn"
+    rm -f -- "$PROJECT_DIR/.swarm/dispatch-retry/$ISSUE" 2>/dev/null || true   # #1156: admitted, nothing left to retry
     exec 9>&-
 }
 
@@ -887,6 +898,13 @@ TMP="$(mktemp -p "$INBOX" .tmp.XXXXXX.md)"
     COMMENTS_SECTION="$(format_issue_comments "$ISSUE_COMMENTS_JSON" "${BRIEF_COMMENTS_MAX_CHARS:-8000}")"
     [ -n "$COMMENTS_SECTION" ] && printf '\n%s\n' "$COMMENTS_SECTION"
     [ -n "$PUSH_NOTE" ] && printf '\n%s\n' "$PUSH_NOTE"
+    # #1168: one line listing read-only sibling mirrors and the commit each is at.
+    # Complete no-op (runs nothing) unless SIBLING_REPOS is set.
+    SIBLING_LINE=""
+    if [ -n "${SIBLING_REPOS:-}" ] && [ -x "$SCRIPT_DIR/sibling-mirrors.sh" ]; then
+        SIBLING_LINE="$("$SCRIPT_DIR/sibling-mirrors.sh" ensure 2>/dev/null | awk -F'\t' '{printf "%s/siblings/%s@%s", (n++ ? ", " : ""), $1, $2}' || true)"
+    fi
+    [ -n "$SIBLING_LINE" ] && printf '\nRead-only sibling repos (snapshots of origin default branch, no git history): %s\n' "$SIBLING_LINE"
     true
 } > "$TMP"
 # `mv -n` never clobbers; if a same-name brief appeared since the check, take
@@ -933,7 +951,7 @@ else
         GREEN_REVIEW=0 GREEN_REVIEW_MODEL
         WORKER_CHECK WORKER_CHECK_CMD WORKER_CHECK_TIMEOUT WORKER_CHECK_RETRY
         WORKER_PR_READY_CHECK_CMD WORKER_PR_READY_CHECK_TIMEOUT PR_READY_LINTS
-        SWARM_EVAL_LOG EXTRA_MOUNTS
+        SWARM_EVAL_LOG EXTRA_MOUNTS SIBLING_REPOS SWARM_MIRROR_DIR SIBLING_REFRESH_SECS SIBLING_SEARCH_DIRS SIBLING_GEN_KEEP_SECS
         SANDBOX_DEP_CACHE SANDBOX_BUILD_CACHE SANDBOX_MEM_LIMIT SANDBOX_CPUS SANDBOX_GRADLE_LIMITS SANDBOX_GRADLE_WORKERS_MAX
         SANDBOX_KOTLIN_DAEMON_XMX SANDBOX_ALLOW_BACKGROUND_TASKS SANDBOX_SSH
     )
