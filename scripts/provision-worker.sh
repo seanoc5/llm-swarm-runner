@@ -314,8 +314,10 @@ refuse_cap() {
     log_event cap.refused "issue=$ISSUE reason=$reason $*"
     # #1156: a short wait (spawn_stagger, host_load) is queued, not dropped: the watcher
     # retries it when the wait clears. Written once, so the TTL counts from the first refusal.
+    # #1213: dispatch_paused (the nightly pause) is queued too; the watcher keeps its marker
+    # fresh while the pause lasts, so the TTL counts from the moment the pause lifts.
     case "$reason" in
-        spawn_stagger|host_load)
+        spawn_stagger|host_load|dispatch_paused)
             if [ "${WAKE:-0}" != 1 ] && [ -n "${PROJECT_DIR:-}" ]; then
                 mkdir -p "$PROJECT_DIR/.swarm/dispatch-retry" 2>/dev/null || true
                 [ -e "$PROJECT_DIR/.swarm/dispatch-retry/$ISSUE" ] || printf '%s %s\n' "$(date +%s)" "$reason" > "$PROJECT_DIR/.swarm/dispatch-retry/$ISSUE" 2>/dev/null || true

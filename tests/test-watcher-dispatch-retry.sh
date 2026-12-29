@@ -30,6 +30,9 @@ rm -rf "$PROJECT_DIR/.swarm/dispatch-retry"
 refuse host_load "m" "" load1=9
 check "host_load refusal queues a marker" "host_load" "$(cut -d' ' -f2 "$M")"
 rm -rf "$PROJECT_DIR/.swarm/dispatch-retry"
+refuse dispatch_paused "m" "" left=100s
+check "dispatch_paused refusal queues a marker (#1213)" "dispatch_paused" "$(cut -d' ' -f2 "$M")"
+rm -rf "$PROJECT_DIR/.swarm/dispatch-retry"
 refuse max_workers "m" "" alive=5
 check "max_workers refusal is not queued" "no" "$([ -e "$M" ] && echo yes || echo no)"
 refuse host_mem "m" "" avail_mb=1
@@ -88,6 +91,12 @@ reset; marker 77 spawn_stagger; : > "$SWARM_PARKED_FILE"; run_pass
 check "parked: not retried, marker kept" "0:yes" "$(calls):$(has 77)"
 reset; marker 77 spawn_stagger; dispatch_pause_active() { return 0; }; run_pass; dispatch_pause_active() { return 1; }
 check "dispatch paused: not retried, marker kept" "0:yes" "$(calls):$(has 77)"
+reset; marker 77 dispatch_paused "$(( $(date +%s) - 7200 ))"; dispatch_pause_active() { return 0; }; run_pass; dispatch_pause_active() { return 1; }
+check "paused 2h: dispatch_paused marker kept, restamped to now (TTL starts at the lift)" "0:yes:0" "$(calls):$(has 77):$(( $(date +%s) - $(cut -d' ' -f1 "$DISPATCH_RETRY_DIR/77") > 5 ))"
+run_pass
+check "pause lifted: restamped dispatch_paused marker is retried, not expired" "1" "$(calls)"
+reset; marker 77 dispatch_paused; RC=3; OUT="cap.refused reason=dispatch_paused"; run_pass
+check "re-paused (exit 3): dispatch_paused marker kept" "yes" "$(has 77)"
 reset; marker 77 spawn_stagger; DRY_RUN=1; run_pass; DRY_RUN=0
 check "dry run: not retried, marker kept" "0:yes" "$(calls):$(has 77)"
 reset; marker 77 host_load; RC=3; OUT="cap.refused reason=host_load"; run_pass
