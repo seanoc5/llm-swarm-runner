@@ -112,3 +112,35 @@ func TestWebUI_KeepsNoteDraftsAcrossFilterAndRefresh(t *testing.T) {
 		}
 	}
 }
+
+// The dashboard JS is not executed in Go tests; these assert the shipped script carries the
+// slug/ref formatting contract (PR → slug#N, issue → slug#iss-N, full owner/repo#N tooltip,
+// full project_id still searchable).
+func TestWebUI_CompactRefsContract(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "swarm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	h := NewHandler(control.NewServer("h", st, nil))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	body := rec.Body.String()
+	for _, want := range []string{
+		`projectSlugs[p.id] = p.slug`,
+		`slugOf(projectID) + '#' + (kind === 'pr' ? String(num) : 'iss-' + num)`,
+		`'" title="' + esc(fullRef(projectID, num))`,
+		`refLabel(pr.project_id, 'pr', pr.number)`,
+		`refLabel(x.project_id, 'issue', x.number)`,
+		`refLabel(run.project_id, 'issue', run.issue_number)`,
+		`a.ref-issue`,
+		`x.project_id, slugOf(x.project_id), '#' + x.number, 'iss-' + x.number`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("dashboard missing %q", want)
+		}
+	}
+	if strings.Contains(body, "shortRepo(") {
+		t.Errorf("shortRepo should be gone; slugs replace it")
+	}
+}

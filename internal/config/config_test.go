@@ -169,3 +169,65 @@ func TestLoadRepoConfig_FromDisk(t *testing.T) {
 		t.Errorf("LocalPath = %q, want %q", cfg.LocalPath, dir)
 	}
 }
+
+func TestAutoSlug(t *testing.T) {
+	cases := []struct{ repo, owner, want string }{
+		{"seanoc5/oconeco-ui", "", "ocui"},
+		{"seanoc5/publicdocs-harvest-py", "", "phpy"},
+		{"seanoc5/corpusminder", "seanoc5", "corp"},
+		{"seanoc5/llm-swarm-runner-extra", "seanoc5", "lsre"},
+		{"seanoc5/fand_etl", "seanoc5", "faet"},
+		// foreign owner relative to default_owner keeps owner tokens so same-named repos differ
+		{"acme/oconeco-ui", "seanoc5", "aoui"},
+		{"SeanOC5/oconeco-ui", "seanoc5", "ocui"},
+		{"just-a-name", "", "jana"},
+	}
+	for _, c := range cases {
+		if got := AutoSlug(c.repo, c.owner); got != c.want {
+			t.Errorf("AutoSlug(%q,%q) = %q, want %q", c.repo, c.owner, got, c.want)
+		}
+	}
+}
+
+func TestResolveSlug_Precedence(t *testing.T) {
+	const repo = "seanoc5/oconeco-ui"
+	if got := ResolveSlug(repo, "hostx", "repox", "seanoc5"); got != "hostx" {
+		t.Errorf("host override should win, got %q", got)
+	}
+	if got := ResolveSlug(repo, "", "repox", "seanoc5"); got != "repox" {
+		t.Errorf("repo config should beat auto, got %q", got)
+	}
+	if got := ResolveSlug(repo, "  ", "", "seanoc5"); got != "ocui" {
+		t.Errorf("auto fallback, got %q", got)
+	}
+}
+
+func TestParseConfigs_SlugFields(t *testing.T) {
+	host, err := ParseHostConfig([]byte(`
+host_id: h
+default_owner: seanoc5
+projects:
+  - path: /a
+    slug: pdocs
+  - path: /b
+`))
+	if err != nil {
+		t.Fatalf("host parse: %v", err)
+	}
+	if host.DefaultOwner != "seanoc5" || host.Projects[0].Slug != "pdocs" || host.Projects[1].Slug != "" {
+		t.Errorf("host slug fields not parsed: %+v", host)
+	}
+	if _, err := ParseHostConfig([]byte("host_id: h\nprojects:\n  - path: /a\n    slug: \"bad slug!\"\n")); err == nil {
+		t.Errorf("expected invalid host project slug to be rejected")
+	}
+	rc, err := ParseRepoConfig([]byte("repo: seanoc5/oconeco-ui\nslug: ou\n"), false)
+	if err != nil {
+		t.Fatalf("repo parse: %v", err)
+	}
+	if rc.Slug != "ou" {
+		t.Errorf("repo slug = %q", rc.Slug)
+	}
+	if _, err := ParseRepoConfig([]byte("repo: seanoc5/oconeco-ui\nslug: way-too-long-slug-value\n"), false); err == nil {
+		t.Errorf("expected over-long repo slug to be rejected")
+	}
+}

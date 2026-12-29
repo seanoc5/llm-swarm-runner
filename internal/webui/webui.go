@@ -537,6 +537,7 @@ const indexHTML = `<!doctype html>
       margin-top: 3px;
     }
 
+    a.ref-issue { font-style: italic; }
     .muted { color: var(--ink-muted); font-size: 12px; }
     .empty { color: var(--ink-muted); font-style: italic; padding: 4px 0; }
     .label-list { font-size: 12px; color: var(--ink-muted); }
@@ -705,17 +706,29 @@ function fmtDuration(secs) {
   return s ? (m + 'm ' + s + 's') : (m + 'm');
 }
 
-function shortRepo(projectID, projectCount) {
+// Project display: the server resolves a compact slug per project (host override →
+// repo config → auto-slug). Canonical owner/repo stays in tooltips and the filter haystack.
+let projectSlugs = {};
+
+function slugOf(projectID) {
   if (!projectID) return '';
-  if (projectCount <= 1 && projectID.includes('/')) return projectID.split('/').pop();
-  return projectID;
+  return projectSlugs[projectID] || (projectID.includes('/') ? projectID.split('/').pop() : projectID);
+}
+
+// kind: 'pr' → <slug>#<N>; 'issue' → <slug>#iss-<N>.
+function refLabel(projectID, kind, num) {
+  return slugOf(projectID) + '#' + (kind === 'pr' ? String(num) : 'iss-' + num);
+}
+
+function fullRef(projectID, num) {
+  return projectID + '#' + num;
 }
 
 function ghLink(projectID, kind, num, label) {
   if (!projectID || !num || String(num) === '0') return '';
   const seg = (kind === 'pr') ? 'pull' : 'issues';
   const url = 'https://github.com/' + projectID.split('/').map(encodeURIComponent).join('/') + '/' + seg + '/' + encodeURIComponent(String(num));
-  return '<a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(label) + '</a>';
+  return '<a class="ref-' + (kind === 'pr' ? 'pr' : 'issue') + '" href="' + esc(url) + '" title="' + esc(fullRef(projectID, num)) + '" target="_blank" rel="noopener noreferrer">' + esc(label) + '</a>';
 }
 
 // ---- Unsaved decision-note drafts, keyed by decision id ----
@@ -788,7 +801,7 @@ function renderDecisions(decisions, projectCount) {
 
   const rows = list.map(x => {
     const f = safeJSON(x.facts_json);
-    const repoLabel = shortRepo(x.project_id, projectCount);
+    const repoLabel = slugOf(x.project_id);
     const hasRef = x.ref_id && String(x.ref_id) !== '0';
 
     let title = f.title || '';
@@ -805,11 +818,12 @@ function renderDecisions(decisions, projectCount) {
 
     const refParts = [];
     if (hasRef) {
-      const refText = repoLabel + '#' + x.ref_id;
-      const linked = ghLink(x.project_id, x.ref_type === 'pr' ? 'pr' : 'issue', x.ref_id, refText);
-      refParts.push(linked || ('<code>' + esc(refText) + '</code>'));
+      const refKind = x.ref_type === 'pr' ? 'pr' : 'issue';
+      const refText = refLabel(x.project_id, refKind, x.ref_id);
+      const linked = ghLink(x.project_id, refKind, x.ref_id, refText);
+      refParts.push(linked || ('<code title="' + esc(fullRef(x.project_id, x.ref_id)) + '">' + esc(refText) + '</code>'));
     } else if (projectCount > 1) {
-      refParts.push('<code>' + esc(repoLabel) + '</code>');
+      refParts.push('<code title="' + esc(x.project_id) + '">' + esc(repoLabel) + '</code>');
     }
     if (x.pinned_sha) refParts.push('<code>' + esc(x.pinned_sha.slice(0, 7)) + '</code>');
     if (x.kind) refParts.push('<span class="pill warn">' + esc(x.kind) + '</span>');
@@ -869,7 +883,7 @@ function renderPRs(prs, projectCount) {
     return;
   }
   const rows = list.map(pr => {
-    const label = shortRepo(pr.project_id, projectCount) + '#' + pr.number;
+    const label = refLabel(pr.project_id, 'pr', pr.number);
     const ci = String(pr.ci_state || '').toUpperCase();
     const ciCls = (ci === 'GREEN' || ci === 'SUCCESS') ? 'ok'
       : (ci === 'RED' || ci === 'FAILURE' || ci === 'ERROR') ? 'bad'
@@ -901,7 +915,7 @@ function renderIssues(issues, projectCount) {
     return;
   }
   const rows = list.map(x => {
-    const label = shortRepo(x.project_id, projectCount) + '#' + x.number;
+    const label = refLabel(x.project_id, 'issue', x.number);
     const labels = x.labels || [];
     const lowerLabels = labels.map(l => String(l).toLowerCase());
     const hasBlockedLabel = lowerLabels.includes('blocked') || lowerLabels.includes('on-hold') || lowerLabels.includes('hold');
@@ -970,7 +984,7 @@ function renderRuns(runs, projectCount) {
     return;
   }
   const rows = list.map(run => {
-    const label = shortRepo(run.project_id, projectCount) + '#' + run.issue_number;
+    const label = refLabel(run.project_id, 'issue', run.issue_number);
     const pill = runOutcomePill(run);
     const isSel = selectedRun && selectedRun.project === run.project_id && String(selectedRun.issue) === String(run.issue_number);
     return '<tr class="' + (isSel ? 'selected' : '') + '">' +
@@ -999,7 +1013,7 @@ function renderProjects(projects) {
   }
   const rows = list.map(p =>
     '<tr>' +
-      '<td><code>' + esc(p.id) + '</code></td>' +
+      '<td><code>' + esc(p.id) + '</code>' + (p.slug ? ' <span class="muted">(' + esc(p.slug) + ')</span>' : '') + '</td>' +
       '<td><span class="pill ' + (p.paused ? 'warn">paused' : 'ok">active') + '</span></td>' +
       '<td>' + fmtRelative(p.last_synced_at) + '</td>' +
     '</tr>'
@@ -1185,6 +1199,8 @@ function syncProjectSelect(projects) {
 function renderSnapshot(d) {
   if (!d) return;
   const projects = d.projects || [];
+  projectSlugs = {};
+  projects.forEach(p => { if (p.slug) projectSlugs[p.id] = p.slug; });
   syncProjectSelect(projects);
   const projectCount = filterProject ? 1 : projects.length;
   lastProjectCount = projectCount;
@@ -1201,19 +1217,19 @@ function renderSnapshot(d) {
   const filteredDecs = allDecs.filter(x => {
     const f = safeJSON(x.facts_json);
     return matchesFilter(x.project_id, [
-      x.project_id, '#' + x.ref_id, x.ref_id, x.kind, f.title, f.question, f.target, f.reason
+      x.project_id, slugOf(x.project_id), '#' + x.ref_id, x.ref_id, x.kind, f.title, f.question, f.target, f.reason
     ]);
   });
   const filteredPRs = allPRs.filter(pr => matchesFilter(pr.project_id, [
-    pr.project_id, '#' + pr.number, String(pr.number), pr.fsm_state, pr.ci_state, pr.head_sha, pr.hold_reason
+    pr.project_id, slugOf(pr.project_id), '#' + pr.number, String(pr.number), pr.fsm_state, pr.ci_state, pr.head_sha, pr.hold_reason
   ]));
   const filteredIssues = allIssues.filter(x => matchesFilter(x.project_id, [
-    x.project_id, '#' + x.number, String(x.number), x.title, x.state, (x.labels || []).join(' ')
+    x.project_id, slugOf(x.project_id), '#' + x.number, 'iss-' + x.number, String(x.number), x.title, x.state, (x.labels || []).join(' ')
   ]));
   const filteredRuns = allRuns.filter(run => {
     const res = safeJSON(run.result_json);
     return matchesFilter(run.project_id, [
-      run.project_id, '#' + run.issue_number, String(run.issue_number), run.driver, run.status, res.outcome
+      run.project_id, slugOf(run.project_id), '#' + run.issue_number, 'iss-' + run.issue_number, String(run.issue_number), run.driver, run.status, res.outcome
     ]);
   });
 

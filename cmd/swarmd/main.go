@@ -43,6 +43,7 @@ func main() {
 
 	repoCfgs := make([]*config.RepoConfig, 0, len(hostCfg.Projects))
 	repoByID := make(map[string]*config.RepoConfig, len(hostCfg.Projects))
+	slugByID := make(map[string]string, len(hostCfg.Projects))
 	for _, ref := range hostCfg.Projects {
 		rc, err := config.LoadRepoConfig(ref.Path, hostCfg.Drivers.AgyEnabled)
 		if err != nil {
@@ -50,6 +51,7 @@ func main() {
 		}
 		repoCfgs = append(repoCfgs, rc)
 		repoByID[rc.Repo] = rc
+		slugByID[rc.Repo] = config.ResolveSlug(rc.Repo, ref.Slug, rc.Slug, hostCfg.DefaultOwner)
 	}
 
 	if *checkConfig {
@@ -132,6 +134,7 @@ func main() {
 
 	cmdExec := NewCommandExecutor(st, repoByID, bridge, ghOps)
 	ctrl := control.NewServer(hostCfg.HostID, st, cmdExec)
+	ctrl.Slugs = slugByID
 	ctrl.RunTrigger = func(rctx context.Context, projectID string, issueNumber int, actor string) (bool, string, error) {
 		rc, ok := repoByID[projectID]
 		if !ok {

@@ -41,6 +41,7 @@ const (
 
 var (
 	hhmmRangeRe = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]-([01][0-9]|2[0-3]):[0-5][0-9]$`)
+	slugRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,11}$`)
 	repoSlugRe  = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 	memoryRe    = regexp.MustCompile(`^[0-9]+[kmgKMG]?$`)
 )
@@ -57,6 +58,9 @@ type HostConfig struct {
 	Desk         DeskConfig      `yaml:"desk"`
 	Drivers      DriversConfig   `yaml:"drivers"`
 	Projects     []ProjectRef    `yaml:"projects"`
+	// DefaultOwner is the GitHub owner whose repos are the "home" repos. Used only for
+	// the auto-slug: repos under it derive from the bare repo name; others include the owner.
+	DefaultOwner string `yaml:"default_owner"`
 }
 
 type AdmissionConfig struct {
@@ -112,11 +116,14 @@ type ModelSpec struct {
 
 type ProjectRef struct {
 	Path string `yaml:"path"`
+	// Slug overrides the repo's own slug (and the auto-slug) for display. Host wins over repo.
+	Slug string `yaml:"slug"`
 }
 
 // RepoConfig represents <repo>/.swarm/config.yml (committed to the repository).
 type RepoConfig struct {
 	Repo           string           `yaml:"repo"`
+	Slug           string           `yaml:"slug"` // optional compact display name (see ResolveSlug)
 	DefaultBranch  string           `yaml:"default_branch"`
 	Driver         DriverName       `yaml:"driver"`
 	Model          string           `yaml:"model"`
@@ -327,8 +334,14 @@ func (c *HostConfig) Validate() error {
 	if c.Desk.Enabled && strings.TrimSpace(c.Desk.URL) == "" {
 		errs = append(errs, "desk.url is required when desk.enabled is true")
 	}
+	if c.DefaultOwner != "" && !slugRe.MatchString(c.DefaultOwner) {
+		errs = append(errs, fmt.Sprintf("default_owner %q has invalid characters", c.DefaultOwner))
+	}
 	seen := make(map[string]struct{}, len(c.Projects))
 	for i, p := range c.Projects {
+		if p.Slug != "" && !slugRe.MatchString(p.Slug) {
+			errs = append(errs, fmt.Sprintf("projects[%d].slug %q must match %s", i, p.Slug, slugRe))
+		}
 		if strings.TrimSpace(p.Path) == "" {
 			errs = append(errs, fmt.Sprintf("projects[%d].path is empty", i))
 			continue
@@ -439,6 +452,9 @@ func (r *RepoConfig) Validate(agyEnabled bool) error {
 	var errs []string
 	if !repoSlugRe.MatchString(r.Repo) {
 		errs = append(errs, fmt.Sprintf("repo %q must be owner/name", r.Repo))
+	}
+	if r.Slug != "" && !slugRe.MatchString(r.Slug) {
+		errs = append(errs, fmt.Sprintf("slug %q must match %s", r.Slug, slugRe))
 	}
 	if err := validateDriver(r.Driver); err != nil {
 		errs = append(errs, "driver: "+err.Error())
