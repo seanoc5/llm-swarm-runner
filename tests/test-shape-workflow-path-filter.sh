@@ -543,13 +543,13 @@ on:
 EOF
 run triggers "a push with a branches filter that matches the head branch still fires" main
 
-heading "Test 24d: tags-ignore only -> still triggers (fires for every branch)"
+heading "Test 24d: tags-ignore only -> no-trigger (GitHub skips branch pushes when only a tag filter is set)"
 cat > "$WF" <<'EOF'
 on:
   push:
     tags-ignore: ['v*']
 EOF
-run triggers "tags-ignore alone does not stop branch pushes"
+run no-trigger "tags-ignore alone does not fire for branch pushes"
 
 heading "Test 24e: flow-form push with tags -> unknown (not guessed)"
 cat > "$WF" <<'EOF'

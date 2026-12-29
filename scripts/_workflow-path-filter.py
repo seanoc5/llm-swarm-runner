@@ -361,14 +361,18 @@ def _push_trigger_verdict(push_rest, push_children, head_branch):
     branches = find_key(push_entries, "branches")
     branches_ignore = find_key(push_entries, "branches-ignore")
     tags = find_key(push_entries, "tags")
+    tags_ignore = find_key(push_entries, "tags-ignore")
 
     if branches is None and branches_ignore is None:
         # issue #1207: `push: tags: [...]` with no branch filter fires only
         # for tag pushes. A PR's head is a branch, so no run can ever attach
-        # to it. (`tags-ignore` alone does NOT qualify: GitHub still fires
-        # for every branch push then.) A tags list we can't read is unknown.
-        if tags is not None:
-            rest, nested = tags
+        # to it. Same for `tags-ignore` alone: GitHub doesn't run a push
+        # workflow for the unspecified ref type (branches) when only
+        # tags/tags-ignore is defined. A list we can't read is unknown.
+        for tag_filter in (tags, tags_ignore):
+            if tag_filter is None:
+                continue
+            rest, nested = tag_filter
             patterns = extract_list(rest, nested)
             if patterns is None:
                 return "unknown"
