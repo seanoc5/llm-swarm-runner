@@ -203,3 +203,11 @@ check prompts/worker-bare.md "$BARE_MAX"
 check prompts/coordinator-shared.md "$SHARED_MAX"
 check prompts/coordinator-work.md "$WORK_MAX"
 check prompts/coordinator-chat.md "$CHAT_MAX"
+
+# Issue #1202: a typed merge approval must be newer than the PR head. Desk
+# clicks carry a sha instead, but a byte trim must not drop this rule silently.
+for f in prompts/coordinator-chat.md prompts/coordinator.md; do
+    grep -q 'newer than the PR head' "$ROOT/$f" \
+        || red "$f lost the typed-merge rule 'newer than the PR head' (issue #1202)"
+    green "$f keeps the 'newer than the PR head' rule"
+done
