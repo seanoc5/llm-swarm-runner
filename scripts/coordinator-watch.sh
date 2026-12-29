@@ -5060,7 +5060,8 @@ pr_body_fill() {
     PR_BODY_FILLED[$pr]=1
     body="$(cd "$PROJECT_DIR" && gh pr view "$pr" --json body --jq '.body // ""' 2>/dev/null)" || return 0
     if grep -qE '^> ⛔ \*\*COORDINATOR HOLD\*\*' <<< "$body"; then PR_HOLD_CACHE[$pr]="hold"; fi
-    PR_RISK_CACHE[$pr]="$(grep -oE '🟢|🟡|🔴' <<< "$body" | head -1)"
+    PR_RISK_CACHE[$pr]=""
+    if [[ "$body" =~ (🟢|🟡|🔴) ]]; then PR_RISK_CACHE[$pr]="${BASH_REMATCH[1]}"; fi
 }
 pr_open_details_load() {
     [ "$PR_RISK_LOADED" = "0" ] || return 0
