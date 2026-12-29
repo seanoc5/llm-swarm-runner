@@ -458,7 +458,8 @@ worktree_lock_state() {
 # (which counts files first) is skipped. Still try to keep the uncommitted
 # tracked edits (submodules ignored, as they are what breaks git) and any
 # readable untracked files. Sets UNREADABLE_SAVED (space-separated files).
-# Returns 1 when a save was needed or could not be ruled out and failed.
+# Returns 1 when anything could not be listed, measured or saved (the caller
+# then refuses under --grace; only --now goes on).
 save_unreadable_edits() {
     local wt="$1" issue="$2" project_dir="$3" base max_mb size_b
     base="$project_dir/.swarm/reaped/iss-$issue-$(date -u +%Y%m%dT%H%M%SZ)-unreadable"
@@ -475,8 +476,12 @@ save_unreadable_edits() {
         if [ -s "$list" ]; then
             max_mb="${SWARM_REAP_SAVE_UNTRACKED_MAX_MB:-100}"
             size_b="$(cd "$wt" && du -cb --files0-from="$list" 2>/dev/null | tail -1 | cut -f1)"
-            size_b="${size_b:-0}"
-            if [ "$size_b" -le $((max_mb * 1024 * 1024)) ] 2>/dev/null; then
+            if ! [[ "$size_b" =~ ^[0-9]+$ ]]; then
+                echo "  - untracked files not saved: their size could not be measured"
+                rm -f "$list"
+                return 1
+            fi
+            if [ "$size_b" -le $((max_mb * 1024 * 1024)) ]; then
                 if tar -C "$wt" --null -T "$list" -czf "$base.untracked.tgz" 2>/dev/null; then
                     UNREADABLE_SAVED="${UNREADABLE_SAVED:+$UNREADABLE_SAVED }$base.untracked.tgz"
                 else
@@ -484,13 +489,38 @@ save_unreadable_edits() {
                     return 1
                 fi
             else
-                echo "  - untracked files not saved: over the ${max_mb}MB cap"
+                echo "  - untracked files not saved: $((size_b / 1024 / 1024))MB is over the ${max_mb}MB cap (SWARM_REAP_SAVE_UNTRACKED_MAX_MB)"
+                rm -f "$list"
+                return 1
             fi
         fi
     else
         echo "  - untracked files could not be listed (git cannot read this worktree)"
+        rm -f "$list"
+        return 1
     fi
     rm -f "$list"
+    # Edits inside a submodule git cannot open are invisible to the diff above
+    # (--ignore-submodules=all). Warn by name; refuse only when such a directory
+    # holds files besides its own .git gitfile, so the common harmless case
+    # (a gitfile pointing at a path that no longer exists) still reaps.
+    local gl sm blocked=""
+    if ! gl="$(git -C "$wt" ls-files -s 2>/dev/null | awk '$1 == "160000" { sub(/^[^\t]*\t/, ""); print }')"; then
+        echo "  - submodule paths could not be listed (git cannot read this worktree)"
+        return 1
+    fi
+    while IFS= read -r sm; do
+        [ -n "$sm" ] || continue
+        git -C "$wt/$sm" rev-parse --git-dir >/dev/null 2>&1 && continue
+        echo "  ⚠ submodule $sm could not be checked for edits (its git data is unreadable)"
+        if [ -n "$(find "$wt/$sm" -mindepth 1 -path "$wt/$sm/.git" -prune -o -type f -print -quit 2>/dev/null)" ]; then
+            blocked="${blocked:+$blocked }$sm"
+        fi
+    done <<< "$gl"
+    if [ -n "$blocked" ]; then
+        echo "  - unchecked submodule(s) hold files that may be unsaved edits: $blocked"
+        return 1
+    fi
     return 0
 }
 
@@ -544,7 +574,7 @@ save_unsaved_work() {
     if [ "$UNTRACKED_FILES" -gt 0 ]; then
         max_mb="${SWARM_REAP_SAVE_UNTRACKED_MAX_MB:-100}"
         size_b="$(git -C "$wt" ls-files -z --others --exclude-standard "${SAVE_PATHSPEC[@]}" 2>/dev/null \
-            | (cd "$wt" && du -cb --files0-from=- 2>/dev/null) | tail -1 | cut -f1)"
+            | (cd "$wt" && du -cb --files0-from=- 2>/dev/null) | tail -1 | cut -f1)" || size_b=""
         size_b="${size_b:-0}"
         if [ "$size_b" -le $((max_mb * 1024 * 1024)) ] 2>/dev/null; then
             if git -C "$wt" ls-files -z --others --exclude-standard "${SAVE_PATHSPEC[@]}" 2>/dev/null \

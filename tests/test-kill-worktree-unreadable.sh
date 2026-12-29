@@ -12,6 +12,9 @@
 #   Case 7: commit count unknown (rev-list fails)       -> exit 77, kept.
 #   Case 8: uncommitted tracked edit                    -> saved patch, removed.
 #   Case 9: edit cannot be saved                        -> --grace refuses, --now removes.
+#   Case 10: untracked files cannot be listed           -> --grace refuses, --now removes.
+#   Case 11: untracked file over the size cap           -> --grace refuses (names size+cap), --now removes.
+#   Case 12: unreadable submodule dir holds files       -> --grace refuses + warns, --now removes.
 set -euo pipefail
 red() { printf '\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 green() { printf '\033[32m✓ %s\033[0m\n' "$*"; }
@@ -36,6 +39,7 @@ case "\${SHIM_FAIL:-}" in
   probe) case "\$args" in *" worktree list "*) [ -e "$TEST_DIR/seen-status" ] && exit 1 ;; esac ;;
   revlist) case "\$args" in *" rev-list --count HEAD "*) exit 1 ;; esac ;;
   save) case "\$args" in *"--ignore-submodules=all"*) exit 1 ;; esac ;;
+  lsfiles) case "\$args" in *" ls-files -z --others "*) exit 1 ;; esac ;;
 esac
 exec "$REAL_GIT" "\$@"
 SHIMEOF
@@ -144,3 +148,29 @@ SHIM_FAIL=save run --grace
 SHIM_FAIL=save run --now
 { [ "$RC" -eq 0 ] && [ ! -d "$WT" ]; } || red "case9: --now must remove anyway (rc=$RC): $(cat "$TEST_DIR/run.log")"
 green "case 9: unsavable edits refuse under --grace, --now removes"
+
+setup lsfail
+echo "new" > "$WT/untracked.txt"
+SHIM_FAIL=lsfiles run --grace
+{ [ "$RC" -eq 77 ] && [ -f "$WT/untracked.txt" ]; } || red "case10: unlistable untracked files must refuse under --grace (rc=$RC): $(cat "$TEST_DIR/run.log")"
+SHIM_FAIL=lsfiles run --now
+{ [ "$RC" -eq 0 ] && [ ! -d "$WT" ]; } || red "case10: --now must remove anyway (rc=$RC): $(cat "$TEST_DIR/run.log")"
+green "case 10: unlistable untracked files refuse under --grace, --now removes"
+
+setup overcap
+head -c 2097152 /dev/zero > "$WT/big.bin"
+SWARM_REAP_SAVE_UNTRACKED_MAX_MB=1 run --grace
+{ [ "$RC" -eq 77 ] && [ -f "$WT/big.bin" ]; } || red "case11: over-cap file must refuse under --grace (rc=$RC): $(cat "$TEST_DIR/run.log")"
+grep -q '2MB is over the 1MB cap' "$TEST_DIR/run.log" || red "case11: refusal must name size and cap: $(cat "$TEST_DIR/run.log")"
+SWARM_REAP_SAVE_UNTRACKED_MAX_MB=1 run --now
+{ [ "$RC" -eq 0 ] && [ ! -d "$WT" ]; } || red "case11: --now must remove anyway (rc=$RC): $(cat "$TEST_DIR/run.log")"
+green "case 11: over-cap untracked file refuses under --grace naming size and cap, --now removes"
+
+setup subfiles
+echo "work" > "$WT/sub/edited.txt"
+run --grace
+{ [ "$RC" -eq 77 ] && [ -f "$WT/sub/edited.txt" ]; } || red "case12: submodule dir with files must refuse under --grace (rc=$RC): $(cat "$TEST_DIR/run.log")"
+grep -q 'submodule sub could not be checked' "$TEST_DIR/run.log" || red "case12: warning must name the submodule: $(cat "$TEST_DIR/run.log")"
+run --now
+{ [ "$RC" -eq 0 ] && [ ! -d "$WT" ]; } || red "case12: --now must remove anyway (rc=$RC): $(cat "$TEST_DIR/run.log")"
+green "case 12: unchecked submodule holding files refuses under --grace, --now removes"
