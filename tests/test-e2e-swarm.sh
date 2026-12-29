@@ -106,7 +106,7 @@ yellow "Launching Coordinator with E2E test prompt..."
 export NON_INTERACTIVE=1
 export WORKER_HEADLESS=1
 export COORDINATOR_HEADLESS=1
-"$SCRIPT_DIR/../llm-start.sh" "$TEST_PROMPT"
+"$SCRIPT_DIR/../llm-start.sh" --init "$TEST_PROMPT"
 
 echo ""
 yellow "Waiting up to 90 seconds for workers to complete their tasks..."
