@@ -578,7 +578,7 @@ heading "Test 5: llm-start.sh end-to-end — bare re-run against a live coordina
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 E2E_DIR=$(mktemp -d -t llm-start-e2e-XXXXXX)
 E2E_PROJECT="$E2E_DIR/proj-$$"
-mkdir -p "$E2E_PROJECT" "$E2E_DIR/bin"
+mkdir -p "$E2E_PROJECT/.swarm" "$E2E_DIR/bin"; git -C "$E2E_PROJECT" init -q
 git -C "$E2E_PROJECT" init -q >/dev/null
 
 CLAUDE_ARGV_LOG="$E2E_DIR/claude-argv.log"

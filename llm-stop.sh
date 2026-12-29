@@ -12,6 +12,12 @@
 #
 # Usage:
 #   llm-stop.sh [options] [project-dir]
+#   llm-stop.sh [options] -C <dir>     (or --project <dir> / --project=<dir>)
+#
+# The target defaults to $PWD. Give it positionally OR with -C/--project, not
+# both (exit 2). It must exist and contain .swarm/ or have a live tmux session
+# llm-<basename> on socket swarm-<basename>; otherwise exit 2 ("not a swarm
+# directory") before any signal or tmux call.
 #
 # Options:
 #   --session        Stop watcher cleanly, then kill the tmux session (default)
@@ -20,6 +26,7 @@
 #   --force          Allow stopping a session with live iss-* worker windows,
 #                    and fall back to SIGKILL if the watcher ignores SIGTERM
 #   --dry-run        Print what would be stopped without signalling anything
+#   -C, --project D  Target project directory (same as positional [project-dir])
 #   -h, --help       Show this help and exit
 #
 # Environment overrides:
@@ -29,7 +36,7 @@
 #
 # Exit codes:
 #   0  Stopped cleanly (or already stopped)
-#   2  Usage / invalid arguments
+#   2  Usage / invalid arguments / not a swarm directory
 #   3  Refused: live iss-* worker windows exist in --session mode (pass --force or --watcher-only)
 #   4  Watcher did not exit within LLM_STOP_WAIT_SECS (pass --force to SIGKILL)
 
@@ -43,6 +50,7 @@ MODE="session"
 FORCE=0
 DRY_RUN=0
 PROJECT_ARG=""
+FLAG_DIR=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -51,6 +59,14 @@ while [ $# -gt 0 ]; do
         --force)        FORCE=1 ;;
         --dry-run)      DRY_RUN=1 ;;
         -h|--help)      usage; exit 0 ;;
+        -C|--project)
+            if [ -z "${2:-}" ] || [[ "${2:-}" == -* ]]; then echo "llm-stop.sh: $1 requires a directory" >&2; exit 2; fi
+            if [ -n "$FLAG_DIR" ]; then echo "llm-stop.sh: project directory given more than once" >&2; exit 2; fi
+            FLAG_DIR="$2"; shift ;;
+        --project=*)
+            if [ -n "$FLAG_DIR" ]; then echo "llm-stop.sh: project directory given more than once" >&2; exit 2; fi
+            FLAG_DIR="${1#*=}"
+            if [ -z "$FLAG_DIR" ]; then echo "llm-stop.sh: --project requires a directory" >&2; exit 2; fi ;;
         -*)
             echo "llm-stop.sh: unknown option: $1 (try --help)" >&2
             exit 2
@@ -66,7 +82,11 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-PROJECT_ARG="${PROJECT_ARG:-$PWD}"
+if [ -n "$FLAG_DIR" ] && [ -n "$PROJECT_ARG" ]; then
+    echo "llm-stop.sh: give the project directory positionally or with -C/--project, not both" >&2
+    exit 2
+fi
+PROJECT_ARG="${FLAG_DIR:-${PROJECT_ARG:-$PWD}}"
 if [ ! -d "$PROJECT_ARG" ]; then
     echo "llm-stop.sh: directory not found: $PROJECT_ARG" >&2
     exit 2
@@ -92,6 +112,16 @@ fi
 tmux_swarm() {
     env -u TMUX tmux -L "$SWARM_SOCKET" "$@"
 }
+
+# Validate the target before any signal, marker write or kill (issue #1214):
+# it must hold .swarm/ or have a live swarm tmux session, so a wrong directory
+# fails loudly instead of reporting "already stopped".
+if [ ! -d "$SWARM_DIR" ]; then
+    if ! { command -v tmux >/dev/null 2>&1 && tmux_swarm has-session -t "$SESSION_NAME" 2>/dev/null; }; then
+        echo "llm-stop.sh: not a swarm directory: $PROJECT_DIR (no .swarm/ and no live tmux session $SESSION_NAME on socket $SWARM_SOCKET)" >&2
+        exit 2
+    fi
+fi
 
 mtime_epoch() {
     stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0

@@ -335,7 +335,7 @@ CADENCE:
   discipline: triage outcomes briefly, top up if slots are free, idle."
 PROMPT="${DEMO_PROMPT:-$DEFAULT_PROMPT}"
 log "[launch] coordinator prompt: (demo mode — see body)"
-NON_INTERACTIVE=1 "$LLM_SWARM_DIR/llm-start.sh" -w --max-workers 2 "$PROMPT" &
+NON_INTERACTIVE=1 "$LLM_SWARM_DIR/llm-start.sh" --init -w --max-workers 2 "$PROMPT" &
 LLM_START_PID=$!
 
 # Wait for session to materialize
