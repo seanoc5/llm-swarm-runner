@@ -2113,6 +2113,8 @@ CONFIG  (precedence: shell env > <project>/.swarm/.env > <sandbox>/.env.example)
     WATCH_TIMEOUT_RETRY_MIN_COUNT  3      min hits within the capture window before it fires
     WATCH_ACTIVITY_POLL_SECS 300  periodic gh poll for PRs/issues resolved out-of-band, e.g. in the GitHub web UI (0=off); see header comment (issue #392)
     ACTIVITY_POLL_OVERLAP_SECS 30  cursor overlap tolerating gh search-index lag; dedup maps prevent re-announcing
+    GITHUB_SOURCE gh  gh|cminder: read PR/issue/CI status from corpusminder github-refs instead of gh; falls back to gh on error/stale (issue #1210)
+    GITHUB_CMINDER_MAX_STALE_SECS 300  mirror older than this falls back to gh for that pass
     WATCH_WORKTREE_SWEEP_SECS 60  periodic detection of a worktree removed outside every blessed reap path (0=off); see header comment (issue #439)
     WATCH_PENDING_BRIEF_SWEEP_SECS 300  periodic backstop posting SWARM_PENDING_BRIEF when a queued brief predates its PR (0=off); see header comment (issue #439)
     WATCH_PR_STATUS_SWEEP_SECS 60  periodic swarm/worker commit status on each worker PR; gated by SWARM_PR_STATUS=1 (0=off); see header comment (issue #536)
@@ -2948,6 +2950,8 @@ WATCH_TIMER_TICK_SECS="${WATCH_TIMER_TICK_SECS:-2}"
 . "$SCRIPT_DIR/_coord-layout.sh"
 # shellcheck source=scripts/_pane-composer.sh
 . "$SCRIPT_DIR/_pane-composer.sh"
+# shellcheck source=_github-source.sh
+. "$SCRIPT_DIR/_github-source.sh"   # issue #1210: GITHUB_SOURCE=gh|cminder read path
 # shellcheck source=_conflict-brief.sh
 . "$SCRIPT_DIR/_conflict-brief.sh"
 # shellcheck source=_checkout-staleness.sh
@@ -5042,7 +5046,22 @@ declare -gA PR_CI_CACHE=()
 declare -gA PR_HOLD_CACHE=()    # issue #757: "hold" when the body carries a COORDINATOR HOLD banner, else "-"
 declare -gA PR_MERGE_CACHE=()   # issue #656: "<mergeable>\t<headRefOid>\t<baseRefName>"
 declare -gA CONFLICT_BRIEF_SENT=()  # issue #656: pr -> head sha already briefed
+declare -gA PR_BODY_FILLED=()   # issue #1210: PRs whose body banner/risk was read via gh this pass
+PR_FROM_MIRROR=0                # issue #1210: 1 when this pass's PR_*_CACHE came from the corpusminder mirror
 PR_RISK_LOADED=0
+# pr_body_fill <pr> (issue #1210)
+# The mirror carries no PR body, so a PR that is about to drive a note or brief
+# gets ONE gh read of its body to confirm the COORDINATOR HOLD banner (and the
+# risk glyph). No-op when the cache came from gh, or already filled this pass.
+pr_body_fill() {
+    local pr="$1" body
+    [ "$PR_FROM_MIRROR" = "1" ] || return 0
+    [ -z "${PR_BODY_FILLED[$pr]:-}" ] || return 0
+    PR_BODY_FILLED[$pr]=1
+    body="$(cd "$PROJECT_DIR" && gh pr view "$pr" --json body --jq '.body // ""' 2>/dev/null)" || return 0
+    if grep -qE '^> ⛔ \*\*COORDINATOR HOLD\*\*' <<< "$body"; then PR_HOLD_CACHE[$pr]="hold"; fi
+    PR_RISK_CACHE[$pr]="$(grep -oE '🟢|🟡|🔴' <<< "$body" | head -1)"
+}
 pr_open_details_load() {
     [ "$PR_RISK_LOADED" = "0" ] || return 0
     PR_RISK_LOADED=1
@@ -5050,7 +5069,27 @@ pr_open_details_load() {
     PR_CI_CACHE=()
     PR_MERGE_CACHE=()
     PR_HOLD_CACHE=()
-    local n k r c m h b
+    PR_BODY_FILLED=()
+    PR_FROM_MIRROR=0
+    local n k r c m h b mirror=""
+    # issue #1210: GITHUB_SOURCE=cminder reads CI/mergeable/head/draft from the
+    # corpusminder mirror (no gh call). The mirror carries no PR body, so the
+    # risk glyph stays empty and the body-banner hold is filled lazily by
+    # pr_body_fill; label swarm-hold:coordinator/operator seeds the hold now.
+    if github_source_is_cminder && mirror="$(github_refs_fetch PR OPEN 200)"; then
+        PR_FROM_MIRROR=1
+        while IFS=$'\t' read -r n k r c m h b; do
+            [ -n "$n" ] || continue
+            # "-" placeholders: a tab-IFS read collapses empty fields.
+            [ "$m" != "-" ] || m=""; [ "$h" != "-" ] || h=""
+            PR_HOLD_CACHE[$n]="$k"
+            PR_RISK_CACHE[$n]=""
+            PR_CI_CACHE[$n]="${c:-none}"
+            PR_MERGE_CACHE[$n]="$m"$'\t'"$h"$'\t'
+        done < <(jq -r "$GITHUB_CI_MAP_JQ"'.refs[] | select((.state // "OPEN" | ascii_upcase) == "OPEN")
+                | "\(.number)\t\(if ((.labels // []) | map(if type == "object" then .name else . end) | any(. == "swarm-hold:coordinator" or . == "swarm-hold:operator")) then "hold" else "-" end)\t-\t\(ci)\t\(.mergeable // "-")\t\(.headSha // "-")\t-"' <<< "$mirror" 2>/dev/null)
+        return 0
+    fi
     while IFS=$'\t' read -r n k r c m h b; do
         [ -n "$n" ] || continue
         PR_HOLD_CACHE[$n]="$k"
@@ -5160,6 +5199,7 @@ pr_comment_hold() {
 pr_ci_green_note() {
     local issue="$1" pr="$2" m h b risk mark cmd
     pr_open_details_load
+    pr_body_fill "$pr"
     [ "${PR_HOLD_CACHE[$pr]:-}" = "hold" ] && return 0
     IFS=$'\t' read -r m h b <<< "${PR_MERGE_CACHE[$pr]:-}"
     [[ "$h" =~ ^[0-9a-fA-F]{7,64}$ ]] || return 0
@@ -5212,6 +5252,7 @@ conflict_brief_pass_one() {
     local issue="$1" pr="$2" wt_dir="$3" m h b rc=0
     IFS=$'\t' read -r m h b <<< "${PR_MERGE_CACHE[$pr]:-}"
     [ "$m" = "CONFLICTING" ] || return 0
+    pr_body_fill "$pr"
     # issue #757: drafts get the brief too (a worker that parked before
     # pr-ready.sh leaves a draft that conflicts after a sibling merges), but a
     # coordinator-held draft stays the coordinator's to resolve.
@@ -5256,6 +5297,7 @@ sidelined_ci_failing_note() {
         [ "${PR_CI_CACHE[$pr]:-none}" != "pass" ] || unset "SIDELINED_CI_NOTED[$pr]" 2>/dev/null
         return 0
     fi
+    pr_body_fill "$pr"
     [ "${PR_HOLD_CACHE[$pr]:-}" = "hold" ] && return 0
     IFS=$'\t' read -r m h b <<< "${PR_MERGE_CACHE[$pr]:-}"
     [[ "$h" =~ ^[0-9a-fA-F]{7,64}$ ]] || return 0
@@ -5276,13 +5318,27 @@ sidelined_ci_failing_note() {
 
 pr_poll_pass() {
     PR_RISK_LOADED=0
-    local prs
-    prs="$(cd "$PROJECT_DIR" && gh pr list --state all --limit 500 \
+    local prs mirror="" close_skipped=0
+    # issue #1210: GITHUB_SOURCE=cminder reads the mirror (0 gh calls). The
+    # mirror has no createdAt, so updatedAtGh stands in for pr_predates_worktree
+    # (for a terminal PR that is its close time; kill-finished-workers.sh
+    # re-checks with gh before any reap). With closeSkipped=true the mirror may
+    # still show a closed PR as OPEN, so reap decisions are skipped this pass.
+    if github_source_is_cminder && mirror="$(github_refs_fetch PR ALL 500)"; then
+        [ "$(jq -r '.sync.closeSkipped // false' <<< "$mirror")" != "true" ] || close_skipped=1
+        prs="$(jq -r '.refs[] | select(.branch != null and .branch != "")
+                | "\(.branch)\t\(.state | ascii_upcase)\t\(.number)\t\(.createdAtGh // .createdAt // .updatedAtGh // "")\t\(.isDraft // false)"' <<< "$mirror" 2>/dev/null)" || prs=""
+        if [ "$close_skipped" = "1" ]; then
+            log_skip github_source.close_skipped pr_poll "reason=close_skipped_no_reap"
+        fi
+    else
+        prs="$(cd "$PROJECT_DIR" && gh pr list --state all --limit 500 \
             --json headRefName,state,number,createdAt,isDraft \
             --jq '.[] | "\(.headRefName)\t\(.state)\t\(.number)\t\(.createdAt)\t\(.isDraft)"' 2>/dev/null)" || {
-        log_event pr_poll.error "reason=gh_pr_list_failed"
-        return 0
-    }
+            log_event pr_poll.error "reason=gh_pr_list_failed"
+            return 0
+        }
+    fi
     [ -n "$prs" ] || return 0
 
     local reap_hit=0 branch state pr_number created_at is_draft issue wt_dir
@@ -5392,7 +5448,7 @@ pr_poll_pass() {
         # cleanup_eligible_workers pass for a worker WATCHER_AUTOCLOSE_MODE
         # says to leave alone. finalized mode keeps the original MERGED-or-
         # CLOSED behavior.
-        if [ "$state" = "MERGED" ] || { [ "$state" = "CLOSED" ] && [ "$WATCHER_AUTOCLOSE_MODE" = "finalized" ]; }; then
+        if [ "$close_skipped" = "0" ] && { [ "$state" = "MERGED" ] || { [ "$state" = "CLOSED" ] && [ "$WATCHER_AUTOCLOSE_MODE" = "finalized" ]; }; }; then
             if pr_predates_worktree "$created_at" "$wt_dir"; then
                 log_event watch.pr_poll "reason=stale_pr_ignored issue=$issue branch=$branch pr=$pr_number state=$state"
             elif has_live_window "$issue"; then
@@ -5758,7 +5814,26 @@ activity_poll_pass() {
     local now_epoch new_cursor
     now_epoch=$(date +%s)
 
-    local merged_prs closed_issues
+    local merged_prs closed_issues from_mirror=0
+    # issue #1210: GITHUB_SOURCE=cminder asks the mirror for refs updated since
+    # the cursor (0 gh calls). Both reads must succeed and closeSkipped must be
+    # false (a skipped close pass can miss a merge for good); otherwise this
+    # pass falls back to the two gh searches below. updatedSince also returns a
+    # merged PR that merely got a comment; ACTIVITY_ANNOUNCED_* dedups repeats.
+    if github_source_is_cminder; then
+        local m_pr m_is
+        if m_pr="$(github_refs_fetch PR MERGED 100 "$since")" && m_is="$(github_refs_fetch ISSUE CLOSED 100 "$since")"; then
+            if [ "$(jq -r '.sync.closeSkipped // false' <<< "$m_pr")" = "true" ] \
+                || [ "$(jq -r '.sync.closeSkipped // false' <<< "$m_is")" = "true" ]; then
+                github_source_note fallback "reason=close_skipped"
+            else
+                merged_prs="$(jq -r '.refs[] | "\(.number)\t\(.title)\t\(.branch // "")"' <<< "$m_pr" 2>/dev/null)" || merged_prs=""
+                closed_issues="$(jq -r '.refs[] | "\(.number)\t\(.title)"' <<< "$m_is" 2>/dev/null)" || closed_issues=""
+                from_mirror=1
+            fi
+        fi
+    fi
+    if [ "$from_mirror" = "0" ]; then
     merged_prs="$(cd "$PROJECT_DIR" && gh pr list --state merged --limit 100 \
             --search "merged:>=$since" \
             --json number,title,headRefName \
@@ -5773,6 +5848,7 @@ activity_poll_pass() {
         log_event activity_poll.error "reason=gh_issue_list_failed"
         return 0
     }
+    fi
 
     # Both queries succeeded. Compute the candidate next cursor —
     # ACTIVITY_POLL_OVERLAP_SECS BEHIND now, not AT now (issue #392
@@ -13566,7 +13642,16 @@ blocked_pr_sweep_pass() {
     now=$(date +%s)
     [ $((now - LAST_BLOCKED_PR_SWEEP)) -ge "${WATCH_BLOCKED_PR_SWEEP_SECS:-600}" ] || return 0
     LAST_BLOCKED_PR_SWEEP=$now
-    json="$(cd "$PROJECT_DIR" && gh issue list --state open --label blocked --limit 200 --json number,labels 2>/dev/null)" || return 0
+    local mirror_issues="" mirror_prs=""
+    if github_source_is_cminder && mirror_issues="$(github_refs_fetch ISSUE OPEN 500)"; then
+        # issue #1210: same {number, labels:[{name}]} shape gh returns, from the mirror
+        json="$(jq -c '[.refs[] | select((.labels // []) | map(if type == "object" then .name else . end) | index("blocked"))
+                | {number, labels: [(.labels // [])[] | if type == "object" then . else {name: .} end]}]' <<< "$mirror_issues" 2>/dev/null)" || return 0
+        mirror_prs="$(github_refs_fetch PR ALL 500)" || mirror_prs=""
+    else
+        mirror_issues=""
+        json="$(cd "$PROJECT_DIR" && gh issue list --state open --label blocked --limit 200 --json number,labels 2>/dev/null)" || return 0
+    fi
     # one "<issue> <pr>[,<pr>...]" line per issue carrying blocked:pr-N labels
     local lines
     lines="$(printf '%s' "$json" | jq -r '.[] | [(.labels[].name | select(test("^blocked:pr-[0-9]+$")) | sub("^blocked:pr-"; ""))] as $p | select($p | length > 0) | "\(.number) \($p | join(","))"' 2>/dev/null)" || return 0
@@ -13577,7 +13662,12 @@ blocked_pr_sweep_pass() {
         local mergedprs="" open_left=0
         for pr in ${rest//,/ }; do
             if [ -z "${checked[$pr]:-}" ]; then
-                st="$(cd "$PROJECT_DIR" && gh pr view "$pr" --json state --jq .state 2>/dev/null)" || st=""
+                st=""
+                if [ -n "$mirror_prs" ]; then
+                    st="$(jq -r --argjson n "$pr" '[.refs[] | select(.number == $n)][0].state // "" | ascii_upcase' <<< "$mirror_prs" 2>/dev/null)" || st=""
+                fi
+                # not in the mirror (outside its 500-row window): ask gh, as before
+                [ -n "$st" ] || st="$(cd "$PROJECT_DIR" && gh pr view "$pr" --json state --jq .state 2>/dev/null)" || st=""
                 checked[$pr]=1
                 [ "$st" = "MERGED" ] && merged[$pr]=1
             fi

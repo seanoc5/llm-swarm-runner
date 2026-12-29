@@ -25,7 +25,7 @@ PR_CI_GREEN_NOTED_DIR="$P/.swarm/pr-ci-green-noted"
 RINGS="$T/rings.log"; : > "$RINGS"
 coord_ring_doorbell() { echo "$*" >> "$RINGS"; }
 coord_split_flag_urgent() { :; }
-pr_open_details_load() { :; }
+pr_open_details_load() { :; }; pr_body_fill() { :; }
 notes() { find "$COORD_INBOX_DIR" -maxdepth 1 -name '*-pr_ci_green-*.md' 2>/dev/null | wc -l | tr -d ' '; }
 
 SHA1=aaaaaaa1111111111111111111111111111111aa
