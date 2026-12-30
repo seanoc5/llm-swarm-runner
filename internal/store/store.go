@@ -956,30 +956,6 @@ func (s *Store) LatestIssueEvent(ctx context.Context, projectID, category string
 	return nil, rows.Err()
 }
 
-// CountIssueEvents counts events in category for the issue within the recent window.
-func (s *Store) CountIssueEvents(ctx context.Context, projectID, category string, issue int) (int, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT payload_json FROM events WHERE project_id = ? AND category = ? ORDER BY id DESC LIMIT 200`, projectID, category)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-	n := 0
-	for rows.Next() {
-		var pj string
-		if err := rows.Scan(&pj); err != nil {
-			return 0, err
-		}
-		var p struct {
-			Issue int `json:"issue"`
-		}
-		if json.Unmarshal([]byte(pj), &p) == nil && p.Issue == issue {
-			n++
-		}
-	}
-	return n, rows.Err()
-}
-
 func (s *Store) PruneOldEvents(ctx context.Context, olderThan time.Time) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM events WHERE ts < ?`, olderThan.UTC().Format(time.RFC3339Nano))
 	if err != nil {

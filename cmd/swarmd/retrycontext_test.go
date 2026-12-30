@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/seanoc5/llm-swarm-runner/internal/config"
+	"github.com/seanoc5/llm-swarm-runner/internal/control"
 	"github.com/seanoc5/llm-swarm-runner/internal/store"
 )
 
@@ -23,14 +25,23 @@ func TestRetryContext_NoteAndFailureInPrompt(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
 	proj := "o/r"
+	if err := st.UpsertProject(ctx, store.Project{ID: proj, LocalPath: "/tmp/r", ConfigSHA: "c1"}); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
+	}
 	iss := store.Issue{ProjectID: proj, Number: 7, Title: "T", RetryCount: 1}
 
 	if got := retryContext(ctx, st, proj, iss); got != "" {
 		t.Fatalf("expected empty context, got %q", got)
 	}
-	_ = st.AppendEvent(ctx, proj, eventIssueRequeued, `{"issue":7,"note":"old note"}`)
-	_ = st.AppendEvent(ctx, proj, eventIssueRequeued, `{"issue":8,"note":"other issue"}`)
-	_ = st.AppendEvent(ctx, proj, eventIssueRequeued, `{"issue":7,"note":"use the helper, not a copy"}`)
+	for _, payload := range []string{
+		`{"issue":7,"note":"old note"}`,
+		`{"issue":8,"note":"other issue"}`,
+		`{"issue":7,"note":"use the helper, not a copy"}`,
+	} {
+		if err := st.AppendEvent(ctx, proj, eventIssueRequeued, payload); err != nil {
+			t.Fatalf("AppendEvent: %v", err)
+		}
+	}
 	recordVerifyFailure(ctx, st, proj, 7, 2, "FAIL TestFoo: boom")
 
 	prompt := buildWorkerPrompt("tmpl", proj, iss.Title, iss, retryContext(ctx, st, proj, iss))
@@ -58,30 +69,35 @@ func TestTrimTail(t *testing.T) {
 	}
 }
 
-func TestRepairPR_Bounded(t *testing.T) {
+// TestRequeueIssue_NoteReachesNextPrompt drives the operator's requeue through
+// the command executor and checks the prompt built for the requeued issue.
+func TestRequeueIssue_NoteReachesNextPrompt(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
 	proj := "o/r"
-	_ = st.UpsertIssue(ctx, store.Issue{ProjectID: proj, Number: 3, State: "pr_open", Title: "T"})
-	d := &Dispatcher{Store: st}
-	pr := store.PullRequest{ProjectID: proj, Number: 30, IssueNumber: 3, HeadSHA: "abc", BaseBranch: "master", CIState: "RED", Mergeable: "MERGEABLE"}
+	if err := st.UpsertProject(ctx, store.Project{ID: proj, LocalPath: "/tmp/r", ConfigSHA: "c1"}); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
+	}
+	if err := st.UpsertIssue(ctx, store.Issue{ProjectID: proj, Number: 5, State: "pr_open", Title: "T"}); err != nil {
+		t.Fatalf("UpsertIssue: %v", err)
+	}
+	execFn := NewCommandExecutor(st, map[string]*config.RepoConfig{proj: {Repo: proj, LocalPath: "/tmp/r"}}, &stubBridge{}, &stubGHOps{})
 
-	if ok, reason := d.RepairPR(ctx, proj, store.PullRequest{CIState: "GREEN", Mergeable: "MERGEABLE", IssueNumber: 3}, ""); ok || reason != "no_repair_needed" {
-		t.Fatalf("green PR must not repair, got (%v,%q)", ok, reason)
+	dec := &store.Decision{ID: "d1", ProjectID: proj, RefType: "issue", RefID: "5"}
+	opt := store.DecisionOption{Key: "requeue", CommandType: "requeue_issue"}
+	if err := execFn(ctx, dec, opt, control.ResolveRequest{Actor: "sean", Note: "reuse the existing helper"}); err != nil {
+		t.Fatalf("requeue_issue: %v", err)
 	}
-	for i := 0; i < maxRepairRuns; i++ {
-		if ok, reason := d.RepairPR(ctx, proj, pr, "FAIL TestBar"); !ok {
-			t.Fatalf("repair %d refused: %s", i+1, reason)
-		}
+
+	iss, err := st.GetIssue(ctx, proj, 5)
+	if err != nil {
+		t.Fatalf("GetIssue: %v", err)
 	}
-	if ok, reason := d.RepairPR(ctx, proj, pr, "FAIL TestBar"); ok || reason != "repair_limit_reached" {
-		t.Fatalf("expected limit reached, got (%v,%q)", ok, reason)
+	if iss.State != "eligible" || iss.RetryCount != 1 {
+		t.Fatalf("expected eligible + retry=1, got %+v", iss)
 	}
-	iss, _ := st.GetIssue(ctx, proj, 3)
-	if iss.State != "eligible" {
-		t.Fatalf("issue state = %q, want eligible", iss.State)
-	}
-	if !strings.Contains(retryContext(ctx, st, proj, *iss), "CI is red on PR #30") {
-		t.Fatal("repair context missing from next prompt")
+	prompt := buildWorkerPrompt("tmpl", proj, iss.Title, *iss, retryContext(ctx, st, proj, *iss))
+	if !strings.Contains(prompt, "reuse the existing helper") {
+		t.Fatalf("prompt missing requeue note:\n%s", prompt)
 	}
 }

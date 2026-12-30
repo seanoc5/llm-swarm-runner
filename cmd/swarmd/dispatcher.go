@@ -587,13 +587,17 @@ func NewCommandExecutor(
 			if err != nil {
 				return err
 			}
+			// Write the note's event before making the issue eligible: a dispatch
+			// in between would otherwise start the worker without the note.
+			payload, _ := json.Marshal(map[string]any{"issue": issNum, "note": req.Note, "actor": req.Actor})
+			if err := st.AppendEvent(ctx, dec.ProjectID, eventIssueRequeued, string(payload)); err != nil {
+				return fmt.Errorf("requeue_issue: record requeue note: %w", err)
+			}
 			iss.State = "eligible"
 			iss.RetryCount++
 			if err := st.UpsertIssue(ctx, *iss); err != nil {
 				return err
 			}
-			payload, _ := json.Marshal(map[string]any{"issue": issNum, "note": req.Note, "actor": req.Actor})
-			_ = st.AppendEvent(ctx, dec.ProjectID, eventIssueRequeued, string(payload))
 			return nil
 
 		case "ack_workflow_patch", "dismiss_decision", "resolve_followup":
