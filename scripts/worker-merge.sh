@@ -148,7 +148,7 @@ esac
 GRC=0; "$MERGE_CI_GATE_SCRIPT" "$PR" --head "$HEAD" || GRC=$?
 case "$GRC" in
     0) ;;
-    1) refuse "a check that ran on PR #$PR's head failed (see above). If flaky, re-run the failed job on this same head (gh run rerun <run-id> --failed); once it passes, merge again." ;;
+    1) refuse "a check failed on PR #$PR's head, or its green CI is older than a CI-definition change on the default branch (see above; stale CI: merge the default branch into the PR and let CI run again, no override here). If a flaky failure, re-run the failed job on this same head (gh run rerun <run-id> --failed); once it passes, merge again." ;;
     *) refuse "merge-ci-gate.sh could not check PR #$PR's CI (exit $GRC); failing closed." ;;
 esac
 

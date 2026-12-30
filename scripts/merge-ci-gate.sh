@@ -20,12 +20,22 @@
 #   failure; while the re-run is still going the failure still blocks. A new
 #   push clears it too (the gate only ever reads the current head).
 #
-# CI age is not checked: per #1053 a clean rebase may merge on the last green
-# CI. Interim protection until merging moves into corpusminder
+# CI age: per #1053 a clean rebase may merge on the last green CI, so an old
+# green run is fine by itself. It is refused (result=stale-ci, exit 1) only
+# when the default branch changed the CI definition itself after that run
+# started: any commit touching a path in MERGE_CI_GATE_CI_PATHS (space-separated,
+# default ".github/workflows"; corpusminder sets ".github/workflows scripts/ci")
+# newer than the oldest passing check on the head (#1291: corpusminder-spring
+# PR #5206 merged on a 12-27 green run after new structure checks reached
+# master on 12-29, and master went red). Fix: merge the default branch into the
+# PR and let CI run again. Humans may pass --allow-stale-ci (swarm-merge.sh
+# --override-stale-ci); the unattended --auto-* paths never do.
+# Interim protection until merging moves into corpusminder
 # (corpusminder-spring #3620, llm-swarm-runner #1086).
 #
-# Usage: merge-ci-gate.sh <PR#> [--head <sha>] [--repo <owner/repo>]
+# Usage: merge-ci-gate.sh <PR#> [--head <sha>] [--repo <owner/repo>] [--allow-stale-ci]
 #   --head   refuse (exit 4) unless the PR's current head starts with <sha>
+#   --allow-stale-ci  do not refuse a green run older than a CI-path change
 #
 # Output: human lines on stderr/stdout, then one machine line on stdout:
 #   merge-ci-gate: result=<pass|no-ci|pending|failed|error> head=<sha> ...
@@ -36,11 +46,12 @@
 #   4  could not read what the gate needs (fails closed: callers refuse)
 set -uo pipefail
 
-PR="" WANT_HEAD="" REPO=""
+PR="" WANT_HEAD="" REPO="" ALLOW_STALE=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --head) WANT_HEAD="${2:-}"; shift 2 ;;
         --head=*) WANT_HEAD="${1#*=}"; shift ;;
+        --allow-stale-ci) ALLOW_STALE=1; shift ;;
         --repo) REPO="${2:-}"; shift 2 ;;
         --repo=*) REPO="${1#*=}"; shift ;;
         -h|--help) sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
@@ -48,7 +59,7 @@ while [ $# -gt 0 ]; do
         *) [ -z "$PR" ] || { echo "merge-ci-gate: one PR number only" >&2; exit 4; }; PR="$1"; shift ;;
     esac
 done
-[[ "$PR" =~ ^[0-9]+$ ]] || { echo "usage: merge-ci-gate.sh <PR#> [--head <sha>] [--repo <owner/repo>]" >&2; exit 4; }
+[[ "$PR" =~ ^[0-9]+$ ]] || { echo "usage: merge-ci-gate.sh <PR#> [--head <sha>] [--repo <owner/repo>] [--allow-stale-ci]" >&2; exit 4; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # CI_ROLLUP_DROP_LIVENESS_JQ: the swarm/worker liveness status is not CI (#536/#919).
@@ -104,13 +115,13 @@ def ts: if (. // "") == "" then null else (try fromdateiso8601 catch null) end;
        | (if ($newest.skipped // false) then [$ran[] | select((.canc // false) | not)] else $ran end) as $g
        | select($g | length > 0)
        | ($g[-1]) as $last
-       | { name: $last.name, url: $last.url,
+       | { name: $last.name, url: $last.url, start: $last.start,
            verdict: (if $last.state == "fail" then "fail"
                      elif $last.state == "pending" and ([$g[] | select(.state == "fail")] | length > 0) then "fail"
                      else $last.state end) } )
 '
 
-PR_JSON="$(gh pr view "$PR" "${R[@]}" --json headRefOid,statusCheckRollup 2>/dev/null)" \
+PR_JSON="$(gh pr view "$PR" "${R[@]}" --json headRefOid,baseRefName,statusCheckRollup 2>/dev/null)" \
     || { out "could not read PR #$PR (gh pr view failed); failing closed."; finish 4 error; }
 HEAD="$(jq -r '.headRefOid // ""' <<<"$PR_JSON" 2>/dev/null)"
 [[ "$HEAD" =~ ^[0-9a-f]{40}$ ]] \
@@ -138,6 +149,29 @@ if [ "$N_PEND" -gt 0 ]; then
     finish 0 pending "pending=$N_PEND"
 fi
 if [ "$N_PASS" -gt 0 ]; then
+    # #1291: a green run older than a change to the CI definition on the base.
+    CI_START="$(jq -r '[.[] | select(.verdict == "pass") | .start | select(. != null)] | if length > 0 then min | todate else "" end' <<<"$V" 2>/dev/null)"
+    if [ -n "$CI_START" ]; then
+        BASE="$(jq -r '.baseRefName // "master"' <<<"$PR_JSON")"
+        RP="${REPO:-{owner\}/{repo\}}"
+        STALE_PATHS=""
+        for P in ${MERGE_CI_GATE_CI_PATHS:-.github/workflows}; do
+            N="$(gh api "repos/$RP/commits?sha=$BASE&since=$CI_START&path=$P&per_page=1" --jq length 2>/dev/null)" \
+                || { out "could not list $BASE commits touching $P (gh api failed); failing closed."; finish 4 error; }
+            [[ "$N" =~ ^[0-9]+$ ]] \
+                || { out "unreadable commit list for $BASE path $P; failing closed."; finish 4 error; }
+            [ "$N" -eq 0 ] || STALE_PATHS="$STALE_PATHS $P"
+        done
+        if [ -n "$STALE_PATHS" ]; then
+            if [ "$ALLOW_STALE" = 1 ]; then
+                out "WARNING: PR #$PR's CI (started $CI_START) is older than a change to${STALE_PATHS} on $BASE; allowed by --allow-stale-ci."
+            else
+                echo "merge-ci-gate: REFUSED (stale CI) — PR #$PR's green CI started $CI_START, but $BASE has changed${STALE_PATHS} since." >&2
+                echo "  CI is older than the current checks; merge $BASE into the PR and let CI run again. (Human override: --allow-stale-ci / swarm-merge.sh --override-stale-ci.)" >&2
+                finish 1 stale-ci "ci-start=$CI_START paths=$(echo $STALE_PATHS | tr ' ' ,)"
+            fi
+        fi
+    fi
     out "PR #$PR: $N_PASS check(s) passed on ${HEAD:0:12}, none failed."
     finish 0 pass
 fi
