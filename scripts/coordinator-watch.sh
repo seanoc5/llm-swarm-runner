@@ -9462,6 +9462,29 @@ worker_pane_ctx_used() {
     esac
 }
 
+# worker_pane_agy_idle <window>
+#
+# (issue #1197) True (rc 0) only when this is an INTERACTIVE Antigravity
+# worker (WORKER_CMD=agy, WORKER_HEADLESS not 1) whose pane shows the agy TUI
+# at rest: a `>` composer prompt line AND the model footer
+# ("Gemini <name> · low|medium|high"). agy never renders Claude Code's
+# "ctx: N/N (N%)" statusline, so worker_pane_ctx_used() can never match it;
+# this is the structural "a real interactive TUI is on screen" proof that
+# maybe_worker_deliver_brief's no_ctx_parsed gate needs instead. A headless
+# run or a plain-stdout pane has neither marker, so it still fails closed.
+# Busy turns are rejected by the worker_pane_busy() check that runs before
+# the gate. Never fails loudly.
+worker_pane_agy_idle() {
+    local win="$1" clean
+    [ "${WORKER_CMD:-claude}" = "agy" ] || return 1
+    [ "${WORKER_HEADLESS:-0}" != "1" ] || return 1
+    clean="$(tmux capture-pane -t "$SESSION_NAME:$win.0" -p 2>/dev/null \
+        | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\x1b\][^\x07]*\x07//g; s/\r/\n/g' \
+        | LC_ALL=C grep -v '^[[:space:]]*$' | tail -n 8)" || return 1
+    printf '%s\n' "$clean" | LC_ALL=C grep -qE '^[[:space:]]*(│[[:space:]]*)?>' || return 1
+    printf '%s\n' "$clean" | LC_ALL=C grep -qE 'Gemini[^·]*·[[:space:]]*(minimal|low|medium|high)' || return 1
+}
+
 # worker_pane_ctx_window <window>
 #
 # Sibling of worker_pane_ctx_used() above, parsing the SAME rendered
@@ -10616,7 +10639,9 @@ maybe_worker_deliver_brief() {
     # WORKER_DELIVER_END_TIMEOUT_SECS wait and a false backoff — not outcome
     # corruption, since headless workers write done/*.json themselves the
     # normal way — but free to close outright).
-    if ! worker_pane_ctx_used "$win" >/dev/null 2>&1; then
+    # (issue #1197) Interactive agy workers never render that statusline;
+    # worker_pane_agy_idle() is their equivalent proof of a live idle TUI.
+    if ! worker_pane_ctx_used "$win" >/dev/null 2>&1 && ! worker_pane_agy_idle "$win"; then
         log_event worker.deliver.skip "issue=$issue reason=no_ctx_parsed"
         return 0
     fi

@@ -60,7 +60,7 @@ extract_fn() {
     local fn="$1"
     sed -n "/^${fn}() {/,/^}/p" "$WATCH" "$(dirname "${BASH_SOURCE[0]}")/../scripts/_pane-composer.sh"
 }
-for fn in worker_pane_state worker_pane_busy worker_pane_composer_text worker_deliver_busy_stall_clear worker_deliver_record_busy_stall worker_pane_ctx_used worker_pending_brief_path worker_pending_brief \
+for fn in worker_pane_state worker_pane_busy worker_pane_composer_text worker_deliver_busy_stall_clear worker_deliver_record_busy_stall worker_pane_ctx_used worker_pane_agy_idle worker_pending_brief_path worker_pending_brief \
           worker_current_task_terminal mtime_epoch ctime_epoch compact_last_pane_line compact_composer_marker_line compact_composer_clear \
           compact_confirm_submitted compact_retract_queued worker_deliver_record_failure \
           worker_deliver_record_success worker_deliver_detect_claim maybe_worker_deliver_brief log_event \
@@ -511,6 +511,32 @@ if grep -q 'worker.deliver.skip.*reason=no_ctx_parsed' "$EVENTS_LOG"; then got=s
 check "no interactive statusline on screen -> skipped as no_ctx_parsed (never touches a live headless run)" "skipped" "$got"
 if grep -q 'worker.deliver.attempt' "$EVENTS_LOG"; then got=attempted; else got=notattempted; fi
 check "no_ctx_parsed -> delivery never attempted" "notattempted" "$got"
+
+heading "Test 3c: interactive agy idle pane is NOT skipped as no_ctx_parsed (issue #1197)"
+tmux send-keys -t "$SESSION_NAME:$WIN" C-c
+sleep 0.2
+tmux send-keys -t "$SESSION_NAME:$WIN" "clear; printf '> \\n'; echo 'Gemini 4 Carbon · medium'; sleep 300" Enter
+check_eventually "agy-like pane -> cli" "cli" "worker_pane_state '$WIN'"
+: > "$EVENTS_LOG"
+WORKER_CMD=agy WORKER_HEADLESS=0 maybe_worker_deliver_brief "$WIN"
+if grep -q 'worker.deliver.skip.*reason=no_ctx_parsed' "$EVENTS_LOG"; then got=skipped; else got=notskipped; fi
+check "WORKER_CMD=agy idle TUI -> not skipped as no_ctx_parsed" "notskipped" "$got"
+: > "$EVENTS_LOG"
+WORKER_CMD=agy WORKER_HEADLESS=1 maybe_worker_deliver_brief "$WIN"
+if grep -q 'worker.deliver.skip.*reason=no_ctx_parsed' "$EVENTS_LOG"; then got=skipped; else got=notskipped; fi
+check "WORKER_HEADLESS=1 -> still skipped as no_ctx_parsed" "skipped" "$got"
+: > "$EVENTS_LOG"
+WORKER_CMD=claude WORKER_HEADLESS=0 maybe_worker_deliver_brief "$WIN"
+if grep -q 'worker.deliver.skip.*reason=no_ctx_parsed' "$EVENTS_LOG"; then got=skipped; else got=notskipped; fi
+check "WORKER_CMD=claude without statusline -> unchanged, skipped" "skipped" "$got"
+tmux send-keys -t "$SESSION_NAME:$WIN" C-c
+sleep 0.2
+tmux send-keys -t "$SESSION_NAME:$WIN" "clear; echo 'plain stdout'; sleep 300" Enter
+check_eventually "plain pane -> cli" "cli" "worker_pane_state '$WIN'"
+: > "$EVENTS_LOG"
+WORKER_CMD=agy WORKER_HEADLESS=0 maybe_worker_deliver_brief "$WIN"
+if grep -q 'worker.deliver.skip.*reason=no_ctx_parsed' "$EVENTS_LOG"; then got=skipped; else got=notskipped; fi
+check "agy env but plain non-TUI pane -> skipped" "skipped" "$got"
 
 # Restore the idle-with-statusline pane for the tests that follow.
 tmux send-keys -t "$SESSION_NAME:$WIN" C-c
