@@ -274,7 +274,6 @@ drop_pending_marker() {
 # `gh.unavailable reason=...` line so coordinator-watch.sh's dispatch_retry_pass
 # keeps a queued retry instead of dropping it. "Could not resolve to an Issue"
 # (not found) deliberately does not match.
-GH_ERR_FILE="$(mktemp -t provision-gh-err-XXXXXX)"
 gh_unavailable_line() {
     local why=""
     if grep -qiE 'rate limit|secondary rate|abuse detection' "$1" 2>/dev/null; then why=rate_limit
@@ -317,6 +316,9 @@ on_exit() {
     fi
     return "$rc"
 }
+# Created on the line right before the trap that removes it: nothing can exit
+# between the two and leave the temp file behind (#1323).
+GH_ERR_FILE="$(mktemp -t provision-gh-err-XXXXXX)"
 trap on_exit EXIT
 
 # refuse_cap <reason> <message> <hint> [k=v ...]  -> exit 3

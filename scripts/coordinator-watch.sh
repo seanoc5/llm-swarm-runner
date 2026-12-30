@@ -2233,6 +2233,7 @@ CONFIG  (precedence: shell env > <project>/.swarm/.env > <sandbox>/.env.example)
     WATCH_IDLE_CAPACITY_REPEAT_SECS 21600  no repeat idle-capacity note for an unchanged issue set within this window
     WATCH_IDLE_CAPACITY_RETEST_SECS 3600  with zero live workers, note again after this long even if the issue set is unchanged (#1156; 0=off)
     WATCH_DISPATCH_RETRY_TTL_SECS 1200  a spawn_stagger/host_load refusal queued by provision-worker.sh is retried this long, then dropped (#1156; 0=off)
+    WATCH_DISPATCH_RETRY_GH_TTL_SECS 5400  same, but once the latest retry found GitHub unreachable or its API limit used up (gh_unavailable, #1323); the limit resets hourly, so this outlasts it; counted from first queue; 0=use the TTL above
     WATCH_CAPACITY_POLL_SECS 60   tick of the loop running both checks above
 
 DEFAULT WAKE_PROMPT (top-up mode)
@@ -3845,6 +3846,8 @@ HOST_LOAD_REFUSED_FILE="$PROJECT_DIR/.swarm/host-load-refused"
 # issue #1156: provision-worker.sh queues spawn_stagger/host_load refusals here, one "<epoch> <reason>" file per issue.
 DISPATCH_RETRY_DIR="$PROJECT_DIR/.swarm/dispatch-retry"
 WATCH_DISPATCH_RETRY_TTL_SECS="${WATCH_DISPATCH_RETRY_TTL_SECS:-1200}"
+# issue #1323: a marker whose reason is gh_unavailable lives this long (from first queue), since GitHub's API limit resets hourly.
+WATCH_DISPATCH_RETRY_GH_TTL_SECS="${WATCH_DISPATCH_RETRY_GH_TTL_SECS:-5400}"
 WATCH_DISPATCH_RETRY_LOAD_GAP_SECS="${WATCH_DISPATCH_RETRY_LOAD_GAP_SECS:-300}"
 # issue #729: ready_sweep_pass (timer-loop process) drops one file per new ci_failing
 # note here; ci_failing_ring_pass (run_capacity_wake_loop process) rings for them.
@@ -13727,7 +13730,8 @@ host_load_wake_pass() {
 # it; exit 3 for the same short wait keeps it; exit 2 with a gh.unavailable
 # line (GitHub unreachable or API limit used up, #1323) keeps it, spaced like host_load; any other outcome drops it and is
 # logged (the issue is visible to idle_capacity again, since a refusal discards
-# its fresh worktree). Markers expire after WATCH_DISPATCH_RETRY_TTL_SECS, and
+# its fresh worktree). Markers expire after WATCH_DISPATCH_RETRY_TTL_SECS (gh_unavailable
+# ones after WATCH_DISPATCH_RETRY_GH_TTL_SECS, both counted from first queue), and
 # host_load and gh_unavailable retries are spaced WATCH_DISPATCH_RETRY_LOAD_GAP_SECS apart.
 # Silent while parked or paused (markers kept for when that lifts).
 dispatch_retry_pass() {
@@ -13735,7 +13739,7 @@ dispatch_retry_pass() {
     [ "$WATCH_DISPATCH_RETRY_TTL_SECS" -gt 0 ] || return 0
     [ -e "$SWARM_PARKED_FILE" ] && return 0
     dispatch_pause_active && return 0
-    local f issue ts reason last now out rc slots wins
+    local f issue ts reason last now out rc slots wins ttl
     now=$(date +%s)
     for f in "$DISPATCH_RETRY_DIR"/*; do
         [ -f "$f" ] || continue
@@ -13744,7 +13748,9 @@ dispatch_retry_pass() {
         read -r ts reason last < "$f" 2>/dev/null || continue
         [[ "$ts" =~ ^[0-9]+$ ]] || { rm -f "$f"; continue; }
         [[ "${last:-}" =~ ^[0-9]+$ ]] || last=0
-        if [ $((now - ts)) -ge "$WATCH_DISPATCH_RETRY_TTL_SECS" ]; then
+        ttl="$WATCH_DISPATCH_RETRY_TTL_SECS"
+        if [ "$reason" = gh_unavailable ] && [ "${WATCH_DISPATCH_RETRY_GH_TTL_SECS:-0}" -gt "$ttl" ]; then ttl="$WATCH_DISPATCH_RETRY_GH_TTL_SECS"; fi
+        if [ $((now - ts)) -ge "$ttl" ]; then
             rm -f "$f"; log_event dispatch.retry_expired "issue=$issue reason=$reason"; continue
         fi
         wins="$(tmux list-windows -t "$SESSION_NAME" -F '#{window_name}' 2>/dev/null || true)"

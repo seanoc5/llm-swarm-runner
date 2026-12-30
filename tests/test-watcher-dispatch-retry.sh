@@ -44,7 +44,7 @@ check "an admitted spawn clears its marker" "yes" "$got"
 eval "$(sed -n '/^dispatch_retry_pass() {/,/^}/p' "$ROOT/scripts/coordinator-watch.sh")"
 declare -F dispatch_retry_pass >/dev/null || red "could not extract dispatch_retry_pass"
 DISPATCH_RETRY_DIR="$PROJECT_DIR/.swarm/dispatch-retry"
-WATCH_DISPATCH_RETRY_TTL_SECS=1200; WATCH_DISPATCH_RETRY_LOAD_GAP_SECS=300
+WATCH_DISPATCH_RETRY_TTL_SECS=1200; WATCH_DISPATCH_RETRY_LOAD_GAP_SECS=300; WATCH_DISPATCH_RETRY_GH_TTL_SECS=5400
 SWARM_PARKED_FILE="$PROJECT_DIR/.swarm/parked"; SESSION_NAME=llm-proj; DRY_RUN=0
 EV="$T/events"; : > "$EV"; log_event() { echo "$*" >> "$EV"; }
 dispatch_pause_active() { return 1; }
@@ -81,8 +81,24 @@ run_pass
 check "...and the next tick waits for the gap" "0" "$(calls)"
 RC=0; OUT=""; echo "$(cut -d' ' -f1 "$DISPATCH_RETRY_DIR/77") gh_unavailable $(( $(date +%s) - 400 ))" > "$DISPATCH_RETRY_DIR/77"; run_pass
 check "...after the gap gh works: worker started, marker removed" "1:no" "$(calls):$(has 77)"
+# #1323: a gh_unavailable marker outlives the short TTL (the API limit resets hourly), up to the GH TTL from first queue
+reset; marker 77 gh_unavailable "$(( $(date +%s) - 1300 ))"; RC=2; OUT="gh.unavailable reason=rate_limit"; run_pass
+check "gh_unavailable at 1300s (past the short TTL): retried and kept" "1:yes" "$(calls):$(has 77)"
+T0=$(( $(date +%s) - 3700 )); reset; marker 77 gh_unavailable "$T0"; RC=2; OUT="gh.unavailable reason=rate_limit"; run_pass
+check "gh_unavailable at 3700s (past the hourly reset): retried and kept" "1:yes" "$(calls):$(has 77)"
+check "...first-queued time survived the retry" "$T0" "$(cut -d' ' -f1 "$DISPATCH_RETRY_DIR/77")"
+reset; marker 77 gh_unavailable "$(( $(date +%s) - 5500 ))"; RC=2; OUT="gh.unavailable reason=rate_limit"; run_pass
+check "gh_unavailable past the GH TTL: not retried, marker expired" "0:no" "$(calls):$(has 77)"
+reset; marker 77 gh_unavailable "$(( $(date +%s) - 1300 ))"; WATCH_DISPATCH_RETRY_GH_TTL_SECS=0; RC=2; OUT="gh.unavailable reason=rate_limit"; run_pass; WATCH_DISPATCH_RETRY_GH_TTL_SECS=5400
+check "GH TTL 0: gh_unavailable falls back to the short TTL" "0:no" "$(calls):$(has 77)"
+T0=$(( $(date +%s) - 1190 )); reset; marker 77 spawn_stagger "$T0"; RC=2; OUT="gh.unavailable reason=rate_limit"; run_pass
+check "late first retry (spawn_stagger, 1190s old): becomes gh_unavailable, kept" "yes:gh_unavailable" "$(has 77):$(cut -d" " -f2 "$DISPATCH_RETRY_DIR/77")"
+check "...with the original first-queued time" "$T0" "$(cut -d' ' -f1 "$DISPATCH_RETRY_DIR/77")"
+echo "$(( T0 - 110 )) gh_unavailable $(( $(date +%s) - 400 ))" > "$DISPATCH_RETRY_DIR/77"
+RC=2; run_pass
+check "...and still retried at 1300s total age" "1:yes" "$(calls):$(has 77)"
 reset; marker 77 spawn_stagger "$(( $(date +%s) - 1300 ))"; RC=2; OUT="gh.unavailable reason=rate_limit"; run_pass
-check "gh unavailable but past the TTL: marker still expires" "0:no" "$(calls):$(has 77)"
+check "a spawn_stagger marker past the short TTL still expires (no gh_unavailable yet)" "0:no" "$(calls):$(has 77)"
 reset; marker 77 spawn_stagger; RC=2; OUT="GraphQL: Could not resolve to an Issue with the number of 77."; run_pass
 check "issue not found (exit 2, no gh.unavailable): marker dropped" "no" "$(has 77)"
 reset; marker 77 spawn_stagger; RC=2; run_pass
