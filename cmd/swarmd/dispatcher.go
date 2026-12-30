@@ -50,6 +50,11 @@ type Dispatcher struct {
 	VerifyRunner       verify.CmdRunner // optional override for tests
 	SkipPush           bool             // test-only flag to skip remote git push
 	Now                func() time.Time
+	// ConfirmOpen, when set, is asked right before a worker starts whether the issue is
+	// still open on GitHub (incremental syncs cannot see closures). An error or false
+	// aborts the launch (issue #1310). Manual runs ask it before admission so the caller
+	// hears the refusal; background launches ask it once per real launch, in the worker.
+	ConfirmOpen func(ctx context.Context, rc *config.RepoConfig, iss store.Issue) (bool, error)
 
 	mu           sync.Mutex
 	activeWeight float64
@@ -58,7 +63,14 @@ type Dispatcher struct {
 	runningKeys  map[string]bool
 	lastSpawnAt  time.Time
 	wg           sync.WaitGroup
+
+	// confirmSkipUntil holds background launches whose ConfirmOpen errored; they are
+	// skipped until the stored time so one bad issue cannot hog the spawn stagger slot.
+	confirmSkipUntil map[string]time.Time
 }
+
+// confirmErrorSkip is how long a background launch is skipped after ConfirmOpen errors.
+const confirmErrorSkip = 15 * time.Minute
 
 func NewDispatcher(
 	st *store.Store,
@@ -82,6 +94,7 @@ func NewDispatcher(
 		Now:                func() time.Time { return time.Now() },
 		activeByRepo:       make(map[string]int),
 		runningKeys:        make(map[string]bool),
+		confirmSkipUntil:   make(map[string]time.Time),
 	}
 }
 
@@ -209,10 +222,34 @@ func (d *Dispatcher) dispatch(
 	}
 
 	key := fmt.Sprintf("%s#%d", rc.Repo, iss.Number)
+
+	// A manual run must tell the caller when the issue is closed or unconfirmable, so ask
+	// before admission (outside d.mu; it is a network call) and not again in the worker.
+	confirmed := false
+	if manual && d.ConfirmOpen != nil {
+		open, err := d.ConfirmOpen(ctx, rc, iss)
+		if err != nil {
+			return false, fmt.Sprintf("cannot_confirm_issue_open: %v", err)
+		}
+		if !open {
+			return false, "issue_closed_on_github"
+		}
+		confirmed = true
+	}
+
 	d.mu.Lock()
 	if d.runningKeys[key] {
 		d.mu.Unlock()
 		return false, "already_running"
+	}
+	if !manual {
+		if until, found := d.confirmSkipUntil[key]; found {
+			if now.Before(until) {
+				d.mu.Unlock()
+				return false, "confirm_open_failed_recently"
+			}
+			delete(d.confirmSkipUntil, key)
+		}
 	}
 	apiKey, usesOAuth, authOK, authReason := d.resolveAuthLocked(manual)
 	if !authOK {
@@ -253,7 +290,7 @@ func (d *Dispatcher) dispatch(
 	d.wg.Add(1)
 	d.mu.Unlock()
 
-	go d.runWorker(ctx, rc, iss, key, apiKey, usesOAuth)
+	go d.runWorker(ctx, rc, iss, key, apiKey, usesOAuth, confirmed)
 	return true, ""
 }
 
@@ -274,8 +311,26 @@ func (d *Dispatcher) release(rc *config.RepoConfig, key string, usesOAuth bool) 
 	d.wg.Done()
 }
 
-func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss store.Issue, key string, apiKey string, usesOAuth bool) {
+func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss store.Issue, key string, apiKey string, usesOAuth bool, confirmed bool) {
 	defer d.release(rc, key, usesOAuth)
+
+	if d.ConfirmOpen != nil && !confirmed {
+		open, err := d.ConfirmOpen(ctx, rc, iss)
+		if err != nil {
+			log.Printf("[%s] worker not started: cannot confirm issue is open (skipping for %s): %v", key, confirmErrorSkip, err)
+			d.mu.Lock()
+			if d.confirmSkipUntil == nil {
+				d.confirmSkipUntil = make(map[string]time.Time)
+			}
+			d.confirmSkipUntil[key] = d.Now().Add(confirmErrorSkip)
+			d.mu.Unlock()
+			return
+		}
+		if !open {
+			log.Printf("[%s] worker not started: issue is closed on GitHub", key)
+			return
+		}
+	}
 
 	runID := ulid.New()
 	repoShort := rc.Repo

@@ -1014,6 +1014,16 @@ function renderRuns(runs, projectCount) {
     rows + '</tbody></table></div>');
 }
 
+// "read N of M" for issues and PRs; flags incremental reads and a hit page cap.
+function fmtReadCoverage(sync) {
+  if (!sync) return '<span class="muted">-</span>';
+  let out = 'issues ' + sync.issues_read + ' of ' + sync.issues_total +
+    ', PRs ' + sync.prs_read + ' of ' + sync.prs_total;
+  if (sync.capped) out += ' <span class="pill warn">page cap hit</span>';
+  else if (!sync.full_read) out += ' <span class="muted">(incremental)</span>';
+  return out;
+}
+
 function renderProjects(projects) {
   const list = projects || [];
   if (list.length === 0) {
@@ -1025,11 +1035,14 @@ function renderProjects(projects) {
       '<td><code>' + esc(p.id) + '</code>' + (p.slug ? ' <span class="muted">(' + esc(p.slug) + ')</span>' : '') + '</td>' +
       '<td><span class="pill ' + (p.paused ? 'warn">paused' : 'ok">active') + '</span></td>' +
       '<td>' + fmtRelative(p.last_synced_at) + '</td>' +
+      '<td>' + fmtReadCoverage(p.sync) + '</td>' +
+      '<td><button type="button" class="btn" data-action="sync" data-project="' + esc(p.id) + '"' +
+        ' title="Force a full read of all open issues and PRs on the next tick">Sync now</button></td>' +
     '</tr>'
   ).join('');
 
   swapHTML('projects',
-    '<div class="table-wrap"><table><thead><tr><th>Project</th><th>Status</th><th>Last Sync</th></tr></thead><tbody>' +
+    '<div class="table-wrap"><table><thead><tr><th>Project</th><th>Status</th><th>Last Sync</th><th>Read</th><th></th></tr></thead><tbody>' +
     rows + '</tbody></table></div>');
 }
 
@@ -1104,6 +1117,27 @@ async function runIssue(btn) {
   }
 }
 
+async function syncNow(btn) {
+  const project = btn.dataset.project;
+  btn.disabled = true;
+  btn.setAttribute('aria-busy', 'true');
+  try {
+    const r = await fetch('/v1/projects/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project })
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) { alert('Refused: ' + (data.error || r.status)); return; }
+    btn.textContent = 'Queued';
+  } catch (err) {
+    alert('Request failed: ' + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.removeAttribute('aria-busy');
+  }
+}
+
 async function tailRun(project, issue, silent) {
   selectedRun = { project, issue: String(issue) };
   const titleEl = document.getElementById('log-title');
@@ -1129,6 +1163,7 @@ document.addEventListener('click', ev => {
   const act = btn.dataset.action;
   if (act === 'resolve') resolveDecision(btn);
   else if (act === 'run') runIssue(btn);
+  else if (act === 'sync') syncNow(btn);
   else if (act === 'tail') {
     tailRun(btn.dataset.project, btn.dataset.issue, false).then(() => {
       renderRuns(latestRuns, lastProjectCount);
