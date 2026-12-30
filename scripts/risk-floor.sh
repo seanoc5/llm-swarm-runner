@@ -33,6 +33,10 @@
 #   sensitive   a changed path matches RISK_FLOOR_SENSITIVE_RE (default: build
 #               files, Dockerfiles, CI workflows, compose files, auth/security
 #               config classes)
+#   guardrails  a changed path matches a `floor-high:` line in
+#               scripts/protected-paths.txt (the merge guardrails' own switches,
+#               e.g. .swarm/config.yml): raises the floor to HIGH, so a 🟡 PR is
+#               bumped too and --auto-medium refuses it (#1327).
 #   lines       additions + deletions exceed RISK_FLOOR_MAX_LINES (default 300)
 #   tests       a test file (RISK_FLOOR_TEST_RE) is deleted, or a line matching
 #               RISK_FLOOR_SKIP_RE (@Disabled, skip(), xit() …) is added to one
@@ -46,7 +50,7 @@
 #   RISK_FLOOR_MAX_LINES, RISK_FLOOR_MIGRATION_RE, RISK_FLOOR_SENSITIVE_RE,
 #   RISK_FLOOR_TEST_RE, RISK_FLOOR_SKIP_RE, RISK_FLOOR_BRIEF, and
 #   RISK_FLOOR_DISABLE — space/comma list of rule names to turn off
-#   (migrations sensitive lines tests scope).
+#   (migrations sensitive guardrails lines tests scope).
 #
 # GH_REPO=<owner/name> points it at another repo (used by
 # risk-floor-dryrun.sh); otherwise gh resolves the repo from the cwd.
@@ -78,7 +82,7 @@ PROJECT_DIR="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 MAX_LINES="${RISK_FLOOR_MAX_LINES:-300}"
 case "$MAX_LINES" in ''|*[!0-9]*) echo "ERROR: RISK_FLOOR_MAX_LINES must be a number, got '$MAX_LINES'" >&2; exit 1 ;; esac
 MIGRATION_RE="${RISK_FLOOR_MIGRATION_RE:-(^|/)db/migration/|(^|/)alembic/versions/|(^|/)migrations/[^/]+\.(sql|py)$}"
-SENSITIVE_RE="${RISK_FLOOR_SENSITIVE_RE:-(^|/)(build|settings)\.gradle(\.kts)?$|(^|/)pyproject\.toml$|(^|/)pom\.xml$|(^|/)Dockerfile(\.[A-Za-z0-9_-]+)?$|(^|/)docker-compose[^/]*\.ya?ml$|(^|/)\.github/workflows/|(^|/)[A-Za-z]*(Security|Auth)[A-Za-z]*(Config|Configuration|Filter)[A-Za-z]*\.(kt|java|py|ts)$}"
+SENSITIVE_RE="${RISK_FLOOR_SENSITIVE_RE:-(^|/)(build|settings)\.gradle(\.kts)?$|(^|/)pyproject\.toml$|(^|/)pom\.xml$|(^|/)Dockerfile(\.[A-Za-z0-9_-]+)?$|(^|/)docker-compose[^/]*\.ya?ml$|(^|/)\.github/workflows/|(^|/)\.swarm/config\.ya?ml$|(^|/)[A-Za-z]*(Security|Auth)[A-Za-z]*(Config|Configuration|Filter)[A-Za-z]*\.(kt|java|py|ts)$}"
 TEST_RE="${RISK_FLOOR_TEST_RE:-(^|/)(tests?|__tests__|spec)/|(^|/)src/test/|[Tt]ests?[A-Za-z]*\.(kt|java|py|ts|js|sh)$|_test\.(go|py)$|\.(test|spec)\.(ts|tsx|js)$}"
 SKIP_RE="${RISK_FLOOR_SKIP_RE:-@Disabled|@Ignore|@pytest\.mark\.skip|pytest\.skip\(|@unittest\.skip|(it|test|describe)\.skip\(|(^|[^A-Za-z])x(it|describe)\(|t\.Skip\(|@Test\(enabled *= *false}"
 _dis="${RISK_FLOOR_DISABLE:-}"; DISABLE=" ${_dis//,/ } "
@@ -111,6 +115,15 @@ fi
 if rule_on sensitive; then
     HITS="$(cut -f1 <<<"$FILES_TSV" | grep -E -- "$SENSITIVE_RE" || true)"
     [ -z "$HITS" ] || raise medium "rule: sensitive — touches build, CI, container or auth/security config ($(join_first <<<"$HITS"))"
+fi
+if rule_on guardrails; then
+    GUARD_FILE="${PROTECTED_PATHS_FILE:-$SCRIPT_DIR/protected-paths.txt}"
+    [ -r "$GUARD_FILE" ] || { echo "ERROR: protected-paths file not readable: $GUARD_FILE" >&2; exit 1; }
+    while IFS= read -r re; do
+        [ -n "$re" ] || continue
+        HITS="$(cut -f1 <<<"$FILES_TSV" | grep -E -i -- "$re" || true)"
+        [ -z "$HITS" ] || raise high "rule: guardrails — edits the merge guardrails' own switches, so only the operator merges it ($(join_first <<<"$HITS"))"
+    done < <(sed -nE 's/^floor-high:[[:space:]]*(.+)$/\1/p' "$GUARD_FILE")
 fi
 if rule_on lines; then
     TOTAL="$(awk -F'\t' '{n+=$3+$4} END{print n+0}' <<<"$FILES_TSV")"
