@@ -9481,6 +9481,9 @@ worker_pane_agy_idle() {
     clean="$(tmux capture-pane -t "$SESSION_NAME:$win.0" -p 2>/dev/null \
         | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\x1b\][^\x07]*\x07//g; s/\r/\n/g' \
         | LC_ALL=C grep -v '^[[:space:]]*$' | tail -n 8)" || return 1
+    # "esc to cancel" is agy's busy hint (and shows while a slash menu is
+    # open): never idle. Live idle screens show "? for shortcuts" instead.
+    ! printf '%s\n' "$clean" | LC_ALL=C grep -qE 'esc to cancel' || return 1
     printf '%s\n' "$clean" | LC_ALL=C grep -qE '^[[:space:]]*(│[[:space:]]*)?>' || return 1
     printf '%s\n' "$clean" | LC_ALL=C grep -qE 'Gemini[^·]*·[[:space:]]*(minimal|low|medium|high)' || return 1
 }

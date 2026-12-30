@@ -1,0 +1,5 @@
+> /quit
+────────────────────────────────────────────────────────────────
+> /exit (quit)                              Exit the CLI
+                     ↑/↓ Navigate · enter Select · tab Complete
+esc to cancel                                        Gemini 4 Neon · high
