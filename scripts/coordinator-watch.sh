@@ -6752,7 +6752,7 @@ sibling_back_restart_scan() {
     local -A latest=()
     while IFS= read -r f; do
         [ -f "$f" ] || continue
-        dir="$(sed -n 's/^swarm-fields: //p' "$f" | tail -n 1 | jq -r '.dir // empty' 2>/dev/null)"
+        dir="$(sed -n 's/^swarm-fields: //p' "$f" | tail -n 1 | jq -r '.dir // empty' 2>/dev/null)" || dir=""
         [ -n "$dir" ] || dir="$(sed -n 's/.*sibling project \(\/[^ ]*\) is not running.*/\1/p' "$f" | tail -n 1)"
         [ -n "$dir" ] || continue
         # Sorted by file name (UTC timestamp), not path, so processed/ notes don't all outrank inbox ones; the last per dir wins.
@@ -7746,7 +7746,7 @@ maybe_run_check() {
     brief=$(find "$wt_dir/.swarm/tasks/processing" "$wt_dir/.swarm/tasks/done" \
                 -maxdepth 1 -name "${task_id}*.md" 2>/dev/null | sed -n 1p)
     if [ -n "$brief" ]; then
-        check_cmd=$(sed -n 's/.*<!-- SWARM_CHECK: \(.*\) -->.*/\1/p' "$brief" | sed -n 1p)
+        check_cmd=$(sed -n 's/.*<!-- SWARM_CHECK: \(.*\) -->.*/\1/p' "$brief" 2>/dev/null | sed -n 1p) || check_cmd=""
     fi
     if [ -z "$check_cmd" ] && [ -r "$wt_dir/.swarm/check.sh" ]; then
         check_cmd="bash .swarm/check.sh"
@@ -12158,7 +12158,7 @@ coord_composer_blocked_note_dirty() {
         return 0
     fi
     grep -q '^alerted=' "$COORD_WAKE_BLOCKED_FILE" 2>/dev/null && return 0
-    since="$(sed -n 's/^since=//p;T;q' "$COORD_WAKE_BLOCKED_FILE" 2>/dev/null)"
+    since="$(sed -n 's/^since=//p;T;q' "$COORD_WAKE_BLOCKED_FILE" 2>/dev/null)" || since=""
     [[ "$since" =~ ^[0-9]+$ ]] || since="$now"
     held=$((now - since))
     [ "$held" -ge "$COMPOSER_DIRTY_ALERT_SECS" ] || return 0
@@ -12697,6 +12697,15 @@ on_message() {
     issue=$(msg_issue "$path")
     log_event worker.message "issue=$issue path=$path"
 
+    # issue #1309: the coordinator (or a worker) may archive the message to
+    # outbox/processed/ between the watcher event and this read. Skip it with a
+    # logged reason; the reads below also tolerate a vanish mid-handler (set -e
+    # would otherwise kill the watcher with the sed/awk exit status 2).
+    if [ ! -f "$path" ]; then
+        log_event worker.message.skip "issue=$issue reason=archived_before_read path=$path"
+        return 0
+    fi
+
     # Default prompt is built per-event so it can name the triggering file,
     # but it always instructs a full outbox scan — that's what makes the
     # debounce below safe (coalesced messages surface on the next wake) and
@@ -12713,10 +12722,10 @@ on_message() {
     else
         local ob_kind ob_body ob_tid ob_hdr
         ob_kind=""; ob_tid=""
-        ob_hdr="$(sed -n '1,10p' "$path" 2>/dev/null)"
+        ob_hdr="$(sed -n '1,10p' "$path" 2>/dev/null)" || ob_hdr=""
         [[ "$ob_hdr" =~ (^|$'\n')kind:[[:space:]]*([A-Za-z_-]+) ]] && ob_kind="${BASH_REMATCH[2]}"
         [[ "$ob_hdr" =~ (^|$'\n')task_id:[[:space:]]*([^[:space:]]+) ]] && ob_tid="${BASH_REMATCH[2]}"
-        ob_body="$(awk 'NR==1 && /^---$/ {fm=1; next} fm && /^---$/ {fm=0; next} !fm' "$path" 2>/dev/null)"
+        ob_body="$(awk 'NR==1 && /^---$/ {fm=1; next} fm && /^---$/ {fm=0; next} !fm' "$path" 2>/dev/null)" || ob_body=""
         ob_body="${ob_body:0:2000}"
         if coord_inbox_write outbox "$(printf '%s\n\nTriggering message: %s\n' "$wake_prompt" "$path")" \
             "$(coord_meta issue="$issue" outboxKind="$ob_kind" taskId="$ob_tid" outboxBody="$ob_body" outboxPath="$path")"; then
