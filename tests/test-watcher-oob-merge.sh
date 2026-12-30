@@ -86,6 +86,17 @@ stop_watcher() {
     unset WATCH_PID
 }
 reset() { : > "$EVENTS_LOG"; rm -rf "$INBOX_DIR" "$PROJECT_DIR/.swarm/needs-you.jsonl" "$PROJECT_DIR/.swarm/needs-you.md"; : > "$GH_CALL_LOG"; : > "$LIST_LOG"; : > "$WORKER_PRS"; }
+# wait_until <secs> <shell condition>: poll every 0.2s; true as soon as the condition holds.
+# A generous limit only costs time when the machine is slow; a fast run returns at once.
+wait_until() {
+    local limit=$(( $1 * 5 )) i=0
+    while [ "$i" -lt "$limit" ]; do
+        eval "$2" && return 0
+        sleep 0.2; i=$((i + 1))
+    done
+    return 1
+}
+cursors() { grep -o 'merged:>=[0-9TZ:-]*' "$LIST_LOG" | sort -u | grep -c .; }
 notes() { find "$INBOX_DIR" -maxdepth 1 -name '*-oob_merge-*.md' -type f 2>/dev/null; }
 
 heading "Test 1: merges through the scripts are silent, an outside merge alerts once"
@@ -102,7 +113,8 @@ reset
 printf '2026-12-29T00:00:00Z  merge.done      pr=501 issue=none mode=operator\n' > "$EVENTS_LOG"
 echo 503 > "$WORKER_PRS"   # worker-merge.sh audit comment on PR 503
 start_watcher
-sleep 4   # several ticks over the same static fixture
+wait_until 30 '[ "$(notes | grep -c .)" -ge 2 ]'
+sleep 3   # negative: further ticks over the same static fixture must add no duplicate
 stop_watcher
 
 [ "$(notes | grep -c .)" = "2" ] || red "expected one oob_merge note each for PR 502 and 506 over several ticks, got $(notes | grep -c .). Log:
@@ -131,7 +143,8 @@ heading "Test 2: WATCH_OOB_MERGE_ALERT=0 neither queries gh nor alerts"
 reset
 row 602 master "$OLD" some-agent > "$PR_FIXTURE"
 start_watcher WATCH_OOB_MERGE_ALERT=0
-sleep 3
+wait_until 30 'grep -q watch.start "$EVENTS_LOG"'
+sleep 3   # negative: nothing may happen
 stop_watcher
 grep -q "watch.start" "$EVENTS_LOG" || red "watcher did not start (test would be vacuous): $(cat "$TEST_DIR/watch.log")"
 [ -z "$(notes)" ] || red "alert fired with the knob off"
@@ -144,12 +157,12 @@ reset
 cp "$TEST_DIR/bin/gh" "$TEST_DIR/gh.good"
 printf '#!/usr/bin/env bash\nexit 1\n' > "$TEST_DIR/bin/gh"
 start_watcher
-sleep 2
+wait_until 30 'grep -q "oob_merge.error reason=gh_pr_list_failed" "$EVENTS_LOG"'
 grep -q 'oob_merge.error reason=gh_pr_list_failed' "$EVENTS_LOG" || red "gh failure not logged"
 [ -z "$(notes)" ] || red "alert fired on gh failure"
 cp "$TEST_DIR/gh.good" "$TEST_DIR/bin/gh"; chmod +x "$TEST_DIR/bin/gh"
 row 702 master "$OLD" some-agent > "$PR_FIXTURE"
-sleep 3
+wait_until 30 '[ "$(notes | grep -c .)" -ge 1 ]'
 stop_watcher
 [ "$(notes | grep -c .)" = "1" ] || red "did not recover after gh failure"
 green "gh failure logged, then recovered"
@@ -165,14 +178,16 @@ else
     # Zero overlap lets the cursor move within seconds (it is otherwise clamped
     # at the boot time for the first ~30s), so "held" is a real assertion.
     start_watcher ACTIVITY_POLL_OVERLAP_SECS=0
-    sleep 5
+    # Wait for the failure to be reported and for a second pass to have queried.
+    wait_until 30 'grep -q "failed to write coord-inbox oob_merge entry for PR #802" "$TEST_DIR/watch.log" && [ "$(grep -c . "$LIST_LOG")" -ge 2 ]'
     [ -z "$(notes)" ] || red "note landed although the inbox was read-only"
     grep -q 'failed to write coord-inbox oob_merge entry for PR #802' "$TEST_DIR/watch.log" || red "failed write not reported: $(cat "$TEST_DIR/watch.log")"
     SINCES="$(grep -o 'merged:>=[0-9TZ:-]*' "$LIST_LOG" | sort -u)"
     [ "$(printf '%s\n' "$SINCES" | grep -c .)" = "1" ] || red "cursor moved despite the failed alert; queried since: $SINCES"
     green "cursor held at one value across failed passes ($SINCES)"
     chmod 755 "$INBOX_DIR"
-    sleep 3
+    # One pass sends the alert and moves the cursor; the next is the first to query with it.
+    wait_until 30 '[ "$(notes | grep -c .)" -ge 1 ] && [ "$(cursors)" -gt 1 ]'
     stop_watcher
     [ "$(notes | grep -c .)" = "1" ] || red "alert did not arrive once the inbox recovered"
     [ "$(grep -o 'merged:>=[0-9TZ:-]*' "$LIST_LOG" | sort -u | grep -c .)" -gt 1 ] || red "cursor never advanced after recovery"
@@ -185,7 +200,8 @@ reset
 { row 902 master "$OLD" operator-bot; row 903 master "$OLD" operator-bot; } > "$PR_FIXTURE"
 printf '2026-12-29T00:00:00Z  merge.done      pr=902 issue=none mode=operator\n2026-12-29T00:00:01Z  merge.done      pr=903 issue=none mode=operator\n' > "$EVENTS_LOG"
 start_watcher
-sleep 4
+wait_until 30 'grep -q "^pr list" "$GH_CALL_LOG"'
+sleep 3   # negative: later passes must not read comments or alert
 stop_watcher
 grep -q '^pr list' "$GH_CALL_LOG" || red "pass never ran (test would be vacuous)"
 grep -q '^pr view' "$GH_CALL_LOG" && red "comments were read for merges with a merge.done event: $(cat "$GH_CALL_LOG")"
