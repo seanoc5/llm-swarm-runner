@@ -138,7 +138,7 @@ agy_credit_pass() {
     if [ "$in_ep" = 1 ] && ! agy_credit_pause_active; then
         log_event agy.credit.episode_end "reason=pause_gone issues=$ep_issues"
         agy_credit_clear_flags "$ep_issues"
-        rm -f "$episode" "$probe_stamp" 2>/dev/null || true
+        [ "${DRY_RUN:-0}" = "1" ] || rm -f "$episode" "$probe_stamp" 2>/dev/null || true
         in_ep=0 ep_issues=""
     fi
 
@@ -167,18 +167,20 @@ agy_credit_pass() {
             grep -q "^$saved_issue " <<<"$new_state" || new_state="${new_state}${saved_issue} ${saved_cid} ${saved_n}"$'\n'
         done < "$state"
     fi
-    [ -z "$new_state" ] || printf '%s' "$new_state" > "$state" 2>/dev/null || true
+    # DRY_RUN=1 records nothing (state, episode, probe stamp): a real watcher started
+    # later must still see the 402 as new.
+    [ "${DRY_RUN:-0}" = "1" ] || [ -z "$new_state" ] || printf '%s' "$new_state" > "$state" 2>/dev/null || true
 
     if [ -n "$hits" ]; then
         agy_credit_pause_write "$pause_secs"
         if [ "$in_ep" = 0 ]; then
-            printf '%s %s\n' "$now" "$hits" > "$episode" 2>/dev/null || true
+            [ "${DRY_RUN:-0}" = "1" ] || printf '%s %s\n' "$now" "$hits" > "$episode" 2>/dev/null || true
             log_event agy.credit.depleted "issues=$hits"
             agy_credit_set_flags "$hits"
             agy_credit_note "$hits"
         else
             ep_issues="$(printf '%s,%s\n' "$ep_issues" "$hits" | tr ',' '\n' | sort -nu | paste -sd, -)"
-            printf '%s %s\n' "$ep_start" "$ep_issues" > "$episode" 2>/dev/null || true
+            [ "${DRY_RUN:-0}" = "1" ] || printf '%s %s\n' "$ep_start" "$ep_issues" > "$episode" 2>/dev/null || true
             log_event agy.credit.more_hits "issues=$hits episode_issues=$ep_issues"
             agy_credit_set_flags "$hits"
         fi
@@ -187,6 +189,7 @@ agy_credit_pass() {
 
     # Episode running, nothing new: probe for recovery.
     [ "$in_ep" = 1 ] || return 0
+    [ "${DRY_RUN:-0}" != "1" ] || return 0   # a dry run never probes or stamps
     local last=0 rc
     [ -f "$probe_stamp" ] && read -r last < "$probe_stamp" 2>/dev/null
     [[ "$last" =~ ^[0-9]+$ ]] || last=0

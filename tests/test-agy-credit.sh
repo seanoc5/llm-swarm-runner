@@ -163,7 +163,7 @@ left=$(( $(cut -d' ' -f1 "$AGY_CREDIT_PAUSE_FILE") - $(date +%s) ))
 check "inconclusive probe: pause left to expire" "yes" "$([ "$left" -le 5 ] && echo yes || echo no)"
 
 # ── a nightly pause is independent of the agy marker ─────────────────────────
-rm -rf "$PROJECT_DIR/.swarm/agy-credit.episode" "$PROJECT_DIR/.swarm/agy-credit.state"; rm -f "$AGY_CREDIT_PAUSE_FILE"
+rm -rf "$PROJECT_DIR/.swarm/agy-credit.episode" "$PROJECT_DIR/.swarm/agy-credit.state" "$PROJECT_DIR/.swarm/agy-credit.probe.last"; rm -f "$AGY_CREDIT_PAUSE_FILE"
 echo "$(( $(date +%s) + 600 )) nightly full-test run" > "$DISPATCH_PAUSE_FILE"
 agy_credit_pass   # logs hold old 402 lines; state empty -> a hit
 grep -q 'nightly full-test run' "$DISPATCH_PAUSE_FILE" && got=yes || got=no
@@ -171,7 +171,7 @@ check "nightly pause file untouched" "yes" "$got"
 rm -f "$DISPATCH_PAUSE_FILE"
 
 # ── replaced container: its log restarts at zero, one new 402 is a hit ───────
-rm -rf "$PROJECT_DIR/.swarm/agy-credit.episode" "$PROJECT_DIR/.swarm/agy-credit.state"; rm -f "$AGY_CREDIT_PAUSE_FILE"
+rm -rf "$PROJECT_DIR/.swarm/agy-credit.episode" "$PROJECT_DIR/.swarm/agy-credit.state" "$PROJECT_DIR/.swarm/agy-credit.probe.last"; rm -f "$AGY_CREDIT_PAUSE_FILE"
 for i in 11 12 13; do printf 'INFO fine\n' > "$LOGDIR/$i"; done
 printf '%s\n' "$LINE" > "$LOGDIR/11"; GEN=a agy_credit_pass     # count 1 remembered for cid-11-a
 rm -f "$AGY_CREDIT_PAUSE_FILE" "$PROJECT_DIR/.swarm/agy-credit.episode"
@@ -182,11 +182,18 @@ GEN=b agy_credit_pass     # container replaced; its log holds exactly one 402
 check "replaced container with one 402 is a hit" "$((before + 1))" "$(notes agy_credit_depleted)"
 
 # ── DRY_RUN writes nothing (no marker, no inbox note) ────────────────────────
-rm -rf "$PROJECT_DIR/.swarm/agy-credit.episode" "$PROJECT_DIR/.swarm/agy-credit.state"; rm -f "$AGY_CREDIT_PAUSE_FILE"
+rm -rf "$PROJECT_DIR/.swarm/agy-credit.episode" "$PROJECT_DIR/.swarm/agy-credit.state" "$PROJECT_DIR/.swarm/agy-credit.probe.last"; rm -f "$AGY_CREDIT_PAUSE_FILE"
 before="$(notes agy_credit_depleted)"
 DRY_RUN=1 agy_credit_pass >/dev/null
 check "DRY_RUN: no pause marker" "no" "$([ -f "$AGY_CREDIT_PAUSE_FILE" ] && echo yes || echo no)"
 check "DRY_RUN: no inbox note" "$before" "$(notes agy_credit_depleted)"
+check "DRY_RUN: no state file" "no" "$([ -f "$PROJECT_DIR/.swarm/agy-credit.state" ] && echo yes || echo no)"
+check "DRY_RUN: no episode file" "no" "$([ -f "$PROJECT_DIR/.swarm/agy-credit.episode" ] && echo yes || echo no)"
+check "DRY_RUN: no probe stamp" "no" "$([ -f "$PROJECT_DIR/.swarm/agy-credit.probe.last" ] && echo yes || echo no)"
+GEN=a agy_credit_pass
+check "after a dry run, a real pass writes the note" "$((before + 1))" "$(notes agy_credit_depleted)"
+check "after a dry run, a real pass writes the pause" "yes" "$([ -f "$AGY_CREDIT_PAUSE_FILE" ] && echo yes || echo no)"
+rm -rf "$PROJECT_DIR/.swarm/agy-credit.episode" "$PROJECT_DIR/.swarm/agy-credit.state" "$PROJECT_DIR/.swarm/agy-credit.probe.last"; rm -f "$AGY_CREDIT_PAUSE_FILE"
 echo "$(( $(date +%s) + 600 )) agy-credit: x" > "$AGY_CREDIT_PAUSE_FILE"
 DRY_RUN=1 agy_credit_pause_clear >/dev/null
 check "DRY_RUN: pause not cleared" "yes" "$([ -f "$AGY_CREDIT_PAUSE_FILE" ] && echo yes || echo no)"
