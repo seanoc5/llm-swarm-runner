@@ -269,6 +269,20 @@ drop_pending_marker() {
     rm -f -- "$HOST_STATE_DIR/pending-$1"
 }
 
+# issue #1323: when gh failed because GitHub could not be reached or the API
+# limit is used up (not because the issue is missing), print a machine-readable
+# `gh.unavailable reason=...` line so coordinator-watch.sh's dispatch_retry_pass
+# keeps a queued retry instead of dropping it. "Could not resolve to an Issue"
+# (not found) deliberately does not match.
+gh_unavailable_line() {
+    local why=""
+    if grep -qiE 'rate limit|secondary rate|abuse detection' "$1" 2>/dev/null; then why=rate_limit
+    elif grep -qiE 'could not resolve host|error connecting|connection (refused|reset)|timed? ?out|HTTP 5[0-9][0-9]|bad gateway|service unavailable|no route to host|network is unreachable|TLS handshake' "$1" 2>/dev/null; then why=network
+    fi
+    [ -n "$why" ] && echo "gh.unavailable reason=$why" >&2
+    return 0
+}
+
 # issue #794: set to 1 only by the branches below that create the worktree in
 # this very call. A cap refusal then removes it again; an empty worktree would
 # hide the issue from coordinator-watch.sh idle_capacity (which skips issues
@@ -292,6 +306,7 @@ discard_fresh_worktree() {
 # this. Reads stale_briefs/salvage_root, deliberately not local there.
 on_exit() {
     local rc=$?
+    rm -f "${GH_ERR_FILE:-}" 2>/dev/null || true
     { exec 9>&-; } 2>/dev/null || true  # never remove a worktree under the host cap lock
     if [ "$rc" -ne 0 ]; then
         discard_fresh_worktree "exit_$rc"
@@ -301,6 +316,9 @@ on_exit() {
     fi
     return "$rc"
 }
+# Created on the line right before the trap that removes it: nothing can exit
+# between the two and leave the temp file behind (#1323).
+GH_ERR_FILE="$(mktemp -t provision-gh-err-XXXXXX)"
 trap on_exit EXIT
 
 # refuse_cap <reason> <message> <hint> [k=v ...]  -> exit 3
@@ -770,11 +788,15 @@ if [ "$WAKE" = "1" ]; then
         echo "ERROR: --wake: no brief in $WT/.swarm/tasks/inbox/ — nothing to wake for." >&2
         exit 2
     fi
-elif ! ISSUE_TEXT="$(gh issue view "$ISSUE")"; then
+elif ! ISSUE_TEXT="$(gh issue view "$ISSUE" 2>"$GH_ERR_FILE")"; then
+    cat "$GH_ERR_FILE" >&2
     echo "ERROR: gh issue view $ISSUE failed — nothing queued." >&2
+    gh_unavailable_line "$GH_ERR_FILE"
     exit 2
-elif ! ISSUE_COMMENTS_JSON="$(gh issue view "$ISSUE" --json comments)"; then
+elif ! ISSUE_COMMENTS_JSON="$(gh issue view "$ISSUE" --json comments 2>"$GH_ERR_FILE")"; then
+    cat "$GH_ERR_FILE" >&2
     echo "ERROR: gh issue view $ISSUE --json comments failed — nothing queued." >&2
+    gh_unavailable_line "$GH_ERR_FILE"
     exit 2
 fi
 
