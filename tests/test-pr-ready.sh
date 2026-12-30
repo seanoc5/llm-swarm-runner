@@ -464,7 +464,34 @@ GH_CHECKS_STDOUT=""
 [ "$rc" -eq 4 ] || red "expected exit 4 for all-skipping checks, got $rc: $(cat "$TEST_DIR/out.log")"
 gh_ready_called && red "expected gh pr ready NOT to run when every check was skipped"
 grep -q 'no test ran on this commit' "$TEST_DIR/out.log" || red "expected a 'no test ran' message: $(cat "$TEST_DIR/out.log")"
-green "all-skipping checks are held as pending with a no-test-ran message"
+head -1 "$EDITED_BODY" | grep -qx '<!-- SWARM_DRAFT_REASON: ci-pending sha=deadbeef -->' || red "expected the ci-pending reason word kept (ready-sweep retries it): $(cat "$EDITED_BODY")"
+grep -q 'every CI check was skipped.*no test has run on this commit' "$EDITED_BODY" || red "expected the all-skipped body text: $(cat "$EDITED_BODY")"
+grep -q 'CI was still running' "$EDITED_BODY" && red "body must not claim CI was still running: $(cat "$EDITED_BODY")"
+grep -q 'takes the PR out of draft.*ready_for_review.*coordinator re-triggers' "$EDITED_BODY" || red "expected the re-trigger Next line: $(cat "$EDITED_BODY")"
+gh_label_added 'swarm-hold:ci' || red "expected the swarm-hold:ci label"
+green "all-skipping checks (no real pass) hold as pending with the all-skipped body text"
+
+# a real pass hidden by a later all-skipped run readies (issue #1075 lookup)
+printf '<!-- BLIND_MERGE_RISK: low -->\nsome change\n' > "$BODY_FILE"
+make_fake_review 0
+GH_CHECKS_STDOUT='[{"name":"lint","bucket":"skipping","link":"u"},{"name":"test","bucket":"skipping","link":"u"}]'
+GH_RUNLIST_JSON='[{"status":"completed","conclusion":"success","workflowName":"CI","createdAt":"2026-10-06T05:00:00Z"},{"status":"completed","conclusion":"skipped","workflowName":"CI","createdAt":"2026-10-06T05:10:00Z"}]'
+rc=0; run_pr_ready || rc=$?
+GH_CHECKS_STDOUT=""; GH_RUNLIST_JSON="[]"
+[ "$rc" -eq 0 ] || red "masked real pass should ready (exit $rc): $(cat "$TEST_DIR/out.log")"
+gh_ready_called || red "gh pr ready should run when a real pass is masked by an all-skipped run"
+green "all-skipping rows with a masked earlier pass still ready"
+
+# lookup failure holds
+printf '<!-- BLIND_MERGE_RISK: low -->\nsome change\n' > "$BODY_FILE"
+make_fake_review 0
+GH_CHECKS_STDOUT='[{"name":"lint","bucket":"skipping","link":"u"}]'
+GH_RUNLIST_RC=1
+rc=0; run_pr_ready || rc=$?
+GH_CHECKS_STDOUT=""; GH_RUNLIST_RC=0
+[ "$rc" -eq 4 ] || red "run-state lookup failure should hold (exit 4), got $rc: $(cat "$TEST_DIR/out.log")"
+gh_ready_called && red "gh pr ready must NOT run when the run-state lookup fails"
+green "all-skipping rows with a failed run-state lookup hold"
 
 printf '<!-- BLIND_MERGE_RISK: low -->\nsome change\n' > "$BODY_FILE"
 make_fake_review 0

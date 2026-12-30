@@ -402,8 +402,15 @@ refuse() {
         case "$reason" in
             review-block) text="self-review returned BLOCK (or failed) at $ts."
                           next="$who — fix the finding, push, re-run pr-ready.sh $PR — waiting on nothing" ;;
-            ci-pending)   text="CI was still running at $ts."
-                          next="coordinator (watcher, automatic) — re-runs pr-ready.sh $PR — waiting on CI to finish on ${sha:0:7}" ;;
+            ci-pending)   if [ "${CI_ALL_SKIPPED:-0}" = "1" ]; then
+                              # issue #1315: nothing is running; every lane was skipped.
+                              # Same reason word, so ready-sweep.sh / the watcher still retry it.
+                              text="every CI check was skipped on ${sha:0:7}, so no test has run on this commit (checked $ts)."
+                              next="coordinator (watcher, automatic) — re-runs pr-ready.sh $PR; this refusal takes the PR out of draft, which starts the ready_for_review run where the workflow has one, and if no run appears the coordinator re-triggers it — waiting on a real CI run on ${sha:0:7}"
+                          else
+                              text="CI was still running at $ts."
+                              next="coordinator (watcher, automatic) — re-runs pr-ready.sh $PR — waiting on CI to finish on ${sha:0:7}"
+                          fi ;;
             ci-unknown)   text="CI status couldn't be read at $ts."
                           next="coordinator (watcher, automatic) — re-runs pr-ready.sh $PR — waiting on CI status becoming readable" ;;
             ci-cancelled) text="CI run was cancelled or timed out on ${sha:0:7} at $ts (no check ever ran to a result)."
@@ -801,11 +808,26 @@ case "$CHECKS_RC" in
         fi
         # issue #1315: every row skipping (e.g. a draft guard skipped each lane)
         # exits 0 too, yet no test ran on this commit. Hold as pending.
+        # Ready anyway when an earlier run on this head really passed and a later
+        # all-skipped run (label / ready_for_review event) hides it (issue #1075,
+        # same lookup as ci-wait.sh). The extra gh call happens only here; a
+        # failed or unreadable lookup holds.
         if ci_checks_output_all_skipping "$CHECKS_OUT"; then
-            echo "pr-ready: REFUSED — PR #$PR: every CI check was skipped, so no test ran on this commit (not tested yet, not green):" >&2
-            echo "$CHECKS_OUT" >&2
-            echo "          Re-trigger CI (gh pr ready $PR --undo && gh pr ready $PR, or push), then re-run pr-ready.sh." >&2
-            refuse ci-pending 4
+            MASKED_PASS=0
+            SKIP_SHA="$(gh pr view "$PR" --json headRefOid --jq .headRefOid 2>/dev/null)" || SKIP_SHA=""
+            if [ -n "$SKIP_SHA" ] && ci_fallback_run_state "$SKIP_SHA" \
+                && [ "${CI_FALLBACK_MASKED_SUCCESS:-0}" = "1" ]; then
+                MASKED_PASS=1
+            fi
+            if [ "$MASKED_PASS" = "1" ]; then
+                echo "pr-ready: every row of gh pr checks is skipping, but an earlier run on ${SKIP_SHA:0:7} passed (a later all-skipped run hides it) — treating as green." >&2
+            else
+                echo "pr-ready: REFUSED — PR #$PR: every CI check was skipped, so no test ran on this commit (not tested yet, not green):" >&2
+                echo "$CHECKS_OUT" >&2
+                echo "          Re-trigger CI (gh pr ready $PR --undo && gh pr ready $PR, or push), then re-run pr-ready.sh." >&2
+                CI_ALL_SKIPPED=1
+                refuse ci-pending 4
+            fi
         fi
         echo "pr-ready: CI checks green on PR #$PR."
         ;;
