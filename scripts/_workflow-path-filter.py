@@ -339,6 +339,22 @@ def _path_filtered_trigger_verdict(pr_rest, pr_children, changed_files, base_bra
     return "excluded" if all(matches_any(f, patterns) for f in changed_files) else "triggers"
 
 
+def _tag_list_nonempty(inline, nested):
+    """True/False for whether a `tags`/`tags-ignore` list has any entry,
+    without interpreting the patterns; None if the shape isn't a list."""
+    inline = inline.strip()
+    if inline.startswith("["):
+        if not inline.endswith("]"):
+            return None
+        return any(p.strip() for p in inline[1:-1].split(","))
+    if inline in ("", "~", "null"):
+        items = [LIST_ITEM_RE.match(c) for _i, c in nested]
+        if not all(items):
+            return None
+        return bool(items)
+    return None
+
+
 def _push_trigger_verdict(push_rest, push_children, head_branch):
     """Verdict for a single already-found `push` entry — branch filter
     only, never path filter (issue #644 round-4: a push's `paths`/
@@ -372,11 +388,13 @@ def _push_trigger_verdict(push_rest, push_children, head_branch):
         for tag_filter in (tags, tags_ignore):
             if tag_filter is None:
                 continue
-            rest, nested = tag_filter
-            patterns = extract_list(rest, nested)
-            if patterns is None:
+            # issue #1268: the tag patterns are never matched against
+            # anything (a PR head is a branch), so only whether the list is
+            # non-empty matters; `[`, `+`, `{`, `!` in them are irrelevant.
+            nonempty = _tag_list_nonempty(*tag_filter)
+            if nonempty is None:
                 return "unknown"
-            if patterns:
+            if nonempty:
                 return "no-trigger"
         return "triggers"  # no branch filter at all -> fires for any branch
 
