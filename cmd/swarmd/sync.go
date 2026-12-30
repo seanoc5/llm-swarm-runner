@@ -46,7 +46,14 @@ type syncPlanner struct {
 	lastFull  map[string]time.Time
 	lastStart map[string]time.Time
 	forceFull map[string]bool
+	// incompleteFull counts consecutive full reads that came back incomplete for a reason
+	// other than the page cap (e.g. a count mismatch).
+	incompleteFull map[string]int
 }
+
+// maxIncompleteFullRetries bounds how many ticks in a row retry an incomplete full read
+// before the planner gives up and waits for the next hourly full read.
+const maxIncompleteFullRetries = 3
 
 func newSyncPlanner() *syncPlanner {
 	return &syncPlanner{
@@ -54,6 +61,8 @@ func newSyncPlanner() *syncPlanner {
 		lastFull:  make(map[string]time.Time),
 		lastStart: make(map[string]time.Time),
 		forceFull: make(map[string]bool),
+
+		incompleteFull: make(map[string]int),
 	}
 }
 
@@ -68,14 +77,32 @@ func (p *syncPlanner) options(repo string, now time.Time) ghsync.SnapshotOptions
 	return ghsync.SnapshotOptions{Since: p.lastStart[repo].Add(-incrementalSkew)}
 }
 
-// record notes a successful sync that began at start. A full read only counts as one when
-// its issue list came back complete; otherwise the next tick retries a full read.
+// record notes a successful sync that began at start. A full read counts as done for
+// scheduling when its issue list came back complete, or when it hit the page cap (a repo
+// above the cap can never read complete, and re-reading it every tick would cost a full
+// read per tick; closures are still never inferred from it). A read that is incomplete for
+// another reason is retried on the next tick, at most maxIncompleteFullRetries times in a
+// row, then waits for the next hourly full read.
 func (p *syncPlanner) record(repo string, start time.Time, wasFull bool, res *syncResult) {
 	p.lastStart[repo] = start
-	if wasFull && res != nil && res.FullRead {
-		p.lastFull[repo] = start
-		delete(p.forceFull, repo)
+	if !wasFull || res == nil {
+		return
 	}
+	if res.FullRead || res.Capped {
+		p.markFullDone(repo, start)
+		return
+	}
+	p.incompleteFull[repo]++
+	if p.incompleteFull[repo] >= maxIncompleteFullRetries {
+		log.Printf("[%s] full read incomplete %d times in a row; next retry in %s", repo, p.incompleteFull[repo], p.fullEvery)
+		p.markFullDone(repo, start)
+	}
+}
+
+func (p *syncPlanner) markFullDone(repo string, start time.Time) {
+	p.lastFull[repo] = start
+	delete(p.forceFull, repo)
+	delete(p.incompleteFull, repo)
 }
 
 // syncParams carries per-tick inputs to syncProject.
@@ -94,6 +121,9 @@ type syncResult struct {
 	Confirmed map[int]bool
 	// FullRead is true when the whole open-issue list was read (closures are authoritative).
 	FullRead bool
+	// Capped is true when the issue read stopped at the page cap (never complete, but the
+	// full read is done as far as scheduling goes).
+	Capped bool
 }
 
 func trimBotSuffix(login string) string {
@@ -102,13 +132,13 @@ func trimBotSuffix(login string) string {
 
 // isOwnPR reports whether swarmd created the PR: authored by the swarm GitHub App bot
 // (GraphQL reports it without the "[bot]" suffix) or produced by a recorded worker run.
-// Other bots (dependabot) and humans' PRs from the tmux swarm are foreign.
-func isOwnPR(ctx context.Context, st *store.Store, repo string, rpr ghsync.RemotePR, botLogin string) bool {
+// Other bots (dependabot) and humans' PRs from the tmux swarm are foreign. A store error
+// is returned, not turned into "foreign": the caller must leave the PR untouched.
+func isOwnPR(ctx context.Context, st *store.Store, repo string, rpr ghsync.RemotePR, botLogin string) (bool, error) {
 	if a, b := trimBotSuffix(rpr.AuthorLogin), trimBotSuffix(botLogin); a != "" && a == b {
-		return true
+		return true, nil
 	}
-	ok, err := st.HasRunForPR(ctx, repo, rpr.Number)
-	return err == nil && ok
+	return st.HasRunForPR(ctx, repo, rpr.Number)
 }
 
 // syncProject fetches a single repo's GraphQL snapshot, reconciles open/closed
@@ -191,12 +221,21 @@ func syncProject(
 	}
 
 	foreignPRSet := make(map[int]bool)
+	unknownPRSet := make(map[int]bool) // ownership check failed: leave stored row and decisions alone
 	openPRSet := make(map[int]bool, len(snap.PullRequests))
 	for _, rpr := range snap.PullRequests {
-		if !rc.Governance.AdoptForeignPRs && !isOwnPR(ctx, st, rc.Repo, rpr, params.BotLogin) {
-			// Not swarmd's PR (e.g. from the tmux swarm): no row, no CI lookups, no decision.
-			foreignPRSet[rpr.Number] = true
-			continue
+		if !rc.Governance.AdoptForeignPRs {
+			own, ownErr := isOwnPR(ctx, st, rc.Repo, rpr, params.BotLogin)
+			if ownErr != nil {
+				log.Printf("[%s#%d] ownership check failed, leaving PR untouched this tick: %v", rc.Repo, rpr.Number, ownErr)
+				unknownPRSet[rpr.Number] = true
+				continue
+			}
+			if !own {
+				// Not swarmd's PR (e.g. from the tmux swarm): no row, no CI lookups, no decision.
+				foreignPRSet[rpr.Number] = true
+				continue
+			}
 		}
 		openPRSet[rpr.Number] = true
 		existing, getErr := st.GetPullRequest(ctx, rc.Repo, rpr.Number)
@@ -283,7 +322,7 @@ func syncProject(
 	// version of the sync had adopted.
 	if openStoredPRs, err := st.ListOpenPullRequests(ctx, rc.Repo); err == nil {
 		for _, spr := range openStoredPRs {
-			if openPRSet[spr.Number] {
+			if openPRSet[spr.Number] || unknownPRSet[spr.Number] {
 				continue
 			}
 			reason := ""
@@ -311,5 +350,5 @@ func syncProject(
 		FullRead:    snap.IssuesComplete,
 		Capped:      snap.IssuesCapped || snap.PRsCapped,
 	})
-	return &syncResult{OpenIssues: openIssueSet, Confirmed: confirmed, FullRead: snap.IssuesComplete}, nil
+	return &syncResult{OpenIssues: openIssueSet, Confirmed: confirmed, FullRead: snap.IssuesComplete, Capped: snap.IssuesCapped}, nil
 }

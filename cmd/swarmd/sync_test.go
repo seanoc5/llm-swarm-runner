@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
@@ -22,10 +23,14 @@ type fakeSyncGitHub struct {
 	checkRunsResp func(sha, etag string) (*ghsync.CheckRunsResult, error)
 	calls         []checkRunCall
 	lastOpts      ghsync.SnapshotOptions
+	fullReads     int
 }
 
 func (f *fakeSyncGitHub) FetchRepoSnapshot(ctx context.Context, owner, repo string, opts ghsync.SnapshotOptions) (*ghsync.RepoSnapshot, error) {
 	f.lastOpts = opts
+	if opts.Full {
+		f.fullReads++
+	}
 	return f.snapshot, nil
 }
 
@@ -421,5 +426,116 @@ func TestSyncPlanner_FullAtStartThenIncrementalThenHourlyAndOnDemand(t *testing.
 	}
 	if o := p.options("seanoc5/other", t0); !o.Full {
 		t.Fatal("a repo added later starts with a full read")
+	}
+}
+
+// tickLikeDaemon runs one swarmd tick for a repo: plan, sync, record.
+func tickLikeDaemon(t *testing.T, st *store.Store, gh *fakeSyncGitHub, engine *fsm.Engine, rc *config.RepoConfig, p *syncPlanner, now time.Time) {
+	t.Helper()
+	opts := p.options(rc.Repo, now)
+	res, err := syncProject(context.Background(), st, gh, engine, rc, syncParams{Opts: opts, BotLogin: testBotLogin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.record(rc.Repo, now, opts.Full, res)
+}
+
+func TestSyncPlanner_CappedRepoDoesOneFullReadPerHourAndOneOnSyncNow(t *testing.T) {
+	st, rc, engine := newSyncFixture(t, "seanoc5/fand-etl")
+	gh := &fakeSyncGitHub{checkRunsResp: pendingChecks, snapshot: bigSnapshot(0, 0)}
+	// Above the page cap: the issue list can never come back complete.
+	gh.snapshot.IssuesComplete = false
+	gh.snapshot.IssuesCapped = true
+	p := newSyncPlanner()
+	t0 := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+
+	for i := 0; i < 60; i++ {
+		tickLikeDaemon(t, st, gh, engine, rc, p, t0.Add(time.Duration(i)*time.Minute))
+	}
+	if gh.fullReads != 1 {
+		t.Fatalf("capped repo over 60 one-minute ticks did %d full reads, want 1", gh.fullReads)
+	}
+
+	p.requestFull(rc.Repo)
+	tickLikeDaemon(t, st, gh, engine, rc, p, t0.Add(60*time.Minute-30*time.Second))
+	if gh.fullReads != 2 {
+		t.Fatalf("sync now on a capped repo: %d full reads, want 2", gh.fullReads)
+	}
+	tickLikeDaemon(t, st, gh, engine, rc, p, t0.Add(61*time.Minute))
+	if gh.fullReads != 2 {
+		t.Fatalf("sync now flag must clear after a capped full read, got %d full reads", gh.fullReads)
+	}
+}
+
+func TestSyncPlanner_OtherIncompleteFullReadRetriesWithLimit(t *testing.T) {
+	st, rc, engine := newSyncFixture(t, "seanoc5/fand-etl")
+	gh := &fakeSyncGitHub{checkRunsResp: pendingChecks, snapshot: bigSnapshot(0, 0)}
+	// Incomplete but not capped (e.g. count mismatch).
+	gh.snapshot.IssuesComplete = false
+	p := newSyncPlanner()
+	t0 := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+
+	for i := 0; i < 20; i++ {
+		tickLikeDaemon(t, st, gh, engine, rc, p, t0.Add(time.Duration(i)*time.Minute))
+	}
+	if gh.fullReads != maxIncompleteFullRetries {
+		t.Fatalf("incomplete full read retried %d times in 20 ticks, want %d", gh.fullReads, maxIncompleteFullRetries)
+	}
+}
+
+func TestSyncProject_StoreErrorInOwnershipCheckKeepsPRAndDecision(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "swarm.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	rc := &config.RepoConfig{Repo: "seanoc5/fand-etl", LocalPath: t.TempDir(), DefaultBranch: "main"}
+	if err := st.UpsertProject(ctx, store.Project{ID: rc.Repo, LocalPath: rc.LocalPath, ConfigSHA: "c1"}); err != nil {
+		t.Fatal(err)
+	}
+	engine := &fsm.Engine{Store: st}
+	green := func(sha, etag string) (*ghsync.CheckRunsResult, error) {
+		return &ghsync.CheckRunsResult{CIState: "GREEN", ETag: `W/"g"`}, nil
+	}
+	// PR 4 is swarmd's own only because a worker run produced it (human author).
+	gh := &fakeSyncGitHub{checkRunsResp: green, snapshot: &ghsync.RepoSnapshot{
+		PRsComplete: true, IssuesComplete: true,
+		PullRequests: []ghsync.RemotePR{
+			{Number: 4, HeadSHA: "run4", BaseBranch: "main", RollupState: "SUCCESS", AuthorLogin: "seanoc5"},
+		},
+	}}
+	if err := st.InsertRun(ctx, store.Run{ID: "r1", ProjectID: rc.Repo, IssueNumber: 9, PRNumber: 4, Kind: "worker", Driver: "claude", Status: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := syncProject(ctx, st, gh, engine, rc, fullSync); err != nil {
+		t.Fatal(err)
+	}
+	if decs, _ := st.ListDecisions(ctx, "open"); len(decs) != 1 {
+		t.Fatalf("setup: want 1 open decision for PR 4, got %+v", decs)
+	}
+
+	// Break the ownership lookup through a second connection (the runs table disappears).
+	raw, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`DROP TABLE runs`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.HasRunForPR(ctx, rc.Repo, 4); err == nil {
+		t.Fatal("setup: HasRunForPR should fail once the runs table is gone")
+	}
+
+	if _, err := syncProject(ctx, st, gh, engine, rc, fullSync); err != nil {
+		t.Fatal(err)
+	}
+	if prs, _ := st.ListOpenPullRequests(ctx, rc.Repo); len(prs) != 1 || prs[0].Number != 4 {
+		t.Fatalf("a store error dropped the PR: %+v", prs)
+	}
+	if decs, _ := st.ListDecisions(ctx, "open"); len(decs) != 1 {
+		t.Fatalf("a store error expired the PR's decision: %+v", decs)
 	}
 }

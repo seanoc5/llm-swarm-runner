@@ -13,8 +13,8 @@ import (
 	"text/tabwriter"
 
 	"github.com/seanoc5/llm-swarm-runner/internal/control"
-	"github.com/seanoc5/llm-swarm-runner/internal/store"
 	"github.com/seanoc5/llm-swarm-runner/internal/sandbox"
+	"github.com/seanoc5/llm-swarm-runner/internal/store"
 )
 
 func defaultSocketPath() string {
