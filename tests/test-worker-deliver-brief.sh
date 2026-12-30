@@ -1692,37 +1692,69 @@ check "18: no worker.deliver.timeout" "0" "$(grep -c 'worker.deliver.timeout' "$
 check "18: no hard restart" "0" "$(grep -c 'worker.deliver.hard_restart' "$EVENTS_LOG")"
 check "18: worker.deliver.ok logged" "1" "$(grep -c 'worker.deliver.ok' "$EVENTS_LOG")"
 
-heading "Test 19: issue #1301 — check failed, agent relaunched for the retry: no keystrokes, no restart"
-fresh_window_1301
-CLAIM19="$STATUS_DIR/t19.check-claim"; rm -rf "$CLAIM19"
-BRIEF19="$INBOX_DIR/20261208-000001-42.md"; echo "retry session" > "$BRIEF19"
-REPL19="$TEST_DIR/fake-repl-19.sh"; RETRY19="$TEST_DIR/fake-retry-19.sh"
-cat > "$REPL19" <<'REPL'
+# Test 19/21: the check failed and the listener relaunched the agent for its
+# retry; that interactive session stays at its prompt when it finishes. The
+# deliver attempt must return quickly (not hold the sweep), send no keystrokes,
+# not time out or hard-restart, and record no failure; a LATER sweep delivers.
+# $1 = label, $2 = shell snippet the listener's retry step runs between the
+# claim being removed and the retry agent starting.
+run_retry_case_1301() {
+    local n="$1" listener_step="$2"
+    fresh_window_1301
+    rm -f "$DONE_DIR"/*.check.retry-started
+    local claim="$STATUS_DIR/t$n.check-claim"; rm -rf "$claim"
+    local brief="$INBOX_DIR/2026120800010$n-42.md"; echo "retry session $n" > "$brief"
+    local repl="$TEST_DIR/fake-repl-$n.sh" retry="$TEST_DIR/fake-retry-$n.sh"
+    cat > "$repl" <<'REPL'
 #!/usr/bin/env bash
 echo 'sonnet · wt-issue-42 · ctx: 20k/1M (2%)'; printf '❯ \n'
 while IFS= read -r line; do
     [ "$line" = "/quit" ] && { mkdir -p "$1"; exit 0; }
 done
 REPL
-chmod +x "$REPL19"
-cat > "$RETRY19" <<'REPL'
+    # Retry agent: idle at its prompt; a /quit makes the listener claim the brief.
+    cat > "$retry" <<'REPL'
 #!/usr/bin/env bash
 echo 'sonnet · wt-issue-42 · ctx: 20k/1M (2%)'; printf '❯ \n'
-sleep 6
+while IFS= read -r line; do
+    echo "KEYS:$line" >> "$3"
+    [ "$line" = "/quit" ] && { mv "$1" "$2/"; exit 0; }
+done
 REPL
-chmod +x "$RETRY19"
-set_current_task "t19" "ready-for-review"
-tmux send-keys -t "$SESSION_NAME:$WIN" C-c
-sleep 0.3
-# claude exits; check fails after 3 s (claim removed, attempt1 log archived); retry agent runs 6 s; then claim.
-tmux send-keys -t "$SESSION_NAME:$WIN" "clear; bash -c 'exec -a claude bash $REPL19 $CLAIM19'; sleep 3; rmdir $CLAIM19; touch $DONE_DIR/t19.check.attempt1.log; bash -c 'exec -a claude bash $RETRY19'; mv $BRIEF19 $PROCESSING_DIR/" Enter
-check_eventually "fake REPL foreground -> cli" "cli" "worker_pane_state '$WIN'"
-DRY_RUN=0 maybe_worker_deliver_brief "$WIN"
-check "19: brief claimed" "absent" "$([ -e "$BRIEF19" ] && echo present || echo absent)"
-check "19: no worker.deliver.timeout" "0" "$(grep -c 'worker.deliver.timeout' "$EVENTS_LOG")"
-check "19: no retract / delivered_as_text" "0" "$(grep -c 'delivered_as_text\|retract' "$EVENTS_LOG")"
-check "19: no hard restart" "0" "$(grep -c 'worker.deliver.hard_restart' "$EVENTS_LOG")"
-check "19: worker.deliver.ok logged" "1" "$(grep -c 'worker.deliver.ok' "$EVENTS_LOG")"
+    chmod +x "$repl" "$retry"
+    local keys="$TEST_DIR/retry-keys-$n.log"; : > "$keys"
+    set_current_task "t$n" "ready-for-review"
+    tmux send-keys -t "$SESSION_NAME:$WIN" C-c
+    sleep 0.3
+    tmux send-keys -t "$SESSION_NAME:$WIN" "clear; bash -c 'exec -a claude bash $repl $claim'; sleep 3; rmdir $claim; $listener_step; bash -c 'exec -a claude bash $retry $brief $PROCESSING_DIR $keys'" Enter
+    check_eventually "$n: fake REPL foreground -> cli" "cli" "worker_pane_state '$WIN'"
+    local t0 t1; t0=$(date +%s)
+    DRY_RUN=0 maybe_worker_deliver_brief "$WIN"
+    t1=$(date +%s)
+    check "$n: returned well before the listener-wait cap" "yes" "$([ $((t1 - t0)) -lt 10 ] && echo yes || echo no)"
+    check "$n: brief still queued (not delivered yet)" "present" "$([ -e "$brief" ] && echo present || echo absent)"
+    check "$n: skip logged with its own reason" "1" "$(grep -c 'worker.deliver.skip.*reason=check_retry_session' "$EVENTS_LOG")"
+    check "$n: no worker.deliver.timeout" "0" "$(grep -c 'worker.deliver.timeout' "$EVENTS_LOG")"
+    check "$n: no retract / delivered_as_text" "0" "$(grep -c 'delivered_as_text\|retract' "$EVENTS_LOG")"
+    check "$n: no hard restart" "0" "$(grep -c 'worker.deliver.hard_restart' "$EVENTS_LOG")"
+    check "$n: no failure recorded" "0" "${WORKER_DELIVER_FAIL_COUNT[42]:-0}"
+    check_eventually "$n: retry agent at its prompt -> cli" "cli" "worker_pane_state '$WIN'"
+    # An empty Enter from the pre-loop resubmit step is buffered; retract/
+    # /quit/Escape would show as non-empty input.
+    check "$n: retry agent received no keystrokes beyond that Enter" "0" "$(grep -c "KEYS:." "$keys")"
+    # Later sweep: the retry session is at rest and no retry started after this /quit.
+    sleep 1
+    DRY_RUN=0 maybe_worker_deliver_brief "$WIN"
+    check "$n: later sweep delivers the brief" "absent" "$([ -e "$brief" ] && echo present || echo absent)"
+    check "$n: worker.deliver.ok logged" "1" "$(grep -c 'worker.deliver.ok' "$EVENTS_LOG")"
+}
+
+heading "Test 19: issue #1301 — retry after a REUSED failure (old-mtime log, mv'd as the listener does)"
+OLDLOG19="$DONE_DIR/t19.check.log"
+run_retry_case_1301 19 "touch -d '1 hour ago' $OLDLOG19; mv $OLDLOG19 $DONE_DIR/t19.check.attempt1.log"
+
+heading "Test 21: issue #1301 — retry with no check.log to move (marker is the only signal)"
+run_retry_case_1301 21 "touch $DONE_DIR/t21.check.retry-started"
 
 heading "Test 20: issue #1301 — session that ignores /quit and was never busy still times out"
 fresh_window_1301
@@ -1746,6 +1778,6 @@ tmux kill-window -t "$SESSION_NAME:$WIN" 2>/dev/null || true
 tmux new-window -d -t "$SESSION_NAME" -n "$WIN"
 WORKER_DELIVER_HARD_RESTART=0
 WORKER_DELIVER_END_TIMEOUT_SECS=10
-rm -f "$INBOX_DIR"/*.md "$PROCESSING_DIR"/*.md "$STATUS_DIR"/*.json "$DONE_DIR"/*.attempt1.log "$WT_DIR/.swarm/sidelined"
+rm -f "$INBOX_DIR"/*.md "$PROCESSING_DIR"/*.md "$STATUS_DIR"/*.json "$DONE_DIR"/*.attempt1.log "$DONE_DIR"/*.check.retry-started "$WT_DIR/.swarm/sidelined"
 echo
 green "All $PASS checks passed."

@@ -10294,19 +10294,24 @@ worker_deliver_listener_busy() {
 # worker_deliver_check_retry_active <wt_dir> <since_epoch> (issue #1301)
 #
 # True (rc 0) when the listener relaunched the agent for its check-failure
-# retry after <since_epoch> (this delivery attempt's /quit). The listener moves
-# done/<task_id>.check.log to done/<task_id>.check.attempt1.log right before
-# dispatch_agent re-runs claude (worker-listener.sh, "Check failed — retrying
-# once"), and by then the check-claim dir is gone and the pane reads "cli", so
-# worker_deliver_listener_busy sees nothing. A stale attempt1 log (older than
-# the /quit, or older than WORKER_DELIVER_LISTENER_WAIT_SECS) does not count.
+# retry after <since_epoch> (this delivery attempt's /quit). Right before
+# dispatch_agent re-runs claude the listener (worker-listener.sh, "Check failed
+# — retrying once") touches done/<task_id>.check.retry-started and moves
+# done/<task_id>.check.log to .check.attempt1.log; by then the check-claim dir
+# is gone and the pane reads "cli", so worker_deliver_listener_busy sees
+# nothing. The marker covers a check with no log to move; for the log, ctime
+# (not mtime) is the signal, because mv keeps a reused watcher log's old mtime
+# but always bumps ctime. Anything older than the /quit, or than
+# WORKER_DELIVER_LISTENER_WAIT_SECS, does not count.
 worker_deliver_check_retry_active() {
-    local wt_dir="$1" since="$2" f mtime now
+    local wt_dir="$1" since="$2" f t now
     now="$(date +%s)"
-    for f in "$wt_dir"/.swarm/tasks/done/*.check.attempt1.log; do
+    for f in "$wt_dir"/.swarm/tasks/done/*.check.retry-started "$wt_dir"/.swarm/tasks/done/*.check.attempt1.log; do
         [ -f "$f" ] || continue
-        mtime="$(mtime_epoch "$f")" || continue
-        [ "$mtime" -ge "$since" ] && [ $(( now - mtime )) -lt "$WORKER_DELIVER_LISTENER_WAIT_SECS" ] && return 0
+        for t in "$(mtime_epoch "$f")" "$(ctime_epoch "$f")"; do
+            [ -n "$t" ] || continue
+            [ "$t" -ge "$since" ] && [ $(( now - t )) -lt "$WORKER_DELIVER_LISTENER_WAIT_SECS" ] && return 0
+        done
     done
     return 1
 }
@@ -10709,12 +10714,19 @@ maybe_worker_deliver_brief() {
         # issue #1145: past the base wait, keep waiting while the listener is
         # demonstrably alive and busy (claude exited; check/outcome running).
         # Only a session still ignoring /quit falls through to timeout.
-        # issue #1301: "busy" also covers a check-retry agent session, and every
-        # busy poll restarts a grace window (busy_seen_at) that must elapse
-        # before a timeout: the claim dir goes away before claim_next_task's mv.
+        # issue #1301: a check-retry agent session is interactive and parks at
+        # its prompt, so it is not waited on (that would hold the whole sweep
+        # for up to WORKER_DELIVER_LISTENER_WAIT_SECS): leave without timeout,
+        # keystrokes, restart or failure; a later sweep delivers once it rests.
+        if worker_deliver_check_retry_active "$wt_dir" "$quit_epoch"; then
+            log_event worker.deliver.skip "issue=$issue reason=check_retry_session waited=${waited}s"
+            return 0
+        fi
+        # Every busy poll restarts a grace window (busy_seen_at) that must
+        # elapse before a timeout: the claim dir goes away before
+        # claim_next_task's mv.
         if [ "$waited" -lt "$WORKER_DELIVER_LISTENER_WAIT_SECS" ] &&
-           { worker_deliver_listener_busy "$win" "$wt_dir" ||
-             worker_deliver_check_retry_active "$wt_dir" "$quit_epoch"; }; then
+           worker_deliver_listener_busy "$win" "$wt_dir"; then
             busy_seen_at="$waited"
             if [ "$waited" -ge "$WORKER_DELIVER_END_TIMEOUT_SECS" ]; then
                 if [ -z "${listener_busy_logged:-}" ]; then
