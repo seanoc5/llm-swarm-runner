@@ -1699,7 +1699,7 @@ check "18: worker.deliver.ok logged" "1" "$(grep -c 'worker.deliver.ok' "$EVENTS
 # $1 = label, $2 = shell snippet the listener's retry step runs between the
 # claim being removed and the retry agent starting.
 run_retry_case_1301() {
-    local n="$1" listener_step="$2"
+    local n="$1" listener_step="$2" pre_sleep="${3:-3}" settle="${4:-0}"
     fresh_window_1301
     rm -f "$DONE_DIR"/*.check.retry-started
     local claim="$STATUS_DIR/t$n.check-claim"; rm -rf "$claim"
@@ -1726,10 +1726,12 @@ REPL
     set_current_task "t$n" "ready-for-review"
     tmux send-keys -t "$SESSION_NAME:$WIN" C-c
     sleep 0.3
-    tmux send-keys -t "$SESSION_NAME:$WIN" "clear; bash -c 'exec -a claude bash $repl $claim'; sleep 3; rmdir $claim; $listener_step; bash -c 'exec -a claude bash $retry $brief $PROCESSING_DIR $keys'" Enter
+    tmux send-keys -t "$SESSION_NAME:$WIN" "clear; bash -c 'exec -a claude bash $repl $claim'; sleep $pre_sleep; rmdir $claim; $listener_step; bash -c 'exec -a claude bash $retry $brief $PROCESSING_DIR $keys'" Enter
     check_eventually "$n: fake REPL foreground -> cli" "cli" "worker_pane_state '$WIN'"
     local t0 t1; t0=$(date +%s)
+    COMPACT_SUBMIT_SETTLE_SECS="$settle"
     DRY_RUN=0 maybe_worker_deliver_brief "$WIN"
+    COMPACT_SUBMIT_SETTLE_SECS=0
     t1=$(date +%s)
     check "$n: returned well before the listener-wait cap" "yes" "$([ $((t1 - t0)) -lt 10 ] && echo yes || echo no)"
     check "$n: brief still queued (not delivered yet)" "present" "$([ -e "$brief" ] && echo present || echo absent)"
@@ -1755,6 +1757,11 @@ run_retry_case_1301 19 "touch -d '1 hour ago' $OLDLOG19; mv $OLDLOG19 $DONE_DIR/
 
 heading "Test 21: issue #1301 — retry with no check.log to move (marker is the only signal)"
 run_retry_case_1301 21 "touch $DONE_DIR/t21.check.retry-started"
+
+heading "Test 22: issue #1301 — marker written right after claude exits, before the settle sleeps end"
+# No pre-exit delay and a 2s settle: the marker lands ~4s before the wait loop
+# starts, so a quit_epoch taken after the settle sleeps misses it.
+run_retry_case_1301 22 "touch $DONE_DIR/t22.check.retry-started" 0 2
 
 heading "Test 20: issue #1301 — session that ignores /quit and was never busy still times out"
 fresh_window_1301

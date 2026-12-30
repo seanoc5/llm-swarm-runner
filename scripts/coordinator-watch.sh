@@ -10676,9 +10676,12 @@ maybe_worker_deliver_brief() {
     # mechanism as maybe_worker_compact's /compact injection; own buffer
     # name so a concurrent compact/deliver pass across windows can't clobber
     # each other's buffer content.
-    local tmp_quit
+    local tmp_quit quit_epoch
     tmp_quit=$(mktemp) || { log_event worker.deliver.skip "issue=$issue reason=mktemp_failed"; return 0; }
     printf '/quit' > "$tmp_quit" 2>/dev/null || true
+    # issue #1301: stamp BEFORE the paste; a retry marker the listener writes
+    # right after claude exits must not predate this (the settle sleeps follow).
+    quit_epoch="$(date +%s)"
     tmux load-buffer -b "llm-worker-deliver-$issue" "$tmp_quit" 2>/dev/null || true
     tmux paste-buffer -b "llm-worker-deliver-$issue" -t "$target" -d 2>/dev/null || true
     rm -f "$tmp_quit" 2>/dev/null || true
@@ -10706,8 +10709,7 @@ maybe_worker_deliver_brief() {
     # same-poll-window pane-state flap can, and it's true success — the
     # brief left inbox/ — independent of whatever the pane happens to be
     # rendering at that instant.
-    local waited=0 listener_busy_logged="" busy_seen_at="" quit_epoch
-    quit_epoch="$(date +%s)"
+    local waited=0 listener_busy_logged="" busy_seen_at=""
     while worker_pending_brief "$wt_dir"; do
         sleep "$WORKER_DELIVER_POLL_SECS"
         waited=$((waited + WORKER_DELIVER_POLL_SECS))
