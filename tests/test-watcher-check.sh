@@ -120,7 +120,7 @@ out="$(hook)"
 check "Stop with a deliberately stopped watcher is quiet" "" "$out"
 
 # ── the watcher: sibling sweep pass + markers ──────────────────────────────
-eval "$(sed -n '/^sibling_fields_line() {/,/^}/p; /^sibling_watcher_running() {/,/^}/p; /^sibling_back_note() {/,/^}/p; /^sibling_back_restart_scan() {/,/^}/p; /^watcher_sibling_sweep_pass() {/,/^}/p; /^coord_inbox_write() {/,/^}/p; /^log_event() {/,/^}/p' "$WATCH")"
+eval "$(sed -n '/^sibling_fields_line() {/,/^}/p; /^sibling_watcher_running() {/,/^}/p; /^sibling_back_note() {/,/^}/p; /^sibling_back_restart_scan() {/,/^}/p; /^watcher_sibling_sweep_pass() {/,/^}/p; /^coord_meta() {/,/^}/p; /^coord_inbox_write() {/,/^}/p; /^log_event() {/,/^}/p' "$WATCH")"
 declare -A SIBLING_DEAD_LOGGED=()
 PROJECT_DIR="$T/alive"; DRY_RUN=0; WATCHER_CHECK="$CHK"; LLM_SWARM_DIR="$ROOT"
 COORD_INBOX_DIR="$T/alive/.swarm/coord-inbox"; COORD_INBOX_PROCESSED_DIR="$COORD_INBOX_DIR/processed"
