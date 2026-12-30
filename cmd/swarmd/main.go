@@ -6,6 +6,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -49,8 +50,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("load repo config for %s: %v", ref.Path, err)
 		}
-		rc.ExtraMounts = ref.ExtraMounts
-		rc.EnvAllow = ref.EnvAllow
+		applyHostProjectOverrides(rc, ref)
 		repoCfgs = append(repoCfgs, rc)
 		repoByID[rc.Repo] = rc
 		slugByID[rc.Repo] = config.ResolveSlug(rc.Repo, ref.Slug, rc.Slug, hostCfg.DefaultOwner)
@@ -61,11 +61,16 @@ func main() {
 			hostCfg.HostID, len(repoCfgs), hostCfg.Drivers.AgyEnabled)
 		for _, rc := range repoCfgs {
 			fmt.Printf("  - %s: extra_mounts=%d env_allow=%d\n", rc.Repo, len(rc.ExtraMounts), len(rc.EnvAllow))
+			warnMissingEnv(os.Stdout, rc)
 			fmt.Printf("  - %s: profile=%s driver=%s weight=%.1f max_workers=%d automerge(low=%v,med=%v,high=%v)\n",
 				rc.Repo, rc.Sandbox.Profile, rc.Driver, rc.ResourceWeight, rc.MaxWorkers,
 				rc.Governance.Automerge.Low, rc.Governance.Automerge.Medium, rc.EffectiveAutomergeHigh(hostCfg.Drivers.AgyEnabled))
 		}
 		return
+	}
+
+	for _, rc := range repoCfgs {
+		warnMissingEnv(os.Stderr, rc)
 	}
 
 	st, err := store.Open(hostCfg.StateDB)
@@ -250,5 +255,21 @@ func main() {
 		case <-ticker.C:
 			tick()
 		}
+	}
+}
+
+// applyHostProjectOverrides copies the host.yml-only worker settings (#1311) onto
+// the repo config loaded from the project's own .swarm file.
+func applyHostProjectOverrides(rc *config.RepoConfig, ref config.ProjectRef) {
+	rc.ExtraMounts = ref.ExtraMounts
+	rc.EnvAllow = ref.EnvAllow
+}
+
+// warnMissingEnv names (never prints values of) env_allow variables that are not set
+// in swarmd's environment: docker silently drops those. It warns rather than fails
+// because --check-config may run in a shell other than the daemon's.
+func warnMissingEnv(w io.Writer, rc *config.RepoConfig) {
+	for _, n := range config.MissingEnv(rc.EnvAllow) {
+		fmt.Fprintf(w, "WARNING: %s: env_allow variable %s is not set in this environment; workers will not receive it\n", rc.Repo, n)
 	}
 }

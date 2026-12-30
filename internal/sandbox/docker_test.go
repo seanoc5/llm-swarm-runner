@@ -133,3 +133,60 @@ func TestBuildDockerRunArgs_PassEnvByNameOnly(t *testing.T) {
 		t.Errorf("secret value leaked into docker args: %v", args)
 	}
 }
+
+// Every variable BuildDockerRunArgs sets itself must be refused in env_allow, or a
+// forwarded name could replace it (docker's last `-e NAME` wins) (#1311).
+func TestBuildDockerRunArgs_EverySetVariableIsReserved(t *testing.T) {
+	spec := extraSpec(t)
+	spec.GitHubToken = "ghs_scoped"
+	spec.AnthropicAPIKey = "sk-test"
+	spec.BotLogin = "bot[bot]"
+	args, err := BuildDockerRunArgs(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for i, a := range args {
+		if a != "-e" || i+1 >= len(args) {
+			continue
+		}
+		name, _, _ := strings.Cut(args[i+1], "=")
+		seen++
+		if config.ReservedEnvReason(name) == "" {
+			t.Errorf("BuildDockerRunArgs sets %s but env_allow would not refuse it", name)
+		}
+		bad := extraSpec(t)
+		bad.PassEnv = []string{name}
+		if _, err := BuildDockerRunArgs(bad); err == nil {
+			t.Errorf("BuildDockerRunArgs accepted PassEnv %s", name)
+		}
+	}
+	if seen < 10 {
+		t.Fatalf("expected the fixed -e entries, saw %d: %v", seen, args)
+	}
+}
+
+func TestBuildDockerRunArgs_PassEnvRefusesCredentialNames(t *testing.T) {
+	for _, n := range []string{"GH_TOKEN", "GITHUB_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN",
+		"GIT_ASKPASS", "DOCKER_HOST", "SSH_AUTH_SOCK", "LD_PRELOAD", "PATH", "HOME", "path"} {
+		spec := extraSpec(t)
+		spec.PassEnv = []string{n}
+		if _, err := BuildDockerRunArgs(spec); err == nil {
+			t.Errorf("PassEnv %s must be refused", n)
+		}
+	}
+	spec := extraSpec(t)
+	spec.ExtraEnv = map[string]string{"FAND_X": "1"}
+	spec.PassEnv = []string{"FAND_X"}
+	if _, err := BuildDockerRunArgs(spec); err == nil {
+		t.Error("PassEnv colliding with ExtraEnv must be refused")
+	}
+}
+
+func TestBuildDockerRunArgs_ExtraMountRefusesColon(t *testing.T) {
+	spec := extraSpec(t)
+	spec.ExtraMounts = []config.ExtraMount{{Path: "/tmp/a:/etc"}}
+	if _, err := BuildDockerRunArgs(spec); err == nil {
+		t.Error("mount path with ':' must be refused")
+	}
+}

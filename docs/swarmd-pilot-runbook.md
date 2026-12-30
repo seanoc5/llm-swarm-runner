@@ -80,3 +80,10 @@ projects:
 `--check-config` fails if a mount path is missing, relative, or would expose the Docker
 socket or a home credential folder (`~/.ssh`, `~/.aws`, `~/.claude`, ...). Env values are passed
 as `docker run -e NAME`, so they never appear in docker arguments or logs.
+
+Also refused: a mount path containing `:` (it changes how docker reads `-v`), the credential
+files `~/.claude.json`, `~/.pgpass` and `~/.config/rclone`, and any `env_allow` name that
+could replace the worker's own credentials: `GH_TOKEN`, `GITHUB_TOKEN`, `PATH`, `HOME` and
+anything starting `ANTHROPIC_`, `CLAUDE_`, `GIT_`, `DOCKER_`, `SSH_` or `LD_` (docker lets the
+last `-e` win, so a forwarded name would override the scoped value). A name that is not set in
+swarmd's environment only warns (`--check-config` and daemon start); docker drops it silently.

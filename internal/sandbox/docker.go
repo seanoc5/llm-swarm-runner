@@ -164,7 +164,13 @@ func BuildDockerRunArgs(spec ContainerSpec) ([]string, error) {
 	}
 	// `-e NAME` makes docker copy NAME from the docker CLI's own environment (swarmd's),
 	// so the value stays out of argv, `ps` and logs (#1311).
+	if errs := config.ValidateEnvAllow(spec.PassEnv); len(errs) > 0 {
+		return nil, fmt.Errorf("sandbox: env_allow: %s", strings.Join(errs, "; "))
+	}
 	for _, n := range spec.PassEnv {
+		if _, set := spec.ExtraEnv[n]; set {
+			return nil, fmt.Errorf("sandbox: env_allow %q collides with an env var swarmd sets", n)
+		}
 		args = append(args, "-e", n)
 	}
 

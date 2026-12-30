@@ -281,3 +281,30 @@ func TestParseHostConfig_ExtraMountsRejected(t *testing.T) {
 		t.Error("env_allow with a value: expected rejection")
 	}
 }
+
+func TestParseHostConfig_EnvAllowRejectsReservedNames(t *testing.T) {
+	for _, n := range []string{"GH_TOKEN", "GITHUB_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "GIT_DIR", "DOCKER_HOST", "SSH_AUTH_SOCK", "LD_PRELOAD", "PATH", "HOME"} {
+		raw := "projects:\n  - path: /opt/work/x\n    env_allow: [" + n + "]\n"
+		if _, err := ParseHostConfig([]byte(raw)); err == nil {
+			t.Errorf("env_allow %s: expected rejection", n)
+		}
+	}
+}
+
+func TestParseHostConfig_ExtraMountsRejectsColonAndMoreCredentialFiles(t *testing.T) {
+	home, _ := os.UserHomeDir()
+	for _, p := range []string{"/tmp/a:/etc", filepath.Join(home, ".claude.json"), filepath.Join(home, ".pgpass"), filepath.Join(home, ".config", "rclone")} {
+		raw := "projects:\n  - path: /opt/work/x\n    extra_mounts:\n      - path: " + p + "\n"
+		if _, err := ParseHostConfig([]byte(raw)); err == nil {
+			t.Errorf("mount %s: expected rejection", p)
+		}
+	}
+}
+
+func TestMissingEnv(t *testing.T) {
+	t.Setenv("SWARM_1311_PRESENT", "x")
+	got := MissingEnv([]string{"SWARM_1311_PRESENT", "SWARM_1311_ABSENT_QQ"})
+	if len(got) != 1 || got[0] != "SWARM_1311_ABSENT_QQ" {
+		t.Fatalf("MissingEnv = %v", got)
+	}
+}

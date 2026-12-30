@@ -381,10 +381,8 @@ func (c *HostConfig) Validate() error {
 		for _, e := range ValidateExtraMounts(p.ExtraMounts) {
 			errs = append(errs, fmt.Sprintf("projects[%d].extra_mounts: %s", i, e))
 		}
-		for _, n := range p.EnvAllow {
-			if !envNameRe.MatchString(n) {
-				errs = append(errs, fmt.Sprintf("projects[%d].env_allow %q must be a variable name (letters, digits, underscore)", i, n))
-			}
+		for _, e := range ValidateEnvAllow(p.EnvAllow) {
+			errs = append(errs, fmt.Sprintf("projects[%d].%s", i, e))
 		}
 	}
 	if len(errs) > 0 {
@@ -559,6 +557,10 @@ func ValidateExtraMounts(mounts []ExtraMount) []string {
 			errs = append(errs, fmt.Sprintf("%q must be an absolute path", m.Path))
 			continue
 		}
+		if strings.Contains(m.Path, ":") {
+			errs = append(errs, fmt.Sprintf("%q must not contain ':' (it changes how docker reads -v)", m.Path))
+			continue
+		}
 		if m.Mode != "" && m.Mode != "ro" && m.Mode != "rw" {
 			errs = append(errs, fmt.Sprintf("%q mode %q must be ro or rw", m.Path, m.Mode))
 		}
@@ -585,6 +587,7 @@ var credentialDirs = []string{
 	".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config/gcloud",
 	".config/gh", ".config/swarm", ".claude", ".npmrc", ".netrc", ".git-credentials",
 	".local/share/keyrings", ".password-store",
+	".claude.json", ".pgpass", ".config/rclone",
 }
 
 func within(p, dir string) bool {
