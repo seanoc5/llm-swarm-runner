@@ -62,3 +62,21 @@ cd /opt/work/oconeco/publicdocs-harvest-py && /opt/work/llm-swarm-runner/llm-sta
 ```
 
 Full repo rollback anchor (if ever needed): git tag `pre-swarmd-rewrite` (`e1a0c92`), branch `legacy/tmux-bash`, Docker image `llm-swarm-runner:pre-swarmd`.
+
+## Extra worker mounts and env (#1311)
+
+A project in `host.yml` can give its workers read access to data outside the repo.
+Paths and variable names live only in `host.yml`, never in the committed `.swarm/config.yml`.
+
+```yaml
+projects:
+  - path: /opt/work/fand-etl
+    extra_mounts:
+      - path: /mnt/onedrive/john   # mounted at the same path in the container
+        mode: ro                   # ro (default) or rw
+    env_allow: [FAND_DB_URL]       # names only; values come from swarmd's own environment
+```
+
+`--check-config` fails if a mount path is missing, relative, or would expose the Docker
+socket or a home credential folder (`~/.ssh`, `~/.aws`, `~/.claude`, ...). Env values are passed
+as `docker run -e NAME`, so they never appear in docker arguments or logs.
