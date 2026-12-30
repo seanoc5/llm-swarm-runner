@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -132,6 +133,21 @@ func main() {
 	dispatcher.APIKey = os.Getenv(hostCfg.Drivers.APIKeyEnv)
 	dispatcher.MaxOAuthConcurrent = hostCfg.Drivers.MaxOAuthConcurrent
 
+	if ghClient != nil {
+		// Incremental syncs cannot see closures, so confirm with GitHub right before any launch.
+		dispatcher.ConfirmOpen = func(cctx context.Context, rc *config.RepoConfig, iss store.Issue) (bool, error) {
+			parts := strings.SplitN(rc.Repo, "/", 2)
+			if len(parts) != 2 {
+				return false, fmt.Errorf("invalid repo slug %q", rc.Repo)
+			}
+			open, err := ghClient.IssueIsOpen(cctx, parts[0], parts[1], iss.Number)
+			if err == nil && !open {
+				_ = st.MarkIssueClosed(cctx, rc.Repo, iss.Number)
+			}
+			return open, err
+		}
+	}
+
 	cmdExec := NewCommandExecutor(st, repoByID, bridge, ghOps)
 	ctrl := control.NewServer(hostCfg.HostID, st, cmdExec)
 	ctrl.Slugs = slugByID
@@ -159,6 +175,19 @@ func main() {
 				rc.Repo, iss.Number, actor, rc.Sandbox.Profile, dispatcher.AuthMode)
 		}
 		return launched, reason, nil
+	}
+	planner := newSyncPlanner()
+	syncNow := make(chan string, 16)
+	ctrl.SyncTrigger = func(projectID string) bool {
+		if _, ok := repoByID[projectID]; !ok {
+			return false
+		}
+		select {
+		case syncNow <- projectID:
+			return true
+		default:
+			return false
+		}
 	}
 	if _, _, err := ctrl.ListenUnix(ctx, hostCfg.SocketPath); err != nil {
 		log.Fatalf("listen unix socket %s: %v", hostCfg.SocketPath, err)
@@ -197,11 +226,15 @@ func main() {
 
 		for _, rc := range repoCfgs {
 			if ghClient != nil {
-				openIssueSet, err := syncProject(ctx, st, ghClient, engine, rc)
+				syncStart := time.Now()
+				opts := planner.options(rc.Repo, syncStart)
+				res, err := syncProject(ctx, st, ghClient, engine, rc, syncParams{Opts: opts, BotLogin: hostCfg.GitHubApp.BotLogin})
 				if err != nil {
 					log.Printf("[%s] sync error: %v", rc.Repo, err)
 					continue
 				}
+				planner.record(rc.Repo, syncStart, opts.Full, res)
+				openIssueSet := res.OpenIssues
 
 				// Dispatch eligible issues under weighted host caps.
 				if *dispatchWorkers {
@@ -245,6 +278,9 @@ func main() {
 			dispatcher.Wait()
 			return
 		case <-ticker.C:
+			tick()
+		case id := <-syncNow:
+			planner.requestFull(id)
 			tick()
 		}
 	}

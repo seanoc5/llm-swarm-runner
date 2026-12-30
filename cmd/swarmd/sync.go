@@ -6,6 +6,7 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/seanoc5/llm-swarm-runner/internal/config"
 	"github.com/seanoc5/llm-swarm-runner/internal/fsm"
@@ -15,7 +16,7 @@ import (
 
 // SyncGitHubClient is the narrow GitHub interface used by syncProject (allows deterministic tests).
 type SyncGitHubClient interface {
-	FetchRepoSnapshot(ctx context.Context, owner, repo string) (*ghsync.RepoSnapshot, error)
+	FetchRepoSnapshot(ctx context.Context, owner, repo string, opts ghsync.SnapshotOptions) (*ghsync.RepoSnapshot, error)
 	FetchCheckRuns(ctx context.Context, owner, repo, sha, etag string) (*ghsync.CheckRunsResult, error)
 }
 
@@ -28,31 +29,120 @@ func isTerminalCIState(ciState string) bool {
 	}
 }
 
+const (
+	// fullSyncInterval is how often a repo is read in full (all open issues) so closures are
+	// noticed; ticks in between only read issues updated since the previous sync.
+	fullSyncInterval = time.Hour
+	// incrementalSkew widens the incremental window so clock skew or a slow previous sync
+	// cannot hide an issue updated while that sync was running.
+	incrementalSkew = 2 * time.Minute
+)
+
+// syncPlanner decides per repo whether the next sync is a full or an incremental read.
+// A repo with no history (daemon start, newly added repo) always gets a full read. It is
+// only touched from the daemon's main loop goroutine, so it needs no locking.
+type syncPlanner struct {
+	fullEvery time.Duration
+	lastFull  map[string]time.Time
+	lastStart map[string]time.Time
+	forceFull map[string]bool
+}
+
+func newSyncPlanner() *syncPlanner {
+	return &syncPlanner{
+		fullEvery: fullSyncInterval,
+		lastFull:  make(map[string]time.Time),
+		lastStart: make(map[string]time.Time),
+		forceFull: make(map[string]bool),
+	}
+}
+
+// requestFull makes the next sync of repo a full read ("sync now").
+func (p *syncPlanner) requestFull(repo string) { p.forceFull[repo] = true }
+
+func (p *syncPlanner) options(repo string, now time.Time) ghsync.SnapshotOptions {
+	lf, seen := p.lastFull[repo]
+	if !seen || p.forceFull[repo] || now.Sub(lf) >= p.fullEvery {
+		return ghsync.SnapshotOptions{Full: true}
+	}
+	return ghsync.SnapshotOptions{Since: p.lastStart[repo].Add(-incrementalSkew)}
+}
+
+// record notes a successful sync that began at start. A full read only counts as one when
+// its issue list came back complete; otherwise the next tick retries a full read.
+func (p *syncPlanner) record(repo string, start time.Time, wasFull bool, res *syncResult) {
+	p.lastStart[repo] = start
+	if wasFull && res != nil && res.FullRead {
+		p.lastFull[repo] = start
+		delete(p.forceFull, repo)
+	}
+}
+
+// syncParams carries per-tick inputs to syncProject.
+type syncParams struct {
+	Opts ghsync.SnapshotOptions
+	// BotLogin is the GitHub App bot login whose PRs are swarmd's own (e.g. "swarm-runner[bot]").
+	BotLogin string
+}
+
+// syncResult is what one syncProject call learned.
+type syncResult struct {
+	// OpenIssues are issues known to be open: everything read this tick, plus (when the
+	// read was not complete) every issue the store still believes open.
+	OpenIssues map[int]bool
+	// Confirmed are issues seen as open on GitHub during this very read.
+	Confirmed map[int]bool
+	// FullRead is true when the whole open-issue list was read (closures are authoritative).
+	FullRead bool
+}
+
+func trimBotSuffix(login string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(login)), "[bot]")
+}
+
+// isOwnPR reports whether swarmd created the PR: authored by the swarm GitHub App bot
+// (GraphQL reports it without the "[bot]" suffix) or produced by a recorded worker run.
+// Other bots (dependabot) and humans' PRs from the tmux swarm are foreign.
+func isOwnPR(ctx context.Context, st *store.Store, repo string, rpr ghsync.RemotePR, botLogin string) bool {
+	if a, b := trimBotSuffix(rpr.AuthorLogin), trimBotSuffix(botLogin); a != "" && a == b {
+		return true
+	}
+	ok, err := st.HasRunForPR(ctx, repo, rpr.Number)
+	return err == nil && ok
+}
+
 // syncProject fetches a single repo's GraphQL snapshot, reconciles open/closed
 // issues and PRs in SQLite, gates REST CheckRuns lookups on HeadSHA/RollupState
 // changes with ETag caching (#1247), expires stale PR decisions, and steps the FSM.
-// Returns the set of currently open issue numbers on GitHub.
+// Issues are only marked closed after a complete read of the open-issue list; PRs that
+// swarmd did not create never reach the FSM unless the repo opts in (issue #1310).
 func syncProject(
 	ctx context.Context,
 	st *store.Store,
 	gh SyncGitHubClient,
 	engine *fsm.Engine,
 	rc *config.RepoConfig,
-) (map[int]bool, error) {
+	params syncParams,
+) (*syncResult, error) {
 	parts := strings.SplitN(rc.Repo, "/", 2)
 	if len(parts) != 2 {
 		return nil, fmt.Errorf("invalid repo slug %q", rc.Repo)
 	}
 	owner, repo := parts[0], parts[1]
 
-	snap, err := gh.FetchRepoSnapshot(ctx, owner, repo)
+	snap, err := gh.FetchRepoSnapshot(ctx, owner, repo, params.Opts)
 	if err != nil {
 		return nil, err
 	}
+	if snap.IssuesCapped || snap.PRsCapped {
+		log.Printf("[%s] WARNING: GitHub read hit the %d-page cap (issues capped=%v read %d of %d; PRs capped=%v read %d of %d); closures are not inferred from truncated lists",
+			rc.Repo, ghsync.DefaultMaxPages, snap.IssuesCapped, len(snap.Issues), snap.IssuesTotal,
+			snap.PRsCapped, len(snap.PullRequests), snap.PRsTotal)
+	}
 
-	openIssueSet := make(map[int]bool, len(snap.Issues))
+	confirmed := make(map[int]bool, len(snap.Issues))
 	for _, iss := range snap.Issues {
-		openIssueSet[iss.Number] = true
+		confirmed[iss.Number] = true
 		existing, err := st.GetIssue(ctx, rc.Repo, iss.Number)
 		state := "eligible"
 		worktree, branch, container := "", "", ""
@@ -81,19 +171,33 @@ func syncProject(
 		})
 	}
 
-	// Only mark missing issues closed when snapshot was not truncated at SnapshotIssueLimit.
-	if len(snap.Issues) < ghsync.SnapshotIssueLimit {
-		if openStored, err := st.ListOpenIssues(ctx, rc.Repo); err == nil {
-			for _, si := range openStored {
-				if !openIssueSet[si.Number] {
-					_ = st.MarkIssueClosed(ctx, rc.Repo, si.Number)
-				}
+	// Issues absent from the read are closed only after a complete read of the open list.
+	// Otherwise they stay as stored (and count as open for dependency checks).
+	openIssueSet := make(map[int]bool, len(confirmed))
+	for n := range confirmed {
+		openIssueSet[n] = true
+	}
+	if openStored, err := st.ListOpenIssues(ctx, rc.Repo); err == nil {
+		for _, si := range openStored {
+			if confirmed[si.Number] {
+				continue
+			}
+			if snap.IssuesComplete {
+				_ = st.MarkIssueClosed(ctx, rc.Repo, si.Number)
+			} else {
+				openIssueSet[si.Number] = true
 			}
 		}
 	}
 
+	foreignPRSet := make(map[int]bool)
 	openPRSet := make(map[int]bool, len(snap.PullRequests))
 	for _, rpr := range snap.PullRequests {
+		if !rc.Governance.AdoptForeignPRs && !isOwnPR(ctx, st, rc.Repo, rpr, params.BotLogin) {
+			// Not swarmd's PR (e.g. from the tmux swarm): no row, no CI lookups, no decision.
+			foreignPRSet[rpr.Number] = true
+			continue
+		}
 		openPRSet[rpr.Number] = true
 		existing, getErr := st.GetPullRequest(ctx, rc.Repo, rpr.Number)
 
@@ -174,20 +278,38 @@ func syncProject(
 		}
 	}
 
-	// Reconcile PRs that were merged/closed on GitHub and expire their stale open decisions.
-	if len(snap.PullRequests) < ghsync.SnapshotPRLimit {
-		if openStoredPRs, err := st.ListOpenPullRequests(ctx, rc.Repo); err == nil {
-			for _, spr := range openStoredPRs {
-				if !openPRSet[spr.Number] {
-					_ = st.MarkPullRequestClosed(ctx, rc.Repo, spr.Number)
-					if n, err := st.ExpireDecisionsForRef(ctx, rc.Repo, "pr", strconv.Itoa(spr.Number), "pr_closed_on_github"); err == nil && n > 0 {
-						log.Printf("[%s#%d] PR closed on GitHub; expired %d stale decision(s)", rc.Repo, spr.Number, n)
-					}
-				}
+	// Reconcile stored PRs that are no longer tracked and expire their stale open decisions:
+	// merged/closed on GitHub (only after a complete PR read), or foreign PRs that an earlier
+	// version of the sync had adopted.
+	if openStoredPRs, err := st.ListOpenPullRequests(ctx, rc.Repo); err == nil {
+		for _, spr := range openStoredPRs {
+			if openPRSet[spr.Number] {
+				continue
+			}
+			reason := ""
+			switch {
+			case foreignPRSet[spr.Number]:
+				reason = "pr_not_swarmd_owned"
+			case snap.PRsComplete:
+				reason = "pr_closed_on_github"
+			default:
+				continue
+			}
+			_ = st.MarkPullRequestClosed(ctx, rc.Repo, spr.Number)
+			if n, err := st.ExpireDecisionsForRef(ctx, rc.Repo, "pr", strconv.Itoa(spr.Number), reason); err == nil && n > 0 {
+				log.Printf("[%s#%d] PR dropped (%s); expired %d stale decision(s)", rc.Repo, spr.Number, reason, n)
 			}
 		}
 	}
 
 	_ = st.UpdateProjectSync(ctx, rc.Repo, "")
-	return openIssueSet, nil
+	_ = st.SetSyncStats(ctx, rc.Repo, store.SyncStats{
+		IssuesRead:  len(snap.Issues),
+		IssuesTotal: snap.IssuesTotal,
+		PRsRead:     len(snap.PullRequests),
+		PRsTotal:    snap.PRsTotal,
+		FullRead:    snap.IssuesComplete,
+		Capped:      snap.IssuesCapped || snap.PRsCapped,
+	})
+	return &syncResult{OpenIssues: openIssueSet, Confirmed: confirmed, FullRead: snap.IssuesComplete}, nil
 }

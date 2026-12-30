@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/seanoc5/llm-swarm-runner/internal/config"
 	"github.com/seanoc5/llm-swarm-runner/internal/fsm"
@@ -20,9 +21,11 @@ type fakeSyncGitHub struct {
 	snapshot      *ghsync.RepoSnapshot
 	checkRunsResp func(sha, etag string) (*ghsync.CheckRunsResult, error)
 	calls         []checkRunCall
+	lastOpts      ghsync.SnapshotOptions
 }
 
-func (f *fakeSyncGitHub) FetchRepoSnapshot(ctx context.Context, owner, repo string) (*ghsync.RepoSnapshot, error) {
+func (f *fakeSyncGitHub) FetchRepoSnapshot(ctx context.Context, owner, repo string, opts ghsync.SnapshotOptions) (*ghsync.RepoSnapshot, error) {
+	f.lastOpts = opts
 	return f.snapshot, nil
 }
 
@@ -30,6 +33,11 @@ func (f *fakeSyncGitHub) FetchCheckRuns(ctx context.Context, owner, repo, sha, e
 	f.calls = append(f.calls, checkRunCall{SHA: sha, ETag: etag})
 	return f.checkRunsResp(sha, etag)
 }
+
+const testBotLogin = "swarm-runner[bot]"
+
+// fullSync is a complete read by the swarm bot's host config.
+var fullSync = syncParams{Opts: ghsync.SnapshotOptions{Full: true}, BotLogin: testBotLogin}
 
 func TestSyncProject_ETagAndRollupSkipAndStaleDecisionExpiry(t *testing.T) {
 	ctx := context.Background()
@@ -57,8 +65,11 @@ func TestSyncProject_ETagAndRollupSkipAndStaleDecisionExpiry(t *testing.T) {
 				{Number: 10, Title: "Open issue", State: "OPEN"},
 			},
 			PullRequests: []ghsync.RemotePR{
-				{Number: 329, HeadSHA: "sha1111111", BaseBranch: "main", Mergeable: "MERGEABLE", RollupState: "PENDING"},
+				// GraphQL reports the App bot's login without the "[bot]" suffix.
+				{Number: 329, HeadSHA: "sha1111111", BaseBranch: "main", Mergeable: "MERGEABLE", RollupState: "PENDING", AuthorLogin: "swarm-runner", AuthorBot: true},
 			},
+			IssuesComplete: true,
+			PRsComplete:    true,
 		},
 		checkRunsResp: func(sha, etag string) (*ghsync.CheckRunsResult, error) {
 			if etag == `W/"e1"` {
@@ -69,7 +80,7 @@ func TestSyncProject_ETagAndRollupSkipAndStaleDecisionExpiry(t *testing.T) {
 	}
 
 	// Tick 1: initial PENDING PR -> fetches check-runs with empty ETag and stores W/"e1".
-	if _, err := syncProject(ctx, st, gh, engine, rc); err != nil {
+	if _, err := syncProject(ctx, st, gh, engine, rc, fullSync); err != nil {
 		t.Fatal(err)
 	}
 	if len(gh.calls) != 1 || gh.calls[0].ETag != "" {
@@ -77,7 +88,7 @@ func TestSyncProject_ETagAndRollupSkipAndStaleDecisionExpiry(t *testing.T) {
 	}
 
 	// Tick 2: still PENDING -> sends cached ETag W/"e1", receives 304 NotModified, preserves CIState.
-	if _, err := syncProject(ctx, st, gh, engine, rc); err != nil {
+	if _, err := syncProject(ctx, st, gh, engine, rc, fullSync); err != nil {
 		t.Fatal(err)
 	}
 	if len(gh.calls) != 2 || gh.calls[1].ETag != `W/"e1"` {
@@ -89,7 +100,7 @@ func TestSyncProject_ETagAndRollupSkipAndStaleDecisionExpiry(t *testing.T) {
 	gh.checkRunsResp = func(sha, etag string) (*ghsync.CheckRunsResult, error) {
 		return &ghsync.CheckRunsResult{CIState: "GREEN", ETag: `W/"e2"`}, nil
 	}
-	if _, err := syncProject(ctx, st, gh, engine, rc); err != nil {
+	if _, err := syncProject(ctx, st, gh, engine, rc, fullSync); err != nil {
 		t.Fatal(err)
 	}
 	if len(gh.calls) != 3 || gh.calls[2].ETag != `W/"e1"` {
@@ -101,7 +112,7 @@ func TestSyncProject_ETagAndRollupSkipAndStaleDecisionExpiry(t *testing.T) {
 	}
 
 	// Tick 4: unchanged HeadSHA + unchanged terminal RollupState (SUCCESS) -> 0 REST calls!
-	if _, err := syncProject(ctx, st, gh, engine, rc); err != nil {
+	if _, err := syncProject(ctx, st, gh, engine, rc, fullSync); err != nil {
 		t.Fatal(err)
 	}
 	if len(gh.calls) != 3 {
@@ -113,7 +124,7 @@ func TestSyncProject_ETagAndRollupSkipAndStaleDecisionExpiry(t *testing.T) {
 	gh.checkRunsResp = func(sha, etag string) (*ghsync.CheckRunsResult, error) {
 		return &ghsync.CheckRunsResult{NotModified: true, ETag: etag}, nil
 	}
-	if _, err := syncProject(ctx, st, gh, engine, rc); err != nil {
+	if _, err := syncProject(ctx, st, gh, engine, rc, fullSync); err != nil {
 		t.Fatal(err)
 	}
 	if len(gh.calls) != 4 || gh.calls[3].ETag != `W/"e2"` {
@@ -136,7 +147,7 @@ func TestSyncProject_ETagAndRollupSkipAndStaleDecisionExpiry(t *testing.T) {
 	gh.checkRunsResp = func(sha, etag string) (*ghsync.CheckRunsResult, error) {
 		return &ghsync.CheckRunsResult{CIState: "PENDING", ETag: `W/"e3"`}, nil
 	}
-	if _, err := syncProject(ctx, st, gh, engine, rc); err != nil {
+	if _, err := syncProject(ctx, st, gh, engine, rc, fullSync); err != nil {
 		t.Fatal(err)
 	}
 	if len(gh.calls) != 5 || gh.calls[4].SHA != "sha2222222" || gh.calls[4].ETag != "" {
@@ -152,7 +163,7 @@ func TestSyncProject_ETagAndRollupSkipAndStaleDecisionExpiry(t *testing.T) {
 	gh.checkRunsResp = func(sha, etag string) (*ghsync.CheckRunsResult, error) {
 		return &ghsync.CheckRunsResult{CIState: "GREEN", ETag: `W/"e4"`}, nil
 	}
-	_, _ = syncProject(ctx, st, gh, engine, rc)
+	_, _ = syncProject(ctx, st, gh, engine, rc, fullSync)
 	decs, _ = st.ListDecisions(ctx, "open")
 	if len(decs) != 1 {
 		t.Fatalf("expected 1 open decision for sha2222222, got %d", len(decs))
@@ -161,7 +172,7 @@ func TestSyncProject_ETagAndRollupSkipAndStaleDecisionExpiry(t *testing.T) {
 	// Tick 7: PR #329 and issue #10 closed on GitHub -> both closed in store, decision expired.
 	gh.snapshot.PullRequests = nil
 	gh.snapshot.Issues = nil
-	if _, err := syncProject(ctx, st, gh, engine, rc); err != nil {
+	if _, err := syncProject(ctx, st, gh, engine, rc, fullSync); err != nil {
 		t.Fatal(err)
 	}
 	openPRs, _ := st.ListOpenPullRequests(ctx, rc.Repo)
@@ -175,5 +186,240 @@ func TestSyncProject_ETagAndRollupSkipAndStaleDecisionExpiry(t *testing.T) {
 	decs, _ = st.ListDecisions(ctx, "open")
 	if len(decs) != 0 {
 		t.Fatalf("expected stale PR decision to expire when PR closes, still open: %+v", decs)
+	}
+}
+
+func newSyncFixture(t *testing.T, repo string) (*store.Store, *config.RepoConfig, *fsm.Engine) {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "swarm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	rc := &config.RepoConfig{Repo: repo, LocalPath: t.TempDir(), DefaultBranch: "main"}
+	if err := st.UpsertProject(context.Background(), store.Project{ID: rc.Repo, LocalPath: rc.LocalPath, ConfigSHA: "c1"}); err != nil {
+		t.Fatal(err)
+	}
+	return st, rc, &fsm.Engine{Store: st}
+}
+
+func pendingChecks(sha, etag string) (*ghsync.CheckRunsResult, error) {
+	return &ghsync.CheckRunsResult{CIState: "PENDING", ETag: `W/"p"`}, nil
+}
+
+func bigSnapshot(nIssues, nPRs int) *ghsync.RepoSnapshot {
+	snap := &ghsync.RepoSnapshot{
+		Owner: "seanoc5", Repo: "fand-etl",
+		IssuesTotal: nIssues, PRsTotal: nPRs,
+		IssuesComplete: true, PRsComplete: true,
+	}
+	for n := nIssues; n >= 1; n-- { // newest-updated first
+		snap.Issues = append(snap.Issues, ghsync.RemoteIssue{Number: n, Title: "issue", State: "OPEN"})
+	}
+	for n := nPRs; n >= 1; n-- {
+		snap.PullRequests = append(snap.PullRequests, ghsync.RemotePR{
+			Number: 1000 + n, HeadSHA: "sha", BaseBranch: "main", RollupState: "PENDING", AuthorLogin: "swarm-runner", AuthorBot: true,
+		})
+	}
+	return snap
+}
+
+func TestSyncProject_ReadsWholeLargeRepoAndRecordsCoverage(t *testing.T) {
+	ctx := context.Background()
+	st, rc, engine := newSyncFixture(t, "seanoc5/fand-etl")
+	gh := &fakeSyncGitHub{snapshot: bigSnapshot(203, 100), checkRunsResp: pendingChecks}
+
+	res, err := syncProject(ctx, st, gh, engine, rc, fullSync)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.FullRead || len(res.OpenIssues) != 203 || len(res.Confirmed) != 203 {
+		t.Fatalf("result = full:%v open:%d confirmed:%d, want full 203 203", res.FullRead, len(res.OpenIssues), len(res.Confirmed))
+	}
+	if issues, _ := st.ListOpenIssues(ctx, rc.Repo); len(issues) != 203 {
+		t.Fatalf("stored open issues = %d, want 203", len(issues))
+	}
+	if prs, _ := st.ListOpenPullRequests(ctx, rc.Repo); len(prs) != 100 {
+		t.Fatalf("stored open PRs = %d, want 100", len(prs))
+	}
+	stats, err := st.GetSyncStats(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := stats[rc.Repo]
+	if got.IssuesRead != 203 || got.IssuesTotal != 203 || got.PRsRead != 100 || got.PRsTotal != 100 || !got.FullRead || got.Capped {
+		t.Fatalf("sync stats = %+v", got)
+	}
+}
+
+func TestSyncProject_ClosureOutsideNewestPageNeedsCompleteRead(t *testing.T) {
+	ctx := context.Background()
+	st, rc, engine := newSyncFixture(t, "seanoc5/fand-etl")
+	gh := &fakeSyncGitHub{snapshot: bigSnapshot(203, 0), checkRunsResp: pendingChecks}
+	if _, err := syncProject(ctx, st, gh, engine, rc, fullSync); err != nil {
+		t.Fatal(err)
+	}
+
+	// Issue 3 is among the oldest-updated, far outside the newest 100. It is closed on GitHub.
+	closed := gh.snapshot.Issues[:0:0]
+	for _, iss := range gh.snapshot.Issues {
+		if iss.Number != 3 {
+			closed = append(closed, iss)
+		}
+	}
+
+	// Incremental read (only the 5 newest issues came back, not complete): nothing may be closed,
+	// and issue 3 must still count as open for dependency checks.
+	gh.snapshot = &ghsync.RepoSnapshot{Issues: closed[:5], IssuesTotal: 202, PRsComplete: true}
+	res, err := syncProject(ctx, st, gh, engine, rc, syncParams{Opts: ghsync.SnapshotOptions{Since: time.Now()}, BotLogin: testBotLogin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.FullRead {
+		t.Fatal("incremental read must not report FullRead")
+	}
+	if iss, err := st.GetIssue(ctx, rc.Repo, 3); err != nil || iss.State == "closed" {
+		t.Fatalf("issue 3 closed by an incremental read: %+v err=%v", iss, err)
+	}
+	if !res.OpenIssues[3] || res.Confirmed[3] {
+		t.Fatalf("issue 3 must be open-but-unconfirmed after an incremental read: open=%v confirmed=%v", res.OpenIssues[3], res.Confirmed[3])
+	}
+
+	// A capped full read is also incomplete: still nothing closed.
+	gh.snapshot = &ghsync.RepoSnapshot{Issues: closed[:100], IssuesTotal: 202, IssuesCapped: true, PRsComplete: true}
+	if _, err := syncProject(ctx, st, gh, engine, rc, fullSync); err != nil {
+		t.Fatal(err)
+	}
+	if iss, _ := st.GetIssue(ctx, rc.Repo, 3); iss.State == "closed" {
+		t.Fatal("issue 3 closed by a capped read")
+	}
+
+	// Complete read without issue 3: now it is closed, and the other 202 stay open.
+	gh.snapshot = &ghsync.RepoSnapshot{Issues: closed, IssuesTotal: 202, IssuesComplete: true, PRsComplete: true}
+	res, err = syncProject(ctx, st, gh, engine, rc, fullSync)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if iss, _ := st.GetIssue(ctx, rc.Repo, 3); iss.State != "closed" {
+		t.Fatalf("issue 3 should be closed after a complete read, state=%q", iss.State)
+	}
+	if res.OpenIssues[3] || len(res.OpenIssues) != 202 {
+		t.Fatalf("open issues after complete read = %d (has 3: %v), want 202 without 3", len(res.OpenIssues), res.OpenIssues[3])
+	}
+}
+
+func TestSyncProject_ForeignPRNeverOpensDecision(t *testing.T) {
+	ctx := context.Background()
+	st, rc, engine := newSyncFixture(t, "seanoc5/fand-etl")
+	green := func(sha, etag string) (*ghsync.CheckRunsResult, error) {
+		return &ghsync.CheckRunsResult{CIState: "GREEN", ETag: `W/"g"`}, nil
+	}
+	gh := &fakeSyncGitHub{checkRunsResp: green, snapshot: &ghsync.RepoSnapshot{
+		PRsComplete: true, IssuesComplete: true,
+		PullRequests: []ghsync.RemotePR{
+			{Number: 1, HeadSHA: "own1", BaseBranch: "main", RollupState: "SUCCESS", AuthorLogin: "swarm-runner", AuthorBot: true},
+			{Number: 2, HeadSHA: "tmux2", BaseBranch: "main", RollupState: "SUCCESS", AuthorLogin: "seanoc5"},
+			{Number: 3, HeadSHA: "dep3", BaseBranch: "main", RollupState: "SUCCESS", AuthorLogin: "dependabot", AuthorBot: true},
+			{Number: 4, HeadSHA: "run4", BaseBranch: "main", RollupState: "SUCCESS", AuthorLogin: "seanoc5"},
+		},
+	}}
+	// PR 4 looks foreign by author but swarmd recorded a worker run that produced it.
+	if err := st.InsertRun(ctx, store.Run{ID: "r1", ProjectID: rc.Repo, IssueNumber: 9, PRNumber: 4, Kind: "worker", Driver: "claude", Status: "done"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := syncProject(ctx, st, gh, engine, rc, fullSync); err != nil {
+		t.Fatal(err)
+	}
+	decs, _ := st.ListDecisions(ctx, "open")
+	refs := map[string]bool{}
+	for _, d := range decs {
+		refs[d.RefID] = true
+	}
+	if len(decs) != 2 || !refs["1"] || !refs["4"] {
+		t.Fatalf("want decisions only for swarmd's own PRs 1 and 4, got %+v", decs)
+	}
+	for _, c := range gh.calls {
+		if c.SHA == "tmux2" || c.SHA == "dep3" {
+			t.Fatalf("foreign PR cost a check-runs call: %+v", gh.calls)
+		}
+	}
+	if prs, _ := st.ListOpenPullRequests(ctx, rc.Repo); len(prs) != 2 {
+		t.Fatalf("foreign PRs must not be stored, got %d open rows", len(prs))
+	}
+
+	// Opting in adopts the foreign PRs too.
+	rc.Governance.AdoptForeignPRs = true
+	if _, err := syncProject(ctx, st, gh, engine, rc, fullSync); err != nil {
+		t.Fatal(err)
+	}
+	if decs, _ = st.ListDecisions(ctx, "open"); len(decs) != 4 {
+		t.Fatalf("adopt_foreign_prs should open 4 decisions, got %d", len(decs))
+	}
+
+	// Opting back out drops the adopted foreign PRs and expires their decisions; own PRs stay.
+	rc.Governance.AdoptForeignPRs = false
+	if _, err := syncProject(ctx, st, gh, engine, rc, fullSync); err != nil {
+		t.Fatal(err)
+	}
+	decs, _ = st.ListDecisions(ctx, "open")
+	if len(decs) != 2 {
+		t.Fatalf("after opting out want 2 open decisions (PRs 1 and 4), got %+v", decs)
+	}
+}
+
+func TestSyncProject_IncompletePRReadDoesNotClosePRs(t *testing.T) {
+	ctx := context.Background()
+	st, rc, engine := newSyncFixture(t, "seanoc5/fand-etl")
+	gh := &fakeSyncGitHub{snapshot: bigSnapshot(0, 3), checkRunsResp: pendingChecks}
+	gh.snapshot.IssuesComplete = true
+	if _, err := syncProject(ctx, st, gh, engine, rc, fullSync); err != nil {
+		t.Fatal(err)
+	}
+	gh.snapshot.PullRequests = gh.snapshot.PullRequests[:1]
+	gh.snapshot.PRsComplete = false
+	gh.snapshot.PRsCapped = true
+	if _, err := syncProject(ctx, st, gh, engine, rc, fullSync); err != nil {
+		t.Fatal(err)
+	}
+	if prs, _ := st.ListOpenPullRequests(ctx, rc.Repo); len(prs) != 3 {
+		t.Fatalf("a capped PR read closed PRs: %d open, want 3", len(prs))
+	}
+}
+
+func TestSyncPlanner_FullAtStartThenIncrementalThenHourlyAndOnDemand(t *testing.T) {
+	p := newSyncPlanner()
+	t0 := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	repo := "seanoc5/fand-etl"
+
+	if o := p.options(repo, t0); !o.Full {
+		t.Fatal("first read after daemon start must be full")
+	}
+	// An incomplete "full" read (cap hit) does not count: next tick tries a full read again.
+	p.record(repo, t0, true, &syncResult{FullRead: false})
+	if o := p.options(repo, t0.Add(time.Minute)); !o.Full {
+		t.Fatal("full read that was not complete must be retried")
+	}
+	p.record(repo, t0.Add(time.Minute), true, &syncResult{FullRead: true})
+
+	o := p.options(repo, t0.Add(2*time.Minute))
+	if o.Full || !o.Since.Equal(t0.Add(time.Minute).Add(-incrementalSkew)) {
+		t.Fatalf("between full reads want incremental since last start minus skew, got %+v", o)
+	}
+	p.record(repo, t0.Add(2*time.Minute), false, &syncResult{})
+	if o := p.options(repo, t0.Add(time.Minute+fullSyncInterval)); !o.Full {
+		t.Fatal("an hour after the last full read the next read must be full")
+	}
+
+	p.requestFull(repo)
+	if o := p.options(repo, t0.Add(3*time.Minute)); !o.Full {
+		t.Fatal("sync now must force a full read")
+	}
+	p.record(repo, t0.Add(3*time.Minute), true, &syncResult{FullRead: true})
+	if o := p.options(repo, t0.Add(4*time.Minute)); o.Full {
+		t.Fatal("force flag must clear after a complete full read")
+	}
+	if o := p.options("seanoc5/other", t0); !o.Full {
+		t.Fatal("a repo added later starts with a full read")
 	}
 }

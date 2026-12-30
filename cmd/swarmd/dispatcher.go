@@ -50,6 +50,10 @@ type Dispatcher struct {
 	VerifyRunner       verify.CmdRunner // optional override for tests
 	SkipPush           bool             // test-only flag to skip remote git push
 	Now                func() time.Time
+	// ConfirmOpen, when set, is asked right before a worker starts whether the issue is
+	// still open on GitHub (incremental syncs cannot see closures). An error or false
+	// aborts the launch (issue #1310).
+	ConfirmOpen func(ctx context.Context, rc *config.RepoConfig, iss store.Issue) (bool, error)
 
 	mu           sync.Mutex
 	activeWeight float64
@@ -276,6 +280,18 @@ func (d *Dispatcher) release(rc *config.RepoConfig, key string, usesOAuth bool) 
 
 func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss store.Issue, key string, apiKey string, usesOAuth bool) {
 	defer d.release(rc, key, usesOAuth)
+
+	if d.ConfirmOpen != nil {
+		open, err := d.ConfirmOpen(ctx, rc, iss)
+		if err != nil {
+			log.Printf("[%s] worker not started: cannot confirm issue is open: %v", key, err)
+			return
+		}
+		if !open {
+			log.Printf("[%s] worker not started: issue is closed on GitHub", key)
+			return
+		}
+	}
 
 	runID := ulid.New()
 	repoShort := rc.Repo

@@ -26,6 +26,17 @@ CREATE TABLE IF NOT EXISTS projects (
     last_synced_at  TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS project_sync (
+    project_id      TEXT PRIMARY KEY REFERENCES projects(id),
+    issues_read     INTEGER NOT NULL DEFAULT 0,
+    issues_total    INTEGER NOT NULL DEFAULT 0,
+    prs_read        INTEGER NOT NULL DEFAULT 0,
+    prs_total       INTEGER NOT NULL DEFAULT 0,
+    full_read       INTEGER NOT NULL DEFAULT 0,
+    capped          INTEGER NOT NULL DEFAULT 0,
+    last_full_at    TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS issues (
     project_id      TEXT NOT NULL REFERENCES projects(id),
     number          INTEGER NOT NULL,
@@ -255,6 +266,21 @@ type Project struct {
 	LastSyncedAt string `json:"last_synced_at"`
 	// Slug is the resolved display slug; filled by the control server, not persisted.
 	Slug string `json:"slug,omitempty"`
+	// Sync is the latest GitHub read coverage; filled by the control server from project_sync.
+	Sync *SyncStats `json:"sync,omitempty"`
+}
+
+// SyncStats is how much of a repo's open issues/PRs the last sync read ("read N of M").
+type SyncStats struct {
+	IssuesRead  int `json:"issues_read"`
+	IssuesTotal int `json:"issues_total"`
+	PRsRead     int `json:"prs_read"`
+	PRsTotal    int `json:"prs_total"`
+	// FullRead is true when the last read covered every open issue (not an incremental one).
+	FullRead bool `json:"full_read"`
+	// Capped is true when the page safety cap truncated the last read.
+	Capped     bool   `json:"capped"`
+	LastFullAt string `json:"last_full_at,omitempty"`
 }
 
 type Issue struct {
@@ -391,6 +417,61 @@ func (s *Store) UpdateProjectSync(ctx context.Context, projectID, restETag strin
 		`UPDATE projects SET last_rest_etag = ?, last_synced_at = ? WHERE id = ?`,
 		restETag, nowRFC3339(), projectID)
 	return err
+}
+
+// SetSyncStats records the read coverage of a project's latest sync. last_full_at only
+// advances when st.FullRead is true.
+func (s *Store) SetSyncStats(ctx context.Context, projectID string, st SyncStats) error {
+	lastFull := ""
+	if st.FullRead {
+		lastFull = nowRFC3339()
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO project_sync(project_id, issues_read, issues_total, prs_read, prs_total, full_read, capped, last_full_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(project_id) DO UPDATE SET
+			issues_read = excluded.issues_read, issues_total = excluded.issues_total,
+			prs_read = excluded.prs_read, prs_total = excluded.prs_total,
+			full_read = excluded.full_read, capped = excluded.capped,
+			last_full_at = CASE WHEN excluded.last_full_at != '' THEN excluded.last_full_at ELSE project_sync.last_full_at END
+	`, projectID, st.IssuesRead, st.IssuesTotal, st.PRsRead, st.PRsTotal, boolInt(st.FullRead), boolInt(st.Capped), lastFull)
+	return err
+}
+
+// GetSyncStats returns the recorded read coverage per project id.
+func (s *Store) GetSyncStats(ctx context.Context) (map[string]SyncStats, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT project_id, issues_read, issues_total, prs_read, prs_total, full_read, capped, last_full_at FROM project_sync`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]SyncStats)
+	for rows.Next() {
+		var id string
+		var st SyncStats
+		var full, capped int
+		if err := rows.Scan(&id, &st.IssuesRead, &st.IssuesTotal, &st.PRsRead, &st.PRsTotal, &full, &capped, &st.LastFullAt); err != nil {
+			return nil, err
+		}
+		st.FullRead, st.Capped = full != 0, capped != 0
+		out[id] = st
+	}
+	return out, rows.Err()
+}
+
+// HasRunForPR reports whether swarmd itself recorded a worker run that produced this PR.
+func (s *Store) HasRunForPR(ctx context.Context, projectID string, prNumber int) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(1) FROM runs WHERE project_id = ? AND pr_number = ?`, projectID, prNumber).Scan(&n)
+	return n > 0, err
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
