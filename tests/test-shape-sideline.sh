@@ -188,7 +188,7 @@ for fn in coord_inbox_write mtime_epoch is_own_worktree_dir own_worktree_dirs_fo
     [ -n "$body" ] || red "could not extract '$fn' from $WATCH — renamed?"
     eval "$body"
 done
-declare -A SIDELINE_WAKE_FAIL_LOGGED=() SIDELINE_WAKE_SLOW=() SIDELINE_WAKE_REFUSED=() STRANDED_BRIEF_LOGGED=()
+declare -A SIDELINE_WAKE_FAIL_LOGGED=() SIDELINE_WAKE_SLOW=() SIDELINE_WAKE_SLOW_OUT=() SIDELINE_WAKE_REFUSED=() STRANDED_BRIEF_LOGGED=()
 
 # tmux as a function: one live iss-5 window with a settable activity time.
 LIVE=1; ACTIVITY=0; OTHER=0
@@ -358,20 +358,46 @@ sideline_wake_pass
 [ "$(inbox_notes)" -eq 0 ] || red "claimed brief must write no note"
 [ -z "${SIDELINE_WAKE_SLOW[5]:-}" ] || red "claimed brief must clear the slow state"
 green "rc=6 then claimed within grace: no note (#1304)"
-mv "$WT/.swarm/tasks/processing/$(basename "$BRIEF_Q")" "$BRIEF_Q"
+[ ! -e "$WT/.swarm/sidelined" ] || red "claimed slow start with a live window must remove the sidelined marker"
+green "claimed slow start clears the sidelined marker (#1304)"
+mv "$WT/.swarm/tasks/processing/$(basename "$BRIEF_Q")" "$BRIEF_Q"; touch "$WT/.swarm/sidelined"
 LIVE=0; sideline_wake_pass   # rc=6 again
 LIVE=1; sideline_wake_pass   # alive, within grace
 LIVE=0; sideline_wake_pass; sideline_wake_pass
 [ "$(inbox_notes)" -eq 1 ] || red "rc=6 then pane death writes exactly one note, got $(inbox_notes)"
+[ -e "$WT/.swarm/sidelined" ] || red "pane death must leave the sidelined marker for the wake retry"
 rm -f "$COORD_INBOX_DIR"/*.md; unset "SIDELINE_WAKE_FAIL_LOGGED[5]"
-green "rc=6 then pane dead: exactly one note (#1304)"
+green "rc=6 then pane dead: exactly one note, marker kept (#1304)"
 LIVE=0; echo 6 > "$TEST_DIR/provision-rc"
 sideline_wake_pass; LIVE=1
-SIDELINE_WAKE_SLOW[5]="$(( $(date +%s) - 700 )) ${SIDELINE_WAKE_SLOW[5]#* }"
+SIDELINE_WAKE_SLOW[5]="$(( $(date +%s) - 700 ))"$'\t'"${SIDELINE_WAKE_SLOW[5]#*$'\t'}"
 sideline_wake_pass; sideline_wake_pass
 [ "$(inbox_notes)" -eq 1 ] || red "rc=6 past the grace period writes exactly one note, got $(inbox_notes)"
+[ -e "$WT/.swarm/sidelined" ] || red "grace expiry must leave the sidelined marker"
 rm -f "$COORD_INBOX_DIR"/*.md; unset "SIDELINE_WAKE_FAIL_LOGGED[5]" "SIDELINE_WAKE_SLOW[5]"
-green "rc=6 then grace expired: exactly one note (#1304)"
+green "rc=6 then grace expired: exactly one note, marker kept (#1304)"
+
+# two queued briefs: the worker claims the first (the one that triggered the wake) while the second waits
+BRIEF_B="$WT/.swarm/tasks/inbox/zz second brief.md"; : > "$BRIEF_B"
+echo 6 > "$TEST_DIR/provision-rc"; echo "slow-start-output" > "$TEST_DIR/provision-out"
+LIVE=0; sideline_wake_pass; LIVE=1
+mv "$BRIEF_Q" "$WT/.swarm/tasks/processing/"
+SIDELINE_WAKE_SLOW[5]="$(( $(date +%s) - 700 ))"$'\t'"${SIDELINE_WAKE_SLOW[5]#*$'\t'}"
+sideline_wake_pass; sideline_wake_pass
+[ "$(inbox_notes)" -eq 0 ] || red "first brief claimed, second queued: no note expected, got $(inbox_notes)"
+[ ! -e "$WT/.swarm/sidelined" ] || red "two-brief claimed start must remove the marker"
+mv "$WT/.swarm/tasks/processing/$(basename "$BRIEF_Q")" "$BRIEF_Q"; rm -f "$BRIEF_B" "$TEST_DIR/provision-out"
+green "two queued briefs, first claimed: no false note after grace (#1304)"
+
+# the note keeps the wake output (and omits the section when there is none)
+touch "$WT/.swarm/sidelined"; LIVE=0; echo "slow-start-output" > "$TEST_DIR/provision-out"
+sideline_wake_pass; LIVE=0; sideline_wake_pass
+grep -q "slow-start-output" "$COORD_INBOX_DIR"/*.md || red "note must carry the wake's last output"
+rm -f "$COORD_INBOX_DIR"/*.md "$TEST_DIR/provision-out"; unset "SIDELINE_WAKE_FAIL_LOGGED[5]" "SIDELINE_WAKE_SLOW[5]"
+sideline_wake_pass; LIVE=0; sideline_wake_pass
+! grep -q "Last output" "$COORD_INBOX_DIR"/*.md || red "empty output must drop the Last output section"
+rm -f "$COORD_INBOX_DIR"/*.md; unset "SIDELINE_WAKE_FAIL_LOGGED[5]" "SIDELINE_WAKE_SLOW[5]"
+green "note carries wake output, section omitted when empty (#1304)"
 eval "$(extract_fn has_live_window_draining_brief)"
 
 echo 0 > "$TEST_DIR/provision-rc"

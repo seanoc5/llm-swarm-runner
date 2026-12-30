@@ -7107,34 +7107,44 @@ declare -A SIDELINE_WAKE_FAIL_LOGGED=()
 declare -A SIDELINE_WAKE_REFUSED=()
 # issue #1304: provision-worker.sh --wake exit 6 = slow start (pane alive,
 # container not up yet; busy host). Not a failure: SIDELINE_WAKE_SLOW[issue]=
-# "<epoch> <worktree>" defers the verdict to sideline_wake_slow_check.
+# "<epoch>\t<worktree>\t<brief path>" (tab-separated, paths may hold spaces)
+# defers the verdict to sideline_wake_slow_check; the wake's output is kept in
+# SIDELINE_WAKE_SLOW_OUT[issue] for the note.
 declare -A SIDELINE_WAKE_SLOW=()
+declare -A SIDELINE_WAKE_SLOW_OUT=()
 sideline_wake_write_failed() {
-    local issue="$1" wt_dir="$2" why="$3" out="$4"
+    local issue="$1" wt_dir="$2" why="$3" out="$4" tail_block=""
     SIDELINE_WAKE_FAIL_LOGGED[$issue]=1
-    coord_inbox_write sidelined_wake_failed "$(printf 'Waking sidelined issue #%s failed (%s). Its queued brief is still in %s/.swarm/tasks/inbox/. Last output:\n\n```\n%s\n```\n\nRetry by hand: `provision-worker.sh --wake %s`.\n' \
-        "$issue" "$why" "$wt_dir" "$(printf '%s\n' "$out" | tail -15)" "$issue")" \
+    [ -z "$out" ] || tail_block="$(printf ' Last output:\n\n```\n%s\n```\n' "$(printf '%s\n' "$out" | tail -15)")"
+    coord_inbox_write sidelined_wake_failed "$(printf 'Waking sidelined issue #%s failed (%s). Its queued brief is still in %s/.swarm/tasks/inbox/.%s\nRetry by hand: `provision-worker.sh --wake %s`.\n' \
+        "$issue" "$why" "$wt_dir" "$tail_block" "$issue")" \
         && log_event coord.inbox.write "trigger=sidelined_wake_failed issue=$issue"
 }
-# sideline_wake_slow_check: settle each deferred slow start. Brief claimed
-# (inbox empty) = fine, no note. Pane dead, or brief still unclaimed after
-# WATCH_WAKE_SLOW_GRACE_SECS (default 600) = exactly one note.
+# sideline_wake_slow_check: settle each deferred slow start. The brief that
+# triggered the wake having left inbox/ = claimed (another queued brief does
+# not matter); then, if the window is live, the worker is up, so drop the
+# sidelined marker that provision-worker.sh's early exit 6 never removed.
+# Pane dead, or that brief still unclaimed after WATCH_WAKE_SLOW_GRACE_SECS
+# (default 600) = exactly one note; the marker stays so the wake retries.
 sideline_wake_slow_check() {
-    local issue entry started wt_dir
+    local issue entry started rest wt_dir brief out
     for issue in "${!SIDELINE_WAKE_SLOW[@]}"; do
         entry="${SIDELINE_WAKE_SLOW[$issue]}"
-        started="${entry%% *}"; wt_dir="${entry#* }"
-        if [ -z "$(worker_inbox_brief "$wt_dir")" ]; then
-            unset "SIDELINE_WAKE_SLOW[$issue]"
+        started="${entry%%$'\t'*}"; rest="${entry#*$'\t'}"
+        wt_dir="${rest%%$'\t'*}"; brief="${rest#*$'\t'}"
+        out="${SIDELINE_WAKE_SLOW_OUT[$issue]:-}"
+        if [ ! -e "$brief" ]; then
+            unset "SIDELINE_WAKE_SLOW[$issue]" "SIDELINE_WAKE_SLOW_OUT[$issue]"
+            has_live_window_draining_brief "$issue" && rm -f "$wt_dir/.swarm/sidelined"
             log_event watch.wake.slow_ok "issue=$issue secs=$(( $(date +%s) - started ))"
         elif ! has_live_window_draining_brief "$issue"; then
-            unset "SIDELINE_WAKE_SLOW[$issue]"
+            unset "SIDELINE_WAKE_SLOW[$issue]" "SIDELINE_WAKE_SLOW_OUT[$issue]"
             log_event watch.wake.error "issue=$issue rc=6 reason=pane_dead"
-            sideline_wake_write_failed "$issue" "$wt_dir" "provision-worker.sh --wake exit 6, then the worker pane died before claiming the brief" ""
+            sideline_wake_write_failed "$issue" "$wt_dir" "provision-worker.sh --wake exit 6, then the worker pane died before claiming the brief" "$out"
         elif [ $(( $(date +%s) - started )) -ge "${WATCH_WAKE_SLOW_GRACE_SECS:-600}" ]; then
-            unset "SIDELINE_WAKE_SLOW[$issue]"
+            unset "SIDELINE_WAKE_SLOW[$issue]" "SIDELINE_WAKE_SLOW_OUT[$issue]"
             log_event watch.wake.error "issue=$issue rc=6 reason=grace_expired"
-            sideline_wake_write_failed "$issue" "$wt_dir" "provision-worker.sh --wake exit 6, brief still unclaimed after ${WATCH_WAKE_SLOW_GRACE_SECS:-600}s" ""
+            sideline_wake_write_failed "$issue" "$wt_dir" "provision-worker.sh --wake exit 6, brief still unclaimed after ${WATCH_WAKE_SLOW_GRACE_SECS:-600}s" "$out"
         fi
     done
 }
@@ -7190,7 +7200,8 @@ sideline_wake_pass() {
             6)
                 # #1304: slow start, not a failure; settled by sideline_wake_slow_check.
                 [ -n "${SIDELINE_WAKE_FAIL_LOGGED[$issue]:-}" ] && continue
-                SIDELINE_WAKE_SLOW[$issue]="$(date +%s) $wt_dir"
+                SIDELINE_WAKE_SLOW[$issue]="$(date +%s)"$'\t'"$wt_dir"$'\t'"$(worker_inbox_brief "$wt_dir")"
+                SIDELINE_WAKE_SLOW_OUT[$issue]="$out"
                 log_event watch.wake.slow "issue=$issue rc=6" ;;
             *)
                 [ -n "${SIDELINE_WAKE_FAIL_LOGGED[$issue]:-}" ] && continue
