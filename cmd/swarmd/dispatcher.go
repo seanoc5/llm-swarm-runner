@@ -44,9 +44,9 @@ type Dispatcher struct {
 	LogDir             string
 	PromptTemplate     string
 	BotLogin           string
-	AuthMode           string // hybrid (default) | api | oauth
-	APIKey             string // ANTHROPIC_API_KEY value (if configured)
-	MaxOAuthConcurrent int    // max concurrent manual OAuth runs in hybrid mode (default 2)
+	AuthMode           string           // hybrid (default) | api | oauth
+	APIKey             string           // ANTHROPIC_API_KEY value (if configured)
+	MaxOAuthConcurrent int              // max concurrent manual OAuth runs in hybrid mode (default 2)
 	VerifyRunner       verify.CmdRunner // optional override for tests
 	SkipPush           bool             // test-only flag to skip remote git push
 	Now                func() time.Time
@@ -54,10 +54,12 @@ type Dispatcher struct {
 	mu           sync.Mutex
 	activeWeight float64
 	activeOAuth  int
-	activeByRepo map[string]int
-	runningKeys  map[string]bool
-	lastSpawnAt  time.Time
-	wg           sync.WaitGroup
+	// activeUnattendedOAuth counts unattended subscription runs per repo (queue.max_unattended_oauth cap).
+	activeUnattendedOAuth map[string]int
+	activeByRepo          map[string]int
+	runningKeys           map[string]bool
+	lastSpawnAt           time.Time
+	wg                    sync.WaitGroup
 }
 
 func NewDispatcher(
@@ -69,19 +71,20 @@ func NewDispatcher(
 	worktreeRoot, logDir, promptTemplate string,
 ) *Dispatcher {
 	return &Dispatcher{
-		Store:              st,
-		Scheduler:          sched,
-		Driver:             drv,
-		Tokens:             tokens,
-		GitHub:             gh,
-		WorktreeRoot:       worktreeRoot,
-		LogDir:             logDir,
-		PromptTemplate:     promptTemplate,
-		AuthMode:           "hybrid",
-		MaxOAuthConcurrent: 2,
-		Now:                func() time.Time { return time.Now() },
-		activeByRepo:       make(map[string]int),
-		runningKeys:        make(map[string]bool),
+		Store:                 st,
+		Scheduler:             sched,
+		Driver:                drv,
+		Tokens:                tokens,
+		GitHub:                gh,
+		WorktreeRoot:          worktreeRoot,
+		LogDir:                logDir,
+		PromptTemplate:        promptTemplate,
+		AuthMode:              "hybrid",
+		MaxOAuthConcurrent:    2,
+		Now:                   func() time.Time { return time.Now() },
+		activeByRepo:          make(map[string]int),
+		activeUnattendedOAuth: make(map[string]int),
+		runningKeys:           make(map[string]bool),
 	}
 }
 
@@ -156,7 +159,7 @@ func (d *Dispatcher) DispatchManual(
 	return d.dispatch(ctx, rc, iss, paused, closedIssues, true)
 }
 
-func (d *Dispatcher) resolveAuthLocked(manual bool) (apiKey string, usesOAuth bool, ok bool, reason string) {
+func (d *Dispatcher) resolveAuthLocked(rc *config.RepoConfig, manual bool) (apiKey string, usesOAuth bool, ok bool, reason string) {
 	mode := d.AuthMode
 	if mode == "" {
 		mode = "hybrid"
@@ -183,11 +186,22 @@ func (d *Dispatcher) resolveAuthLocked(manual bool) (apiKey string, usesOAuth bo
 			}
 			return "", false, false, fmt.Sprintf("oauth_concurrency_cap:%d (set ANTHROPIC_API_KEY for more)", maxOAuth)
 		}
-		// Unattended background dispatch requires PAYG API key in hybrid mode.
-		if d.APIKey == "" {
-			return "", false, false, "auth_mode_hybrid_needs_api_key (use `swarm run` for manual OAuth)"
+		// Unattended background dispatch prefers the PAYG API key in hybrid mode.
+		if d.APIKey != "" {
+			return d.APIKey, false, true, ""
 		}
-		return d.APIKey, false, true, ""
+		// No API key: only repos the operator opted in (queue.unattended_oauth) may use the
+		// subscription sign-in, under a per-repo cap that also counts against the host cap.
+		if rc == nil || !rc.Queue.UnattendedOAuth {
+			return "", false, false, "unattended_off_no_api_key (set ANTHROPIC_API_KEY, or queue.unattended_oauth: true for this repo; `swarm run` still works)"
+		}
+		if n := rc.Queue.EffectiveMaxUnattendedOAuth(); d.activeUnattendedOAuth[rc.Repo] >= n {
+			return "", false, false, fmt.Sprintf("unattended_oauth_repo_cap:%d", n)
+		}
+		if d.activeOAuth >= maxOAuth {
+			return "", false, false, fmt.Sprintf("oauth_concurrency_cap:%d", maxOAuth)
+		}
+		return "", true, true, ""
 	default:
 		return "", false, false, "invalid_auth_mode:" + mode
 	}
@@ -214,7 +228,7 @@ func (d *Dispatcher) dispatch(
 		d.mu.Unlock()
 		return false, "already_running"
 	}
-	apiKey, usesOAuth, authOK, authReason := d.resolveAuthLocked(manual)
+	apiKey, usesOAuth, authOK, authReason := d.resolveAuthLocked(rc, manual)
 	if !authOK {
 		d.mu.Unlock()
 		return false, authReason
@@ -247,17 +261,20 @@ func (d *Dispatcher) dispatch(
 	d.activeWeight += rc.ResourceWeight
 	if usesOAuth {
 		d.activeOAuth++
+		if !manual {
+			d.activeUnattendedOAuth[rc.Repo]++
+		}
 	}
 	d.activeByRepo[rc.Repo]++
 	d.lastSpawnAt = now
 	d.wg.Add(1)
 	d.mu.Unlock()
 
-	go d.runWorker(ctx, rc, iss, key, apiKey, usesOAuth)
+	go d.runWorker(ctx, rc, iss, key, apiKey, usesOAuth, usesOAuth && !manual)
 	return true, ""
 }
 
-func (d *Dispatcher) release(rc *config.RepoConfig, key string, usesOAuth bool) {
+func (d *Dispatcher) release(rc *config.RepoConfig, key string, usesOAuth, unattendedOAuth bool) {
 	d.mu.Lock()
 	delete(d.runningKeys, key)
 	d.activeWeight -= rc.ResourceWeight
@@ -267,6 +284,9 @@ func (d *Dispatcher) release(rc *config.RepoConfig, key string, usesOAuth bool) 
 	if usesOAuth && d.activeOAuth > 0 {
 		d.activeOAuth--
 	}
+	if unattendedOAuth && d.activeUnattendedOAuth[rc.Repo] > 0 {
+		d.activeUnattendedOAuth[rc.Repo]--
+	}
 	if d.activeByRepo[rc.Repo] > 0 {
 		d.activeByRepo[rc.Repo]--
 	}
@@ -274,8 +294,8 @@ func (d *Dispatcher) release(rc *config.RepoConfig, key string, usesOAuth bool) 
 	d.wg.Done()
 }
 
-func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss store.Issue, key string, apiKey string, usesOAuth bool) {
-	defer d.release(rc, key, usesOAuth)
+func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss store.Issue, key string, apiKey string, usesOAuth, unattendedOAuth bool) {
+	defer d.release(rc, key, usesOAuth, unattendedOAuth)
 
 	runID := ulid.New()
 	repoShort := rc.Repo

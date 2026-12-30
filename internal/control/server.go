@@ -34,6 +34,22 @@ type StatusSnapshot struct {
 	Runs      []store.Run         `json:"recent_runs"`
 	Decisions []store.Decision    `json:"open_decisions"`
 	Events    []store.Event       `json:"recent_events"`
+	// Unattended says whether swarmd starts work by itself (absent when the daemon does not report it).
+	Unattended *UnattendedStatus `json:"unattended,omitempty"`
+}
+
+// UnattendedStatus reports whether unattended (background) dispatch can run, and why not.
+type UnattendedStatus struct {
+	Enabled bool   `json:"enabled"`
+	Summary string `json:"summary"`
+	// Repos lists each repo's route: "api_key", "subscription (cap N)" or "off".
+	Repos []UnattendedRepo `json:"repos,omitempty"`
+}
+
+// UnattendedRepo is one repo's unattended-work route.
+type UnattendedRepo struct {
+	Repo  string `json:"repo"`
+	Route string `json:"route"`
 }
 
 // RunIssueRequest is the POST /v1/issues/run body for human-initiated worker runs (`swarm run`).
@@ -93,6 +109,8 @@ type Server struct {
 	Store      *store.Store
 	Executor   CommandExecutor
 	RunTrigger RunTrigger
+	// Unattended, if set, supplies the unattended-work report shown in /v1/status.
+	Unattended func() *UnattendedStatus
 	// Slugs maps project id → resolved display slug (config.ResolveSlug). Missing ids fall
 	// back to config.AutoSlug in /v1/status.
 	Slugs map[string]string
@@ -184,7 +202,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	for i := range projects {
 		projects[i].Slug = s.slugFor(projects[i].ID)
 	}
-	writeJSON(w, http.StatusOK, StatusSnapshot{
+	snap := StatusSnapshot{
 		HostID:    s.HostID,
 		Generated: time.Now().UTC().Format(time.RFC3339),
 		Projects:  projects,
@@ -193,7 +211,11 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		Runs:      runs,
 		Decisions: decs,
 		Events:    evts,
-	})
+	}
+	if s.Unattended != nil {
+		snap.Unattended = s.Unattended()
+	}
+	writeJSON(w, http.StatusOK, snap)
 }
 
 func (s *Server) handleRunIssue(w http.ResponseWriter, r *http.Request) {

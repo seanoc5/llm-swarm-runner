@@ -57,6 +57,11 @@ func main() {
 	if *checkConfig {
 		fmt.Printf("host.yml OK (host_id=%s, projects=%d, agy_enabled=%v)\n",
 			hostCfg.HostID, len(repoCfgs), hostCfg.Drivers.AgyEnabled)
+		us := BuildUnattendedStatus(hostCfg.Drivers.AuthMode, os.Getenv(hostCfg.Drivers.APIKeyEnv) != "", *dispatchWorkers, repoCfgs)
+		fmt.Printf("unattended: %s\n", us.Summary)
+		for _, ur := range us.Repos {
+			fmt.Printf("  - %s: %s\n", ur.Repo, ur.Route)
+		}
 		for _, rc := range repoCfgs {
 			fmt.Printf("  - %s: profile=%s driver=%s weight=%.1f max_workers=%d automerge(low=%v,med=%v,high=%v)\n",
 				rc.Repo, rc.Sandbox.Profile, rc.Driver, rc.ResourceWeight, rc.MaxWorkers,
@@ -135,6 +140,12 @@ func main() {
 	cmdExec := NewCommandExecutor(st, repoByID, bridge, ghOps)
 	ctrl := control.NewServer(hostCfg.HostID, st, cmdExec)
 	ctrl.Slugs = slugByID
+	ctrl.Unattended = func() *control.UnattendedStatus {
+		return BuildUnattendedStatus(dispatcher.AuthMode, dispatcher.APIKey != "", *dispatchWorkers, repoCfgs)
+	}
+	if us := ctrl.Unattended(); !us.Enabled {
+		log.Printf("WARN: %s", us.Summary)
+	}
 	ctrl.RunTrigger = func(rctx context.Context, projectID string, issueNumber int, actor string) (bool, string, error) {
 		rc, ok := repoByID[projectID]
 		if !ok {
