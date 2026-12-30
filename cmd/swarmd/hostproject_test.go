@@ -71,7 +71,7 @@ func TestDispatcher_PassesExtraMountsAndEnvToDriver(t *testing.T) {
 	applyHostProjectOverrides(rc, config.ProjectRef{
 		ExtraMounts: []config.ExtraMount{{Path: mountDir, Mode: "ro"}},
 		EnvAllow:    []string{"FAND_DB_URL"},
-	})
+	}, nil)
 	_ = st.UpsertProject(ctx, store.Project{ID: rc.Repo, LocalPath: repo, ConfigSHA: "c1"})
 	iss := store.Issue{ProjectID: rc.Repo, Number: 9, State: "eligible", Title: "t", Labels: []string{"sean"}}
 	_ = st.UpsertIssue(ctx, iss)
