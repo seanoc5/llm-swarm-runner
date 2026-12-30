@@ -541,7 +541,7 @@ submodule_proven_clean() {
         && [ -z "$listing" ]; then
         if [ ! -e "$dir/.git" ] && [ ! -L "$dir/.git" ]; then return 0; fi
         if [ -f "$dir/.git" ] && [ ! -L "$dir/.git" ]; then
-            gd="$(sed -n 's/^gitdir: //p' "$dir/.git" 2>/dev/null | head -n1)"
+            gd="$(sed -n '1s/^gitdir: //p' "$dir/.git" 2>/dev/null)"
             if [ -n "$gd" ]; then
                 case "$gd" in /*) ;; *) gd="$dir/$gd" ;; esac
                 [ -e "$gd" ] || return 0
