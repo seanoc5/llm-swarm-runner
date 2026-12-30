@@ -62,7 +62,7 @@ agy_credit_probe() {
         cmd="agy --print 'Reply with the single word OK.'"
     fi
     out="$(timeout 90 bash -c "$cmd" 2>&1)"; rc=$?
-    if printf '%s\n' "$out" | grep -qiE 'prepayment credits are depleted|Error 402'; then return 1; fi
+    if grep -qiE 'prepayment credits are depleted|Error 402' <<<"$out"; then return 1; fi
     [ "$rc" -eq 0 ] && return 0
     return 2
 }
@@ -126,7 +126,7 @@ agy_credit_pass() {
     if [ -f "$state" ]; then
         while read -r saved_issue saved_n; do
             [ -n "$saved_issue" ] || continue
-            printf '%s' "$new_state" | grep -q "^$saved_issue " || new_state="${new_state}${saved_issue} ${saved_n}"$'\n'
+            grep -q "^$saved_issue " <<<"$new_state" || new_state="${new_state}${saved_issue} ${saved_n}"$'\n'
         done < "$state"
     fi
     [ -z "$new_state" ] || printf '%s' "$new_state" > "$state" 2>/dev/null || true
