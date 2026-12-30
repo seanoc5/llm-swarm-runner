@@ -407,6 +407,7 @@ func (c *Client) FetchRepoSnapshot(ctx context.Context, owner, repo string, opts
 
 // IssueIsOpen asks GitHub (REST, 1 call) whether one issue is currently open. Used to
 // confirm an issue before dispatching a worker, since incremental reads cannot see closures.
+// HTTP 404 and 410 mean the issue is gone and report (false, nil); any other failure is an error.
 func (c *Client) IssueIsOpen(ctx context.Context, owner, repo string, number int) (bool, error) {
 	slug := owner + "/" + repo
 	tok, err := c.tokens.TokenForRepo(ctx, slug)
@@ -427,6 +428,9 @@ func (c *Client) IssueIsOpen(ctx context.Context, owner, repo string, number int
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+		return false, nil // deleted or transferred: not open, so callers mark it closed
+	}
 	if resp.StatusCode != http.StatusOK {
 		return false, fmt.Errorf("ghsync: issue %s#%d HTTP %d: %s", slug, number, resp.StatusCode, strings.TrimSpace(string(body)))
 	}

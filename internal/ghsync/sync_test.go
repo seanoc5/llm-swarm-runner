@@ -270,6 +270,10 @@ func TestClient_IssueIsOpen(t *testing.T) {
 			_, _ = w.Write([]byte(`{"state":"open"}`))
 		case "/repos/o/r/issues/2":
 			_, _ = w.Write([]byte(`{"state":"closed"}`))
+		case "/repos/o/r/issues/4":
+			w.WriteHeader(http.StatusGone)
+		case "/repos/o/r/issues/5":
+			w.WriteHeader(http.StatusInternalServerError)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -283,7 +287,13 @@ func TestClient_IssueIsOpen(t *testing.T) {
 	if open, err := client.IssueIsOpen(ctx, "o", "r", 2); err != nil || open {
 		t.Fatalf("issue 2: open=%v err=%v", open, err)
 	}
-	if _, err := client.IssueIsOpen(ctx, "o", "r", 3); err == nil {
-		t.Fatal("unknown issue must return an error, never a confident answer")
+	// 404 (deleted/transferred) and 410 mean the issue is gone: not open, no error.
+	for _, n := range []int{3, 4} {
+		if open, err := client.IssueIsOpen(ctx, "o", "r", n); err != nil || open {
+			t.Fatalf("issue %d (gone): open=%v err=%v, want false,nil", n, open, err)
+		}
+	}
+	if _, err := client.IssueIsOpen(ctx, "o", "r", 5); err == nil {
+		t.Fatal("a server error must return an error, never a confident answer")
 	}
 }
