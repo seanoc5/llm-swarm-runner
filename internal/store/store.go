@@ -930,6 +930,56 @@ func (s *Store) ListRecentEvents(ctx context.Context, limit int) ([]Event, error
 	return out, rows.Err()
 }
 
+// LatestIssueEvent returns the newest event in category whose payload names the
+// given issue (payload field "issue"), or nil. Scans a bounded window of recent
+// events for the project, so very old events are not found.
+func (s *Store) LatestIssueEvent(ctx context.Context, projectID, category string, issue int) (*Event, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, ts, project_id, category, payload_json FROM events
+		 WHERE project_id = ? AND category = ? ORDER BY id DESC LIMIT 200`, projectID, category)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var e Event
+		if err := rows.Scan(&e.ID, &e.TS, &e.ProjectID, &e.Category, &e.PayloadJSON); err != nil {
+			return nil, err
+		}
+		var p struct {
+			Issue int `json:"issue"`
+		}
+		if json.Unmarshal([]byte(e.PayloadJSON), &p) == nil && p.Issue == issue {
+			return &e, nil
+		}
+	}
+	return nil, rows.Err()
+}
+
+// CountIssueEvents counts events in category for the issue within the recent window.
+func (s *Store) CountIssueEvents(ctx context.Context, projectID, category string, issue int) (int, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT payload_json FROM events WHERE project_id = ? AND category = ? ORDER BY id DESC LIMIT 200`, projectID, category)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var pj string
+		if err := rows.Scan(&pj); err != nil {
+			return 0, err
+		}
+		var p struct {
+			Issue int `json:"issue"`
+		}
+		if json.Unmarshal([]byte(pj), &p) == nil && p.Issue == issue {
+			n++
+		}
+	}
+	return n, rows.Err()
+}
+
 func (s *Store) PruneOldEvents(ctx context.Context, olderThan time.Time) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM events WHERE ts < ?`, olderThan.UTC().Format(time.RFC3339Nano))
 	if err != nil {
