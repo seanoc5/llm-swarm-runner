@@ -454,6 +454,28 @@ grep -qi 'REFUSED' "$TEST_DIR/out.log" || red "expected a REFUSED message in out
 green "pending CI (gh pr checks exit 8) refuses to ready the PR"
 
 # ============================================================================
+heading "Test 12c: every check skipping — held as pending; pass+skipping mix readies (issue #1315)"
+# ============================================================================
+printf '<!-- BLIND_MERGE_RISK: low -->\nsome change\n' > "$BODY_FILE"
+make_fake_review 0
+GH_CHECKS_STDOUT='[{"name":"lint","bucket":"skipping","link":"u"},{"name":"test","bucket":"skipping","link":"u"}]'
+rc=0; run_pr_ready || rc=$?
+GH_CHECKS_STDOUT=""
+[ "$rc" -eq 4 ] || red "expected exit 4 for all-skipping checks, got $rc: $(cat "$TEST_DIR/out.log")"
+gh_ready_called && red "expected gh pr ready NOT to run when every check was skipped"
+grep -q 'no test ran on this commit' "$TEST_DIR/out.log" || red "expected a 'no test ran' message: $(cat "$TEST_DIR/out.log")"
+green "all-skipping checks are held as pending with a no-test-ran message"
+
+printf '<!-- BLIND_MERGE_RISK: low -->\nsome change\n' > "$BODY_FILE"
+make_fake_review 0
+GH_CHECKS_STDOUT='[{"name":"lint","bucket":"pass","link":"u"},{"name":"test","bucket":"skipping","link":"u"}]'
+rc=0; run_pr_ready || rc=$?
+GH_CHECKS_STDOUT=""
+[ "$rc" -eq 0 ] || red "pass+skipping mix should ready (exit $rc): $(cat "$TEST_DIR/out.log")"
+gh_ready_called || red "gh pr ready should run for a pass+skipping mix"
+green "a mix of passed and skipped checks still readies"
+
+# ============================================================================
 heading "Test 12b: green CI + pending/failed swarm/worker liveness status — readies (issue #536)"
 # ============================================================================
 for live in pending fail; do

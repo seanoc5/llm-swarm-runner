@@ -799,6 +799,14 @@ case "$CHECKS_RC" in
             echo "$CHECKS_OUT" >&2
             refuse ci-failing 7
         fi
+        # issue #1315: every row skipping (e.g. a draft guard skipped each lane)
+        # exits 0 too, yet no test ran on this commit. Hold as pending.
+        if ci_checks_output_all_skipping "$CHECKS_OUT"; then
+            echo "pr-ready: REFUSED — PR #$PR: every CI check was skipped, so no test ran on this commit (not tested yet, not green):" >&2
+            echo "$CHECKS_OUT" >&2
+            echo "          Re-trigger CI (gh pr ready $PR --undo && gh pr ready $PR, or push), then re-run pr-ready.sh." >&2
+            refuse ci-pending 4
+        fi
         echo "pr-ready: CI checks green on PR #$PR."
         ;;
     8)
