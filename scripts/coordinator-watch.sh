@@ -2086,7 +2086,7 @@
 #       sudo sysctl fs.inotify.max_user_watches=524288
 #   - polling find (fallback): ~2s latency. No dependencies.
 
-set -euo pipefail
+set -Eeuo pipefail
 
 # --- Help / usage ---
 case "${1:-}" in
@@ -4237,7 +4237,33 @@ cleanup_on_exit() {
     # forever, exactly the failure mode issue #296 exists to close.
     [ -n "${seen_file:-}" ] && rm -f -- "$seen_file" || true
 }
-trap cleanup_on_exit EXIT
+# issue #1308: record why the watcher exited, so a crash is distinguishable from
+# Ctrl-C in events.log. The ERR trap only remembers the last failing command in the
+# main shell (never prints, never alters control flow; failures already handled by
+# if / || / && do not fire ERR; subshells and background children are skipped by the
+# BASHPID test). on_exit then logs it as watch.crash when rc != 0 and no deliberate
+# stop set WATCH_EXIT_REASON. rc 0 and paths that already logged watch.exit are quiet.
+WATCH_EXIT_REASON=""
+WATCH_LAST_FAIL=""
+note_last_failure() {
+    [ "${BASHPID:-}" = "$$" ] || return 0
+    local cmd="${3:-}"
+    cmd="${cmd//$'\n'/ }"
+    WATCH_LAST_FAIL="line=${2:-?} cmd=${cmd:0:160}"
+    return 0
+}
+trap 'note_last_failure "$?" "$LINENO" "$BASH_COMMAND"' ERR
+on_exit() {
+    local rc=$?
+    trap - ERR
+    if [ -n "$WATCH_EXIT_REASON" ]; then
+        log_event watch.exit "reason=$WATCH_EXIT_REASON rc=$rc"
+    elif [ "$rc" -ne 0 ]; then
+        log_event watch.crash "rc=$rc last_failed_${WATCH_LAST_FAIL:-none}"
+    fi
+    cleanup_on_exit
+}
+trap on_exit EXIT
 # INT/TERM get their own trap, calling exit explicitly, rather than
 # sharing the bare `cleanup_on_exit` binding above (self-review on
 # issues #570/#571): a trap that returns without exiting just resumes
@@ -4261,8 +4287,11 @@ trap cleanup_on_exit EXIT
 # watcher-check.sh does not report it as a crash. SIGKILL, SIGHUP (tmux pane
 # or session killed) and the stale-code self-shutdown leave none, so those warn.
 mark_deliberate_stop() { : > "$PROJECT_DIR/.swarm/watcher-stopped" 2>/dev/null || true; }
-trap 'mark_deliberate_stop; cleanup_on_exit; exit 130' INT
-trap 'mark_deliberate_stop; cleanup_on_exit; exit 143' TERM
+trap 'WATCH_EXIT_REASON=sigint; mark_deliberate_stop; cleanup_on_exit; exit 130' INT
+trap 'WATCH_EXIT_REASON=sigterm; mark_deliberate_stop; cleanup_on_exit; exit 143' TERM
+# issue #1308: a killed tmux pane/session sends HUP. Same exit as the default, but
+# logged; no watcher-stopped marker, so watcher-check.sh still warns.
+trap 'WATCH_EXIT_REASON=sighup; cleanup_on_exit; exit 129' HUP
 
 # Shared state
 # issue #459: the outcome and outbox-message doorbell clocks were separate

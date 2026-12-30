@@ -184,7 +184,19 @@ kill -TERM "$wpid"
 for _ in $(seq 1 50); do kill -0 "$wpid" 2>/dev/null || break; sleep 0.2; done
 check "SIGTERM leaves the watcher-stopped marker" "yes" "$([ -e "$R/.swarm/watcher-stopped" ] && echo yes || echo no)"
 check "...so check reports a deliberate stop, silently" "0|" "$("$CHK" "$R" >/dev/null; echo "$?")|$("$CHK" "$R")"
+check "SIGTERM is logged as watch.exit reason=sigterm (#1308)" "1" "$(grep -c ' watch\.exit .*reason=sigterm rc=143' "$R/.swarm/events.log")"
+check "...and is not logged as a crash" "0" "$(grep -c ' watch\.crash ' "$R/.swarm/events.log" || true)"
 rm -f "$R/.swarm/watcher-stopped"
+
+# issue #1308: a dead watcher's WARN carries the recorded exit line, if newer than its start.
+mkproj crashed 999999
+printf '%s  watch.crash      rc=2 last_failed_line=123 cmd=false\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$T/crashed/.swarm/events.log"
+set +e; out="$("$CHK" "$T/crashed")"; rc=$?; set -e
+check "WARN quotes the recorded watch.crash line" "3|1" "$rc|$(grep -c 'last recorded exit.*watch.crash rc=2 last_failed_line=123 cmd=false' <<<"$out")"
+mkproj oldexit 999999
+printf '%s  watch.crash      rc=2 old\n' "$(date -u -d '5 hours ago' +%Y-%m-%dT%H:%M:%SZ)" >> "$T/oldexit/.swarm/events.log"
+set +e; out="$("$CHK" "$T/oldexit")"; set -e
+check "an exit line from before the last start is not quoted" "0" "$(grep -c 'last recorded exit' <<<"$out" || true)"
 
 # ── the retired cminder-bridge.sh next to the watcher's own answer poll (#1078) ──
 printf '#!/bin/sh\nexit 0\n' > "$T/pg-none"; printf '#!/bin/sh\necho 4242\n' > "$T/pg-one"; chmod +x "$T/pg-none" "$T/pg-one"
