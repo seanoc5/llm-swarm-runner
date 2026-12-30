@@ -419,6 +419,7 @@ refuse() {
         # running). Same reason word, so ready-sweep.sh / the watcher still retry it.
         if [ "$reason" = "ci-pending" ] && [ "${CI_ALL_SKIPPED:-0}" = "1" ]; then
             text="every CI check was skipped on ${sha:0:7}, so no test has run on this commit (checked $ts)."
+            [ -n "${CI_ALL_SKIPPED_HIDDEN:-}" ] && text="every visible CI check was skipped on ${sha:0:7}, and an earlier real run hidden behind them failed or is still running (state: $CI_ALL_SKIPPED_HIDDEN; checked $ts), so it is not green."
             next="coordinator (watcher, automatic) — re-runs pr-ready.sh $PR; this refusal takes the PR out of draft, which starts the ready_for_review run where the workflow has one, and if no run appears the coordinator re-triggers it — waiting on a real CI run on ${sha:0:7}"
         fi
         [ "$HELD" = "1" ] && next="coordinator — whatever the ⛔ COORDINATOR HOLD banner's Next line says (a held PR is the coordinator's) — waiting on that banner's trigger"
@@ -814,14 +815,26 @@ case "$CHECKS_RC" in
         if ci_checks_output_all_skipping "$CHECKS_OUT"; then
             MASKED_PASS=0
             SKIP_SHA="$(gh pr view "$PR" --json headRefOid --jq .headRefOid 2>/dev/null)" || SKIP_SHA=""
+            # The flag is 1 when ANY workflow has a hidden pass, so also require
+            # the overall state to be pass: workflow A passed, B failed (or is
+            # still running), both hidden by later skipped runs, is not green.
+            CI_ALL_SKIPPED_HIDDEN=""
             if [ -n "$SKIP_SHA" ] && ci_fallback_run_state "$SKIP_SHA" \
                 && [ "${CI_FALLBACK_MASKED_SUCCESS:-0}" = "1" ]; then
-                MASKED_PASS=1
+                if [ "$CI_FALLBACK_STATE" = "pass" ]; then
+                    MASKED_PASS=1
+                else
+                    CI_ALL_SKIPPED_HIDDEN="$CI_FALLBACK_STATE"
+                fi
             fi
             if [ "$MASKED_PASS" = "1" ]; then
                 echo "pr-ready: every row of gh pr checks is skipping, but an earlier run on ${SKIP_SHA:0:7} passed (a later all-skipped run hides it) — treating as green." >&2
             else
-                echo "pr-ready: REFUSED — PR #$PR: every CI check was skipped, so no test ran on this commit (not tested yet, not green):" >&2
+                if [ -n "$CI_ALL_SKIPPED_HIDDEN" ]; then
+                    echo "pr-ready: REFUSED — PR #$PR: every visible CI check was skipped, and an earlier run on ${SKIP_SHA:0:7} that they hide is $CI_ALL_SKIPPED_HIDDEN (a workflow failed or is still running), so not green:" >&2
+                else
+                    echo "pr-ready: REFUSED — PR #$PR: every CI check was skipped, so no test ran on this commit (not tested yet, not green):" >&2
+                fi
                 echo "$CHECKS_OUT" >&2
                 echo "          Re-trigger CI (gh pr ready $PR --undo && gh pr ready $PR, or push), then re-run pr-ready.sh." >&2
                 CI_ALL_SKIPPED=1
