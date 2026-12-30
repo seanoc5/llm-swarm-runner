@@ -36,6 +36,8 @@ type RunSpec struct {
 	GitHubToken     string
 	BotLogin        string
 	AnthropicAPIKey string
+	ExtraMounts     []config.ExtraMount
+	PassEnv         []string
 	Prompt          string
 	Model           string
 	Timeout         time.Duration
@@ -126,6 +128,8 @@ func defaultDockerCommand(ctx context.Context, spec RunSpec, innerArgs []string)
 		GitHubToken:     spec.GitHubToken,
 		BotLogin:        spec.BotLogin,
 		AnthropicAPIKey: spec.AnthropicAPIKey,
+		ExtraMounts:     spec.ExtraMounts,
+		PassEnv:         spec.PassEnv,
 		Command:         innerArgs,
 	})
 	if err != nil {

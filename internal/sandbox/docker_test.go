@@ -80,3 +80,56 @@ func TestBuildDockerRunArgs_ProfileIsolation(t *testing.T) {
 		t.Fatalf("standard missing --network host: %v", args)
 	}
 }
+
+func extraSpec(t *testing.T) ContainerSpec {
+	t.Helper()
+	return ContainerSpec{
+		Image:        "llm-swarm-runner:latest",
+		WorktreePath: "/tmp/wt-1",
+		Profile:      config.SandboxNoDooD,
+		Command:      []string{"claude", "-p", "hi"},
+	}
+}
+
+func TestBuildDockerRunArgs_ExtraMountsReadOnlyByDefault(t *testing.T) {
+	ro, rw := t.TempDir(), t.TempDir()
+	spec := extraSpec(t)
+	spec.ExtraMounts = []config.ExtraMount{{Path: ro}, {Path: rw, Mode: "rw"}}
+	args, err := BuildDockerRunArgs(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(args, ro+":"+ro+":ro") {
+		t.Errorf("default mount must be :ro; args=%v", args)
+	}
+	if !slices.Contains(args, rw+":"+rw+":rw") {
+		t.Errorf("explicit rw mount missing; args=%v", args)
+	}
+}
+
+func TestBuildDockerRunArgs_ExtraMountsRefuseDockerSocket(t *testing.T) {
+	for _, p := range []string{"/var/run/docker.sock", "/var/run", "/"} {
+		spec := extraSpec(t)
+		spec.ExtraMounts = []config.ExtraMount{{Path: p, Mode: "rw"}}
+		if _, err := BuildDockerRunArgs(spec); err == nil {
+			t.Errorf("mount of %s must be refused", p)
+		}
+	}
+}
+
+func TestBuildDockerRunArgs_PassEnvByNameOnly(t *testing.T) {
+	t.Setenv("FAND_SECRET_1311", "hunter2-super-secret")
+	spec := extraSpec(t)
+	spec.PassEnv = []string{"FAND_SECRET_1311"}
+	args, err := BuildDockerRunArgs(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.Index(args, "FAND_SECRET_1311")
+	if i < 1 || args[i-1] != "-e" {
+		t.Errorf("want `-e FAND_SECRET_1311` in args: %v", args)
+	}
+	if strings.Contains(strings.Join(args, " "), "hunter2") {
+		t.Errorf("secret value leaked into docker args: %v", args)
+	}
+}

@@ -44,6 +44,7 @@ var (
 	slugRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,11}$`)
 	ownerRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`)
 	repoSlugRe  = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+	envNameRe   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	memoryRe    = regexp.MustCompile(`^[0-9]+[kmgKMG]?$`)
 )
 
@@ -119,6 +120,21 @@ type ProjectRef struct {
 	Path string `yaml:"path"`
 	// Slug overrides the repo's own slug (and the auto-slug) for display. Host wins over repo.
 	Slug string `yaml:"slug"`
+	// ExtraMounts are additional host paths bind-mounted into this project's
+	// worker containers (#1311). Host-only: paths differ per machine, so they
+	// never live in the committed repo config.
+	ExtraMounts []ExtraMount `yaml:"extra_mounts"`
+	// EnvAllow lists environment variable NAMES forwarded from swarmd's own
+	// environment into worker containers. Values are passed by name, never
+	// written to host.yml, logs or docker arguments (#1311).
+	EnvAllow []string `yaml:"env_allow"`
+}
+
+// ExtraMount is one operator-declared bind mount. Mode is "ro" (default) or "rw".
+// The container path equals the host path, matching the worktree convention.
+type ExtraMount struct {
+	Path string `yaml:"path"`
+	Mode string `yaml:"mode"`
 }
 
 // RepoConfig represents <repo>/.swarm/config.yml (committed to the repository).
@@ -140,6 +156,10 @@ type RepoConfig struct {
 	// Runtime metadata populated by LoadRepoConfig (not serialized).
 	LocalPath string `yaml:"-"`
 	ConfigSHA string `yaml:"-"`
+	// ExtraMounts and EnvAllow are copied from the matching host.yml project
+	// entry by the daemon at startup (see ProjectRef).
+	ExtraMounts []ExtraMount `yaml:"-"`
+	EnvAllow    []string     `yaml:"-"`
 }
 
 type SandboxConfig struct {
@@ -303,6 +323,13 @@ func (c *HostConfig) applyDefaults() {
 	}
 	for i := range c.Projects {
 		c.Projects[i].Path = expandHome(c.Projects[i].Path)
+		for j := range c.Projects[i].ExtraMounts {
+			m := &c.Projects[i].ExtraMounts[j]
+			m.Path = expandHome(m.Path)
+			if m.Mode == "" {
+				m.Mode = "ro"
+			}
+		}
 	}
 }
 
@@ -351,6 +378,14 @@ func (c *HostConfig) Validate() error {
 			errs = append(errs, fmt.Sprintf("duplicate project path %q", p.Path))
 		}
 		seen[p.Path] = struct{}{}
+		for _, e := range ValidateExtraMounts(p.ExtraMounts) {
+			errs = append(errs, fmt.Sprintf("projects[%d].extra_mounts: %s", i, e))
+		}
+		for _, n := range p.EnvAllow {
+			if !envNameRe.MatchString(n) {
+				errs = append(errs, fmt.Sprintf("projects[%d].env_allow %q must be a variable name (letters, digits, underscore)", i, n))
+			}
+		}
 	}
 	if len(errs) > 0 {
 		return errors.New("invalid host config: " + strings.Join(errs, "; "))
@@ -511,4 +546,71 @@ func expandHome(p string) string {
 		}
 	}
 	return p
+}
+
+// ValidateExtraMounts checks operator-declared mounts (#1311): absolute, existing
+// paths, mode ro|rw, and nothing that hands the container the Docker socket or a
+// home credential folder. It returns one message per problem.
+func ValidateExtraMounts(mounts []ExtraMount) []string {
+	var errs []string
+	home, _ := os.UserHomeDir()
+	for _, m := range mounts {
+		if !filepath.IsAbs(m.Path) {
+			errs = append(errs, fmt.Sprintf("%q must be an absolute path", m.Path))
+			continue
+		}
+		if m.Mode != "" && m.Mode != "ro" && m.Mode != "rw" {
+			errs = append(errs, fmt.Sprintf("%q mode %q must be ro or rw", m.Path, m.Mode))
+		}
+		clean := filepath.Clean(m.Path)
+		// Resolve symlinks so a link to the socket or ~/.ssh is caught too.
+		resolved, err := filepath.EvalSymlinks(clean)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%q does not exist or is unreadable", m.Path))
+			continue
+		}
+		if reason := forbiddenMount(clean, home); reason != "" {
+			errs = append(errs, fmt.Sprintf("%q refused: %s", m.Path, reason))
+		} else if resolved != clean {
+			if reason := forbiddenMount(resolved, home); reason != "" {
+				errs = append(errs, fmt.Sprintf("%q (-> %s) refused: %s", m.Path, resolved, reason))
+			}
+		}
+	}
+	return errs
+}
+
+// credentialDirs are home-relative folders that hold credentials or runtime auth.
+var credentialDirs = []string{
+	".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config/gcloud",
+	".config/gh", ".config/swarm", ".claude", ".npmrc", ".netrc", ".git-credentials",
+	".local/share/keyrings", ".password-store",
+}
+
+func within(p, dir string) bool {
+	if dir == string(filepath.Separator) {
+		return true
+	}
+	return p == dir || strings.HasPrefix(p, dir+string(filepath.Separator))
+}
+
+// forbiddenMount returns why p must not be mounted, or "". A mount is refused when
+// it IS, is inside, or CONTAINS the Docker socket or a home credential folder
+// (so mounting "/" or "/var/run" or the whole home dir is refused too).
+func forbiddenMount(p, home string) string {
+	targets := []string{"/var/run/docker.sock", "/run/docker.sock"}
+	for _, t := range targets {
+		if within(t, p) || within(p, t) {
+			return "would expose the Docker socket"
+		}
+	}
+	if home != "" {
+		for _, d := range credentialDirs {
+			c := filepath.Join(home, d)
+			if within(c, p) || within(p, c) {
+				return "would expose a home credential folder (" + d + ")"
+			}
+		}
+	}
+	return ""
 }

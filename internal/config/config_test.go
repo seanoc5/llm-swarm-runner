@@ -237,3 +237,47 @@ projects:
 		t.Errorf("expected over-long repo slug to be rejected")
 	}
 }
+
+func TestParseHostConfig_ExtraMounts(t *testing.T) {
+	data := t.TempDir()
+	raw := "projects:\n  - path: /opt/work/x\n    extra_mounts:\n      - path: " + data + "\n    env_allow: [FAND_DB_URL]\n"
+	cfg, err := ParseHostConfig([]byte(raw))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	m := cfg.Projects[0].ExtraMounts
+	if len(m) != 1 || m[0].Mode != "ro" {
+		t.Fatalf("mount mode should default to ro, got %+v", m)
+	}
+	if got := cfg.Projects[0].EnvAllow; len(got) != 1 || got[0] != "FAND_DB_URL" {
+		t.Fatalf("env_allow = %v", got)
+	}
+}
+
+func TestParseHostConfig_ExtraMountsRejected(t *testing.T) {
+	home, _ := os.UserHomeDir()
+	cases := map[string]string{
+		"missing path":    "/nonexistent/swarm-1311",
+		"relative":        "data/relative",
+		"docker socket":   "/var/run/docker.sock",
+		"run dir":         "/var/run",
+		"filesystem root": "/",
+		"ssh folder":      filepath.Join(home, ".ssh"),
+		"whole home":      home,
+	}
+	for name, path := range cases {
+		raw := "projects:\n  - path: /opt/work/x\n    extra_mounts:\n      - path: " + path + "\n"
+		_, err := ParseHostConfig([]byte(raw))
+		// Paths that do not exist on this machine are rejected as missing, which is also a pass.
+		if err == nil {
+			t.Errorf("%s (%s): expected rejection", name, path)
+		}
+	}
+	raw := "projects:\n  - path: /opt/work/x\n    extra_mounts:\n      - path: " + t.TempDir() + "\n        mode: wx\n"
+	if _, err := ParseHostConfig([]byte(raw)); err == nil {
+		t.Error("bad mode wx: expected rejection")
+	}
+	if _, err := ParseHostConfig([]byte("projects:\n  - path: /opt/work/x\n    env_allow: [\"A=b\"]\n")); err == nil {
+		t.Error("env_allow with a value: expected rejection")
+	}
+}

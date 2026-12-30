@@ -49,6 +49,8 @@ func main() {
 		if err != nil {
 			log.Fatalf("load repo config for %s: %v", ref.Path, err)
 		}
+		rc.ExtraMounts = ref.ExtraMounts
+		rc.EnvAllow = ref.EnvAllow
 		repoCfgs = append(repoCfgs, rc)
 		repoByID[rc.Repo] = rc
 		slugByID[rc.Repo] = config.ResolveSlug(rc.Repo, ref.Slug, rc.Slug, hostCfg.DefaultOwner)
@@ -58,6 +60,7 @@ func main() {
 		fmt.Printf("host.yml OK (host_id=%s, projects=%d, agy_enabled=%v)\n",
 			hostCfg.HostID, len(repoCfgs), hostCfg.Drivers.AgyEnabled)
 		for _, rc := range repoCfgs {
+			fmt.Printf("  - %s: extra_mounts=%d env_allow=%d\n", rc.Repo, len(rc.ExtraMounts), len(rc.EnvAllow))
 			fmt.Printf("  - %s: profile=%s driver=%s weight=%.1f max_workers=%d automerge(low=%v,med=%v,high=%v)\n",
 				rc.Repo, rc.Sandbox.Profile, rc.Driver, rc.ResourceWeight, rc.MaxWorkers,
 				rc.Governance.Automerge.Low, rc.Governance.Automerge.Medium, rc.EffectiveAutomergeHigh(hostCfg.Drivers.AgyEnabled))

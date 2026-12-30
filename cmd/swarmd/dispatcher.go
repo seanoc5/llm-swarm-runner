@@ -359,6 +359,8 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 		GitHubToken:     tok,
 		BotLogin:        d.BotLogin,
 		AnthropicAPIKey: apiKey,
+		ExtraMounts:     rc.ExtraMounts,
+		PassEnv:         rc.EnvAllow,
 		Prompt:          prompt,
 		Model:           rc.Model,
 		MaxBudgetUSD:    rc.MaxBudgetUSD,
