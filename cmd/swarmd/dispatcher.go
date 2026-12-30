@@ -396,7 +396,7 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 	}
 	claudeStateFile := seedClaudeStateFile(homeDir, containerName)
 
-	prompt := fmt.Sprintf("%s\n\n---\nAssigned Issue #%d (%s): %s\n", d.PromptTemplate, iss.Number, rc.Repo, iss.Title)
+	prompt := buildWorkerPrompt(d.PromptTemplate, rc.Repo, iss.Title, iss, retryContext(ctx, d.Store, rc.Repo, iss))
 	drvRes := d.Driver.Run(ctx, driver.RunSpec{
 		RunID:           runID,
 		ContainerName:   containerName,
@@ -448,6 +448,11 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 	runRow.DurationSecs = int(drvRes.Duration.Seconds())
 	runRow.ResultJSON = string(rawResBytes)
 
+	if vOut.Passed {
+		recordVerifyPass(ctx, d.Store, rc.Repo, iss.Number, vOut.Attempts)
+	} else {
+		recordVerifyFailure(ctx, d.Store, rc.Repo, iss.Number, vOut.Attempts, vOut.Output)
+	}
 	if drvRes.Err != nil || resErr != nil || !vOut.Passed {
 		runRow.Status = "failed"
 		if drvRes.TimedOut {
@@ -639,13 +644,17 @@ func NewCommandExecutor(
 			if err != nil {
 				return err
 			}
+			// Write the note's event before making the issue eligible: a dispatch
+			// in between would otherwise start the worker without the note.
+			payload, _ := json.Marshal(map[string]any{"issue": issNum, "note": req.Note, "actor": req.Actor})
+			if err := st.AppendEvent(ctx, dec.ProjectID, eventIssueRequeued, string(payload)); err != nil {
+				return fmt.Errorf("requeue_issue: record requeue note: %w", err)
+			}
 			iss.State = "eligible"
 			iss.RetryCount++
 			if err := st.UpsertIssue(ctx, *iss); err != nil {
 				return err
 			}
-			payload, _ := json.Marshal(map[string]any{"issue": issNum, "note": req.Note, "actor": req.Actor})
-			_ = st.AppendEvent(ctx, dec.ProjectID, "issue.requeued", string(payload))
 			return nil
 
 		case "ack_workflow_patch", "dismiss_decision", "resolve_followup":
