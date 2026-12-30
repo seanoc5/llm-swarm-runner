@@ -43,7 +43,7 @@
 #   --allow-stale-ci  do not refuse a green run older than a CI-path change
 #
 # Output: human lines on stderr/stdout, then one machine line on stdout:
-#   merge-ci-gate: result=<pass|no-ci|pending|failed|error> head=<sha> ...
+#   merge-ci-gate: result=<pass|no-ci|pending|failed|stale-ci|error> head=<sha> ...
 #
 # Exit codes:
 #   0  nothing failed (passed, still running, or no CI ran)
@@ -153,7 +153,7 @@ fi
 # #1291: refuse a green run older than a change to the CI definition on the base.
 # Runs whenever a check has passed, pending checks or not.
 if [ "$N_PASS" -gt 0 ]; then
-    RP="${REPO:-{owner\}/{repo\}}"
+    RP="{owner}/{repo}"; [ -z "$REPO" ] || RP="$REPO"
     RUNS="{}"
     if [ "$(jq '[.[] | select(.verdict == "pass" and .runid != "")] | length' <<<"$V")" -gt 0 ]; then
         # created_at of each workflow run on this head: a re-run keeps it.
