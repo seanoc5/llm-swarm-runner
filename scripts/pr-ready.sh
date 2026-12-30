@@ -837,6 +837,7 @@ case "$CHECKS_RC" in
                 fi
                 echo "$CHECKS_OUT" >&2
                 echo "          Re-trigger CI (gh pr ready $PR --undo && gh pr ready $PR, or push), then re-run pr-ready.sh." >&2
+                echo "          Workers: post the ci-handoff fyi and end; the coordinator readies once CI is green." >&2
                 CI_ALL_SKIPPED=1
                 refuse ci-pending 4
             fi
