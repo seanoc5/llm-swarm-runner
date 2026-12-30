@@ -2236,8 +2236,8 @@ CONFIG  (precedence: shell env > <project>/.swarm/.env > <sandbox>/.env.example)
     WATCH_DISPATCH_PAUSE_WAKE 1   coord-inbox note + doorbell when the nightly dispatch-paused marker lifts (0=off)
     WATCH_IDLE_CAPACITY_WAKE_SECS 2700  at most one idle-capacity note per interval while slots are free and issues are dispatchable (0=off); see header comment
     WATCH_IDLE_CAPACITY_CHECK_SECS 600  minimum gap between available-issues.sh queries for the above
-    WATCH_IDLE_CAPACITY_REPEAT_SECS 21600  no repeat idle-capacity note for an unchanged issue set within this window
-    WATCH_IDLE_CAPACITY_RETEST_SECS 3600  with zero live workers, note again after this long even if the issue set is unchanged (#1156; 0=off); doubles per unchanged repeat up to REPEAT_SECS (#1306)
+    WATCH_IDLE_CAPACITY_REPEAT_SECS 21600  no repeat idle-capacity note for an unchanged issue set within this window; also the cap for the zero-worker retest, which doubles per unchanged repeat (#1306)
+    WATCH_IDLE_CAPACITY_RETEST_SECS 3600  with zero live workers, note again after this long even if the issue set is unchanged (#1156; 0=off)
     WATCH_DISPATCH_RETRY_TTL_SECS 1200  a spawn_stagger/host_load refusal queued by provision-worker.sh is retried this long, then dropped (#1156; 0=off)
     WATCH_CAPACITY_POLL_SECS 60   tick of the loop running both checks above
 

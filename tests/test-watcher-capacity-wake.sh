@@ -45,11 +45,14 @@ APPROVAL_REMIND_LOG="$PROJECT_DIR/.swarm/approval-reminders.log"
 WATCH_BLOCKED_PR_SWEEP_SECS=600; LAST_BLOCKED_PR_SWEEP=0
 WATCH_STALE_WAIT_CHECK=1; declare -A STALE_WAIT_NOTED=() CI_FAILING_NOTED=()
 
-eval "$(sed -n '/^coord_inbox_write() {/,/^}/p; /^coord_ring_doorbell() {/,/^}/p; /^dispatch_pause_active() {/,/^}/p; /^capacity_free_slots() {/,/^}/p; /^dispatchable_issue_counts() {/,/^}/p; /^idle_set_has_new() {/,/^}/p; /^approval_remind_due_secs() {/,/^}/p; /^approval_reminder_pass() {/,/^}/p; /^blocked_pr_sweep_pass() {/,/^}/p; /^dispatch_pause_wake_pass() {/,/^}/p; /^host_load_wake_pass() {/,/^}/p; /^idle_capacity_outcome_pass() {/,/^}/p; /^idle_capacity_reset_signal() {/,/^}/p; /^idle_capacity_wake_pass() {/,/^}/p; /^ci_failing_ring_pass() {/,/^}/p; /^ready_sweep_pass() {/,/^}/p; /^coord_pending_approval_age() {/,/^}/p' "$WATCH")"
-for fn in idle_set_has_new approval_remind_due_secs approval_reminder_pass blocked_pr_sweep_pass coord_ring_doorbell dispatch_pause_wake_pass host_load_wake_pass idle_capacity_outcome_pass idle_capacity_reset_signal idle_capacity_wake_pass ci_failing_ring_pass ready_sweep_pass coord_pending_approval_age; do
+eval "$(sed -n '/^coord_inbox_write() {/,/^}/p; /^coord_ring_doorbell() {/,/^}/p; /^dispatch_pause_active() {/,/^}/p; /^capacity_free_slots() {/,/^}/p; /^dispatchable_issue_counts() {/,/^}/p; /^idle_set_has_new() {/,/^}/p; /^approval_remind_due_secs() {/,/^}/p; /^approval_reminder_pass() {/,/^}/p; /^blocked_pr_sweep_pass() {/,/^}/p; /^dispatch_pause_wake_pass() {/,/^}/p; /^host_load_wake_pass() {/,/^}/p; /^idle_capacity_outcome_pass() {/,/^}/p; /^idle_capacity_wake_pass() {/,/^}/p; /^ci_failing_ring_pass() {/,/^}/p; /^ready_sweep_pass() {/,/^}/p; /^coord_pending_approval_age() {/,/^}/p' "$WATCH")"
+for fn in idle_set_has_new approval_remind_due_secs approval_reminder_pass blocked_pr_sweep_pass coord_ring_doorbell dispatch_pause_wake_pass host_load_wake_pass idle_capacity_outcome_pass idle_capacity_wake_pass ci_failing_ring_pass ready_sweep_pass coord_pending_approval_age; do
     declare -F "$fn" >/dev/null || red "could not extract $fn from coordinator-watch.sh"
 done
 LAST_IDLE_CAPACITY_CHECK=0
+# #1306: reset-signal helper extracted separately (keeps the eval/for lines above identical to master)
+eval "$(sed -n '/^idle_capacity_reset_signal() {/,/^}/p' "$WATCH")"
+declare -F idle_capacity_reset_signal >/dev/null || red "could not extract idle_capacity_reset_signal from coordinator-watch.sh"
 
 # ── stubs ────────────────────────────────────────────────────────────────────
 EV="$T/events"; : > "$EV"
