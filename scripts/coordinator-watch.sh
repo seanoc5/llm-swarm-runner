@@ -13924,7 +13924,7 @@ idle_capacity_wake_pass() {
     elif coord_inbox_write idle_capacity "Idle capacity: $slots worker slot(s) free and $ready open issue(s) pass available-issues.sh with no worktree here ($night_ok of them labelled night-ok). Dispatch AVAILABLE work without asking (\`night-ok\` first); \`night_ok=0\` is not \"nothing to do\". Act, then report; if none of it is really dispatchable (epics, open PRs), re-check any standing hold's condition and carve 1-3 issues from the standing priorities in operator-notes before saying so (one line)."; then
         log_event coord.inbox.write "trigger=idle_capacity slots=$slots ready=$ready"
         printf '%s %s %s\n' "$set_hash" "$now" "$set_nums" > "$IDLE_CAPACITY_SET_FILE" 2>/dev/null || true
-        if [ "$unchanged" -eq 1 ]; then step=$((step + 1)); else step=0; fi
+        if [ "$unchanged" -eq 1 ]; then step=$((step < 16 ? step + 1 : 16)); else step=0; fi
         printf '%s\n' "$step" > "$IDLE_CAPACITY_STEP_FILE" 2>/dev/null || true
         { printf '%s %s %s %s\n' "$now" "$slots" "$ready" "$night_ok"; tmux list-windows -t "$SESSION_NAME" -F '#{window_name}' 2>/dev/null | grep '^iss-' || true; } > "$IDLE_CAPACITY_OUTCOME_FILE" 2>/dev/null || true
     else
