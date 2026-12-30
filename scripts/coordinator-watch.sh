@@ -3371,8 +3371,10 @@ if [ "$ONCE" != "1" ] && [ "${WATCH_SINGLETON:-1}" = "1" ] && command -v flock >
     (
         flock -x 9
         holder="$(cut -d' ' -f1 "$WATCH_SINGLETON_FILE" 2>/dev/null || true)"
-        if [ -n "$holder" ] && [ "$holder" != "$$" ] && kill -0 "$holder" 2>/dev/null \
-            && tr '\0' ' ' <"/proc/$holder/cmdline" 2>/dev/null | grep -q 'coordinator-watch'; then
+        holder_cmd=""
+        [ -n "$holder" ] && [ "$holder" != "$$" ] && kill -0 "$holder" 2>/dev/null \
+            && holder_cmd="$(tr '\0' ' ' <"/proc/$holder/cmdline" 2>/dev/null || true)"
+        if [[ "$holder_cmd" == *coordinator-watch* ]]; then
             echo "coordinator-watch: another watcher (pid $holder, $(cut -s -d' ' -f2- "$WATCH_SINGLETON_FILE" 2>/dev/null)) already runs for $PROJECT_DIR; exiting (issue #1201)" >&2
             exit 3
         fi
