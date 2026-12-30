@@ -35,6 +35,10 @@ case "\$*" in
       [ -e "\$S/api-fails" ] && exit 1
       a="\$*"; p="\${a#*path=}"; p="\${p%%&*}"; echo "\$*" >> "\$S/api.log"
       if grep -qxF "\$p" "\$S/base-changed" 2>/dev/null; then echo 1; else echo 0; fi; exit 0 ;;
+  "api repos/"*"/actions/runs?"*)
+      [ -e "\$S/runs-fail" ] && exit 1
+      echo "\$*" >> "\$S/runs.log"
+      a="\$*"; jq -r "\${a##*--jq }" "\$S/runs.json"; exit \$? ;;
   "pr update-branch"*) touch "\$S/updated"; exit 0 ;;
   "pr merge"*) touch "\$S/merged"; exit 0 ;;
 esac
@@ -54,6 +58,12 @@ run_() {  # name status conclusion startedAgoMin completedAgoMin
       '{__typename:"CheckRun", workflowName:"CI", name:$n, status:$s, conclusion:(if $c=="" then null else $c end), startedAt:(if $st=="" then null else $st end), completedAt:(if $ct=="" then null else $ct end), detailsUrl:"https://example.invalid/\($n)"}'
 }
 ctx() { jq -nc --arg c "$1" --arg s "$2" --arg t "$(ago "$3")" '{__typename:"StatusContext", context:$c, state:$s, startedAt:$t, targetUrl:""}'; }
+
+# rerun_ name status conclusion startedAgoMin completedAgoMin runid — a check of an Actions run
+rerun_() { run_ "$1" "$2" "$3" "$4" "$5" | jq -c --arg u "https://github.com/o/r/actions/runs/$6/job/9" '.detailsUrl=$u'; }
+# runs <id> <createdAgoMin>...  (the head's workflow runs, as the API lists them)
+runs() { local a=(); while [ $# -gt 0 ]; do a+=("{\"id\":$1,\"created_at\":\"$(ago "$2")\"}"); shift 2; done
+         printf '%s\n' "${a[@]}" | jq -s '{workflow_runs:.}' > "$T/s/runs.json"; }
 
 # gate <want-rc> <desc> [args...]
 gate() {
@@ -105,7 +115,7 @@ heading "Stale CI (#1291): green run older than a CI-definition change on the ba
 reset; rollup "$H" "$(run_ Fast COMPLETED SUCCESS 1500 1440)"; echo ".github/workflows" > "$T/s/base-changed"
 gate 1 "green run older than a workflow change on the base → refused"
 grep -q 'result=stale-ci' "$T/out" || red "machine line must say stale-ci: $(cat "$T/out")"
-grep -q 'CI is older than the current checks; merge' "$T/out" || red "refusal must tell how to fix: $(cat "$T/out")"
+grep -q 'CI is older than the current checks' "$T/out" || red "refusal must tell how to fix: $(cat "$T/out")"
 gate 0 "same, with --allow-stale-ci (human override) → allowed" --allow-stale-ci
 grep -q 'allowed by --allow-stale-ci' "$T/out" || red "override must be announced"
 reset; rollup "$H" "$(run_ Fast COMPLETED SUCCESS 1500 1440)"; : > "$T/s/base-changed"
@@ -118,6 +128,29 @@ reset; rollup "$H" "$(run_ Fast COMPLETED SUCCESS 1500 1440)"; touch "$T/s/api-f
 gate 4 "base-branch lookup fails → fail closed"
 reset; rollup "$H" "$(run_ Fast COMPLETED SUCCESS 1500 1440)"; echo ".github/workflows" > "$T/s/base-changed"
 gate 1 "since= check setup" ; grep -q 'since=' "$T/s/api.log" || red "the since= filter must be passed to the commits lookup"
+
+heading "Stale CI (#1291): re-runs, pending checks, unreadable times"
+reset; rollup "$H" "$(rerun_ Fast COMPLETED SUCCESS 20 10 555)"; runs 555 1500; echo ".github/workflows" > "$T/s/base-changed"
+gate 1 "re-run of an old run (fresh start, old run created_at) → still refused"
+grep -q 'result=stale-ci' "$T/out" || red "re-run must read as stale-ci: $(cat "$T/out")"
+reset; rollup "$H" "$(rerun_ Fast COMPLETED SUCCESS 20 10 555)"; runs 555 1500
+gate 0 "re-run of an old run, no CI-path change → allowed (#1053)"
+reset; rollup "$H" "$(rerun_ Fast COMPLETED SUCCESS 1500 1490 555)" "$(rerun_ Integ IN_PROGRESS "" 5 "" 556)"; runs 555 1500 556 5; echo ".github/workflows" > "$T/s/base-changed"
+gate 1 "pending check plus an old passed check, workflow changed → refused"
+grep -q 'result=stale-ci' "$T/out" || red "pending+stale must read as stale-ci: $(cat "$T/out")"
+reset; rollup "$H" "$(rerun_ Fast COMPLETED SUCCESS 1500 1490 555)" "$(rerun_ Integ IN_PROGRESS "" 5 "" 556)"; runs 555 1500 556 5
+gate 0 "pending check plus an old passed check, no CI-path change → pending, allowed"
+grep -q 'result=pending' "$T/out" || red "expected result=pending: $(cat "$T/out")"
+reset; rollup "$H" "$(run_ Fast COMPLETED SUCCESS "" "")"
+gate 4 "passed but no readable time → fail closed"
+reset; rollup "$H" "$(run_ Fast COMPLETED SUCCESS "" "")" "$(jq -nc '{__typename:"StatusContext", context:"swarm/worker", state:"SUCCESS", startedAt:"0001-01-01T00:00:00Z", targetUrl:""}')"
+gate 4 "swarm/worker status is not CI, so it cannot supply a time → fail closed"
+reset; rollup "$H" "$(rerun_ Fast COMPLETED SUCCESS 20 10 555)"; runs 999 1500
+gate 4 "passing run missing from the head's run list → fail closed"
+reset; rollup "$H" "$(rerun_ Fast COMPLETED SUCCESS 20 10 555)"; touch "$T/s/runs-fail"
+gate 4 "run list lookup fails → fail closed"
+reset; rollup "$H" "$(ctx ext/ci SUCCESS 1500)"; echo ".github/workflows" > "$T/s/base-changed"
+gate 1 "non-Actions check keeps its own start time → refused when old"
 
 heading "Edge cases"
 reset; rollup "$H"

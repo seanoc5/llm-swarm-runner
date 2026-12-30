@@ -358,13 +358,27 @@ fi
 # SANDBOX_MEM_LIMIT / SANDBOX_BUILD_CACHE / SANDBOX_DEP_PROXY_URL / TEST_SLOT_*
 # set in host/.swarm .env must reach worker windows via provision-worker.sh
 # PASS_VARS (#577, #1217).
-for _v in SANDBOX_MEM_LIMIT SANDBOX_BUILD_CACHE SANDBOX_DEP_PROXY_URL TEST_SLOT_DIR TEST_SLOT_COUNT TEST_SLOT_WAIT; do
+for _v in SANDBOX_MEM_LIMIT SANDBOX_BUILD_CACHE SANDBOX_DEP_PROXY_URL TEST_SLOT_DIR TEST_SLOT_COUNT TEST_SLOT_WAIT MERGE_CI_GATE_CI_PATHS; do
     if sed -n '/^    PASS_VARS=(/,/^    )/p' "$REPO_ROOT/scripts/provision-worker.sh" | grep -qw "$_v"; then
         pass "$_v is in provision-worker.sh PASS_VARS" ""
     else
         fail "$_v is in provision-worker.sh PASS_VARS" ""
     fi
 done
+
+# MERGE_CI_GATE_CI_PATHS (#1291) must also be forwarded into the container by sandbox.sh,
+# or worker-merge.sh's gate would ignore the project setting.
+if grep -A12 '^for _v in WORKER_HEADLESS' "$REPO_ROOT/sandbox.sh" | grep -qw MERGE_CI_GATE_CI_PATHS; then
+    pass "MERGE_CI_GATE_CI_PATHS is forwarded by sandbox.sh WORKER_ENV_OPTS" ""
+else
+    fail "MERGE_CI_GATE_CI_PATHS is forwarded by sandbox.sh WORKER_ENV_OPTS" ""
+fi
+if [ -S /var/run/docker.sock ]; then
+    output=$(MERGE_CI_GATE_CI_PATHS=".github/workflows scripts/ci" "$REPO_ROOT/sandbox.sh" /tmp 'printenv MERGE_CI_GATE_CI_PATHS' 2>&1)
+    [[ "$output" == *"scripts/ci"* ]] \
+        && pass "MERGE_CI_GATE_CI_PATHS reaches the worker container" "$output" \
+        || fail "MERGE_CI_GATE_CI_PATHS reaches the worker container" "$output"
+fi
 
 # SANDBOX_BUILD_CACHE (#577): unset -> nothing; set -> rw mount + init script.
 if [ -S /var/run/docker.sock ]; then
