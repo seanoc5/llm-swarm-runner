@@ -2832,7 +2832,8 @@ PROJECT_DIR="$(realpath "${1:-$PWD}")"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=_ci-fallback.sh
 . "$SCRIPT_DIR/_ci-fallback.sh"   # CI_ROLLUP_DROP_LIVENESS_JQ: swarm/worker is not CI (#536)
-LLM_SWARM_DIR="${LLM_SWARM_DIR:-$(dirname "$SCRIPT_DIR")}"
+# shellcheck source=_swarm-dir.sh
+. "$SCRIPT_DIR/_swarm-dir.sh"; swarm_resolve_dir "$SCRIPT_DIR"   # #1201
 
 # Apply <project>/.swarm/.env then sandbox .env.example before reading
 # tunables, so caller env > project file > sandbox defaults. This script
@@ -3354,6 +3355,30 @@ command -v jq >/dev/null 2>&1 && HAVE_JQ=1
 # wake, sweep, cap-refusal) gets a single line so `tail -F` gives live status.
 EVENTS_LOG="$PROJECT_DIR/.swarm/events.log"
 mkdir -p "$(dirname "$EVENTS_LOG")" 2>/dev/null || true
+
+# issue #1201: one watcher per PROJECT_DIR, whichever runner checkout it runs
+# from. llm-start.sh's pane scan matches the watcher's script path, so a
+# watcher from llm-swarm-runner-agy and one from llm-swarm-runner both
+# started on the same project and double-fired wakes. The pidfile lives in the
+# project, so it is shared across checkouts. A pid only counts as a holder
+# while it is alive AND its cmdline still names coordinator-watch (pid reuse),
+# and the check-and-claim runs under a short flock so two simultaneous starts
+# cannot both win. No fd is held afterwards, so background children cannot
+# keep the claim alive past the watcher. ONCE=1 (one-shot sweeps/tests) and
+# WATCH_SINGLETON=0 skip it.
+if [ "$ONCE" != "1" ] && [ "${WATCH_SINGLETON:-1}" = "1" ] && command -v flock >/dev/null 2>&1; then
+    WATCH_SINGLETON_FILE="$PROJECT_DIR/.swarm/coord-watch.pid"
+    (
+        flock -x 9
+        holder="$(cut -d' ' -f1 "$WATCH_SINGLETON_FILE" 2>/dev/null || true)"
+        if [ -n "$holder" ] && [ "$holder" != "$$" ] && kill -0 "$holder" 2>/dev/null \
+            && tr '\0' ' ' <"/proc/$holder/cmdline" 2>/dev/null | grep -q 'coordinator-watch'; then
+            echo "coordinator-watch: another watcher (pid $holder, $(cut -s -d' ' -f2- "$WATCH_SINGLETON_FILE" 2>/dev/null)) already runs for $PROJECT_DIR; exiting (issue #1201)" >&2
+            exit 3
+        fi
+        echo "$$ $SCRIPT_DIR" >"$WATCH_SINGLETON_FILE"
+    ) 9>>"$WATCH_SINGLETON_FILE.guard" || exit $?
+fi
 
 # issue #210: maybe_auto_compact is now reachable from two separate OS
 # processes (the wake path in the main watcher process, and the poll-tick

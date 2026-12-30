@@ -125,7 +125,8 @@ WINDOW="iss-$ISSUE"
 # Must match the Ctrl-Z `docker exec` binding in ~/.tmux.conf.
 CONTAINER="swarm-${SESSION_NAME}-iss-${ISSUE}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-LLM_SWARM_DIR="${LLM_SWARM_DIR:-$(dirname "$SCRIPT_DIR")}"
+# shellcheck source=_swarm-dir.sh
+. "$SCRIPT_DIR/_swarm-dir.sh"; swarm_resolve_dir "$SCRIPT_DIR"   # #1201
 SANDBOX_SH="${SANDBOX_SH:-$LLM_SWARM_DIR/sandbox.sh}"
 
 # Loads <project>/.swarm/.env and sandbox defaults (the tmux session usually

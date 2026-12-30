@@ -30,7 +30,8 @@ set -euo pipefail
 # /opt/work/sysadmin/...). LLM_SWARM_DIR overrides if you want to point at
 # a different install while running this script from elsewhere.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-LLM_SWARM_DIR="${LLM_SWARM_DIR:-$SCRIPT_DIR}"
+# shellcheck source=scripts/_swarm-dir.sh
+. "$SCRIPT_DIR/scripts/_swarm-dir.sh"; swarm_resolve_dir "$SCRIPT_DIR/scripts"   # #1201: this checkout wins over an inherited LLM_SWARM_DIR
 
 # SESSION_NAME, SWARM_SOCKET and SWARM_RESURRECT_DIR depend on the target
 # project directory (-C/--project, default $PWD), so they are set after flag

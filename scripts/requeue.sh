@@ -63,7 +63,8 @@ set -euo pipefail
 # Self-locate so the printed help text references the actual install path,
 # not a hardcoded one. Override LLM_SWARM_DIR for non-standard installs.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-LLM_SWARM_DIR="${LLM_SWARM_DIR:-$(dirname "$SCRIPT_DIR")}"
+# shellcheck source=_swarm-dir.sh
+. "$SCRIPT_DIR/_swarm-dir.sh"; swarm_resolve_dir "$SCRIPT_DIR"   # #1201
 
 # issue #594: set_window_flag/clear_window_flag — see scripts/_window-flags.sh.
 # shellcheck source=_window-flags.sh
