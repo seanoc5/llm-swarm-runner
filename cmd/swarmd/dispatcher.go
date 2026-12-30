@@ -393,7 +393,9 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 	runRow.DurationSecs = int(drvRes.Duration.Seconds())
 	runRow.ResultJSON = string(rawResBytes)
 
-	if !vOut.Passed {
+	if vOut.Passed {
+		recordVerifyPass(ctx, d.Store, rc.Repo, iss.Number, vOut.Attempts)
+	} else {
 		recordVerifyFailure(ctx, d.Store, rc.Repo, iss.Number, vOut.Attempts, vOut.Output)
 	}
 	if drvRes.Err != nil || resErr != nil || !vOut.Passed {

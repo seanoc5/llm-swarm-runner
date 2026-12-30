@@ -61,6 +61,36 @@ func TestRetryContext_NoteAndFailureInPrompt(t *testing.T) {
 	}
 }
 
+// Attempt 1 fails verification, attempt 2 passes (then ends for another
+// reason): attempt 3's prompt must not claim the previous attempt failed.
+func TestRetryContext_PassedVerifyClearsEarlierFailure(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	proj := "o/r"
+	if err := st.UpsertProject(ctx, store.Project{ID: proj, LocalPath: "/tmp/r", ConfigSHA: "c1"}); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
+	}
+	iss := store.Issue{ProjectID: proj, Number: 7, Title: "T", RetryCount: 1}
+
+	recordVerifyFailure(ctx, st, proj, 7, 1, "FAIL TestFoo: boom")
+	if got := retryContext(ctx, st, proj, iss); !strings.Contains(got, "boom") {
+		t.Fatalf("attempt 2 should see the failure, got %q", got)
+	}
+
+	recordVerifyPass(ctx, st, proj, 7, 1)
+	iss.RetryCount = 2
+	got := retryContext(ctx, st, proj, iss)
+	if strings.Contains(got, "failed verification") || strings.Contains(got, "boom") {
+		t.Fatalf("attempt 3 prompt claims a stale failure:\n%s", got)
+	}
+
+	// A fresh failure after the pass is shown again.
+	recordVerifyFailure(ctx, st, proj, 7, 1, "FAIL TestBar: bang")
+	if got := retryContext(ctx, st, proj, iss); !strings.Contains(got, "bang") {
+		t.Fatalf("new failure should be shown, got %q", got)
+	}
+}
+
 func TestTrimTail(t *testing.T) {
 	long := strings.Repeat("a", 100) + "END"
 	got := trimTail(long, 10)

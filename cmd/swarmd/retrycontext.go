@@ -12,6 +12,7 @@ import (
 const (
 	eventIssueRequeued = "issue.requeued"
 	eventVerifyFailed  = "verify.failed"
+	eventVerifyPassed  = "verify.passed"
 
 	// maxFailureChars bounds the verify output carried into a prompt (tail is kept).
 	maxFailureChars = 4000
@@ -31,6 +32,13 @@ func recordVerifyFailure(ctx context.Context, st *store.Store, project string, i
 	_ = st.AppendEvent(ctx, project, eventVerifyFailed, string(payload))
 }
 
+// recordVerifyPass marks the failure history as resolved: a later attempt passed
+// verification, so earlier verify.failed output must not be shown as current.
+func recordVerifyPass(ctx context.Context, st *store.Store, project string, issue, attempts int) {
+	payload, _ := json.Marshal(map[string]any{"issue": issue, "attempts": attempts})
+	_ = st.AppendEvent(ctx, project, eventVerifyPassed, string(payload))
+}
+
 // retryContext renders the operator's latest requeue note and, on a retry, the
 // last verify failure output. Empty when there is nothing to carry over.
 func retryContext(ctx context.Context, st *store.Store, project string, iss store.Issue) string {
@@ -47,7 +55,12 @@ func retryContext(ctx context.Context, st *store.Store, project string, iss stor
 		}
 	}
 	if iss.RetryCount > 0 {
-		if ev, err := st.LatestIssueEvent(ctx, project, eventVerifyFailed, iss.Number); err == nil && ev != nil {
+		ev, err := st.LatestIssueEvent(ctx, project, eventVerifyFailed, iss.Number)
+		// A verify.passed event newer than the failure means a later attempt fixed it.
+		if pass, perr := st.LatestIssueEvent(ctx, project, eventVerifyPassed, iss.Number); perr == nil && pass != nil && ev != nil && pass.ID > ev.ID {
+			ev = nil
+		}
+		if err == nil && ev != nil {
 			var p struct {
 				Output string `json:"output"`
 			}
