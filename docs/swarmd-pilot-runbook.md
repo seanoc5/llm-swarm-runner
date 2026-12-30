@@ -91,8 +91,7 @@ symlink is judged by where it points:
   files), the control socket (`socket_path`) and `host.yml` itself. Relocating any of them
   moves the protection with it. A data folder next to them is still fine.
 
-Env values are passed
-as `docker run -e NAME`, so they never appear in docker arguments or logs.
+Env values are passed as `docker run -e NAME`, so they never appear in docker arguments or logs.
 
 Also refused: a mount path containing `:` (it changes how docker reads `-v`), the credential
 files `~/.claude.json`, `~/.pgpass` and `~/.config/rclone`, and any `env_allow` name that
