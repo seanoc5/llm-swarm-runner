@@ -3368,6 +3368,11 @@ mkdir -p "$(dirname "$EVENTS_LOG")" 2>/dev/null || true
 # WATCH_SINGLETON=0 skip it.
 if [ "$ONCE" != "1" ] && [ "${WATCH_SINGLETON:-1}" = "1" ] && command -v flock >/dev/null 2>&1; then
     WATCH_SINGLETON_FILE="$PROJECT_DIR/.swarm/coord-watch.pid"
+    # A restart (#296 self-kill respawn) can start while the old watcher is still
+    # shutting down: retry for WATCH_SINGLETON_WAIT_SECS before giving up.
+    _single_try=0
+    while :; do
+    set +e
     (
         flock -x 9
         holder="$(cut -d' ' -f1 "$WATCH_SINGLETON_FILE" 2>/dev/null || true)"
@@ -3375,11 +3380,20 @@ if [ "$ONCE" != "1" ] && [ "${WATCH_SINGLETON:-1}" = "1" ] && command -v flock >
         [ -n "$holder" ] && [ "$holder" != "$$" ] && kill -0 "$holder" 2>/dev/null \
             && holder_cmd="$(tr '\0' ' ' <"/proc/$holder/cmdline" 2>/dev/null || true)"
         if [[ "$holder_cmd" == *coordinator-watch* ]]; then
+            [ "$_single_try" -ge "${WATCH_SINGLETON_WAIT_SECS:-10}" ] && \
             echo "coordinator-watch: another watcher (pid $holder, $(cut -s -d' ' -f2- "$WATCH_SINGLETON_FILE" 2>/dev/null)) already runs for $PROJECT_DIR; exiting (issue #1201)" >&2
             exit 3
         fi
         echo "$$ $SCRIPT_DIR" >"$WATCH_SINGLETON_FILE"
-    ) 9>>"$WATCH_SINGLETON_FILE.guard" || exit $?
+    ) 9>>"$WATCH_SINGLETON_FILE.guard"
+    _single_rc=$?
+    set -e
+    [ "$_single_rc" = "0" ] && break
+    if [ "$_single_rc" = "3" ] && [ "$_single_try" -lt "${WATCH_SINGLETON_WAIT_SECS:-10}" ]; then
+        _single_try=$((_single_try + 1)); sleep 1; continue
+    fi
+    exit "$_single_rc"
+    done
 fi
 
 # issue #210: maybe_auto_compact is now reachable from two separate OS

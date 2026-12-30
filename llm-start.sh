@@ -27,8 +27,8 @@ set -euo pipefail
 
 # Configuration
 # Self-locate so the sandbox tree works from any clone path (not tied to
-# /opt/work/sysadmin/...). LLM_SWARM_DIR overrides if you want to point at
-# a different install while running this script from elsewhere.
+# /opt/work/sysadmin/...). This checkout wins over an inherited LLM_SWARM_DIR
+# (issue #1201); LLM_SWARM_DIR_FORCE=1 keeps the inherited value instead.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/_swarm-dir.sh
 . "$SCRIPT_DIR/scripts/_swarm-dir.sh"; swarm_resolve_dir "$SCRIPT_DIR/scripts"   # #1201: this checkout wins over an inherited LLM_SWARM_DIR

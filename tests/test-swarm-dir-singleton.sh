@@ -42,7 +42,7 @@ DRY_RUN=1 "$ROOT/scripts/coordinator-watch.sh" "$T/proj" >"$T/a.log" 2>&1 &
 WPID=$!
 for _ in $(seq 1 100); do [ -s "$T/proj/.swarm/coord-watch.pid" ] && break; sleep 0.2; done
 check "first watcher records its pid in the lock" "$WPID" "$(cut -d' ' -f1 "$T/proj/.swarm/coord-watch.pid" 2>/dev/null)"
-DRY_RUN=1 timeout 30 "$T/other-checkout/scripts/coordinator-watch.sh" "$T/proj" >"$T/b.log" 2>&1; ec=$?
+WATCH_SINGLETON_WAIT_SECS=1 DRY_RUN=1 timeout 30 "$T/other-checkout/scripts/coordinator-watch.sh" "$T/proj" >"$T/b.log" 2>&1; ec=$?
 check "second watcher from another checkout path exits 3" 3 "$ec"
 check "second watcher names the holder pid" 1 "$(grep -c "pid $WPID," "$T/b.log")"
 kill "$WPID" 2>/dev/null; wait "$WPID" 2>/dev/null; WPID=""
