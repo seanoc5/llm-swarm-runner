@@ -6,6 +6,7 @@
 # Coordinator, and issues a test prompt to verify that it can successfully
 # spawn worker nodes in isolated worktrees to perform local tasks.
 set -euo pipefail
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/scrub-coord-env.sh"   # issue #1282
 
 case "${1:-}" in
     -h|--help)
@@ -26,7 +27,9 @@ LLM_SWARM_DIR="${LLM_SWARM_DIR:-$(dirname "$SCRIPT_DIR")}"
 . "$SCRIPT_DIR/lib/tmux-isolate.sh"
 # KEEP_ALIVE=1 leaves the session for attaching, so keep its directory too.
 [ "${KEEP_ALIVE:-0}" != "1" ] || trap - EXIT
-TMUX_SOCKET="test-e2e-main-repo"
+# llm-start.sh names its socket "swarm-<basename of cwd>" (cwd is main-repo); the
+# private TMUX_TMPDIR from tmux-isolate.sh keeps it off the operator's real server.
+TMUX_SOCKET="swarm-main-repo"
 tmux_swarm() { command tmux -L "$TMUX_SOCKET" "$@"; }
 
 echo "=== Swarm E2E Test ==="

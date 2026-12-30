@@ -14,6 +14,7 @@
 #
 # Requires: tmux.
 set -euo pipefail
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/scrub-coord-env.sh"   # issue #1282
 
 green()   { printf '\033[32m✓ %s\033[0m\n' "$*"; }
 red()     { printf '\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
@@ -622,8 +623,16 @@ E2E_SESSION="llm-$(basename "$E2E_PROJECT")"
 # copy, which lives at $EVENTS_LOG / $TEST_DIR above).
 E2E_EVENTS_LOG="$E2E_PROJECT/.swarm/events.log"
 
+# llm-start.sh types its launch line into an interactive shell in the pane,
+# and that shell reads the operator's ~/.bashrc, which can put a real `claude`
+# ahead of $E2E_DIR/bin on PATH (issue #1282: the real CLI stopped at "Trust
+# this folder?" and the stub never ran). Give the tmux server a private HOME
+# whose rc files put the stub first, so no real Claude can start.
+mkdir -p "$E2E_DIR/home"
+printf 'export PATH="%s/bin:$PATH"\n' "$E2E_DIR" | tee "$E2E_DIR/home/.bashrc" > "$E2E_DIR/home/.bash_profile"
+
 run_llm_start() {
-    (cd "$E2E_PROJECT" && PATH="$E2E_DIR/bin:$PATH" \
+    (cd "$E2E_PROJECT" && HOME="$E2E_DIR/home" SHELL=/bin/bash PATH="$E2E_DIR/bin:$PATH" \
         LLM_SWARM_DIR="$ROOT" NON_INTERACTIVE=1 WATCH=0 STATUS=0 \
         COORD_DOORBELL="${COORD_DOORBELL:-0}" \
         "$LLM_START" "$@")
