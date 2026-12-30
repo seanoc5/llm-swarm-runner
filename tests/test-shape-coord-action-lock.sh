@@ -242,7 +242,7 @@ git -C "$PROJECT_DIR" fetch -q origin
 export HOST_STATE_DIR="$TEST_DIR/host-state" LLM_SWARM_DIR="$TEST_DIR/sandbox"
 mkdir -p "$LLM_SWARM_DIR/scripts" "$HOST_STATE_DIR"
 cp "$ROOT/sandbox.sh" "$LLM_SWARM_DIR/"
-cp "$ROOT"/scripts/{_load-env.sh,_window-flags.sh,provision-worker.sh,requeue.sh} "$LLM_SWARM_DIR/scripts/"
+cp "$ROOT"/scripts/{_load-env.sh,_window-flags.sh,_swarm-dir.sh,provision-worker.sh,requeue.sh} "$LLM_SWARM_DIR/scripts/"
 off=(HOST_MAX_LOAD1=0 HOST_MIN_MEM_AVAIL_MB=0 HOST_SPAWN_STAGGER_SECS=0 PROVISION_SPAWN_CHECK_SECS=0 BRIEF_LINT=0)
 prov() { set +e; ( cd "$PROJECT_DIR" && env "${off[@]}" bash "$LLM_SWARM_DIR/scripts/provision-worker.sh" "$@" >"$TEST_DIR/prov.log" 2>&1 ); local rc=$?; set -e; echo "$rc"; }
 inbox_count() { find "$TEST_DIR" -path "*wt-issue-$1/.swarm/tasks/inbox/*.md" | wc -l; }

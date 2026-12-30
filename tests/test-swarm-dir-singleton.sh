@@ -11,7 +11,7 @@ check() { if [ "$2" = "$3" ]; then green "$1"; else red "$1 (expected [$2] got [
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$(mktemp -d -t swarm-dir-XXXXXX)"
 WPID=""
-trap '[ -n "$WPID" ] && kill "$WPID" 2>/dev/null; rm -rf "$T"' EXIT
+trap '[ -n "$WPID" ] && kill "$WPID" 2>/dev/null; [ -n "${HPID:-}" ] && kill "$HPID" 2>/dev/null; rm -rf "$T"' EXIT
 
 # --- (a) swarm_resolve_dir -------------------------------------------------
 . "$ROOT/scripts/_swarm-dir.sh"
@@ -46,6 +46,35 @@ WATCH_SINGLETON_WAIT_SECS=1 DRY_RUN=1 timeout 30 "$T/other-checkout/scripts/coor
 check "second watcher from another checkout path exits 3" 3 "$ec"
 check "second watcher names the holder pid" 1 "$(grep -c "pid $WPID," "$T/b.log")"
 kill "$WPID" 2>/dev/null; wait "$WPID" 2>/dev/null; WPID=""
+check "a stopped watcher releases its claim" "no" "$([ -s "$T/proj/.swarm/coord-watch.pid" ] && echo yes || echo no)"
+
+# restart race (#296 self-restart): the old holder is still alive when the
+# replacement starts and dies a few seconds later; the replacement must end up
+# running, not exit 3. The fake holder's cmdline names coordinator-watch.
+cat >"$T/coordinator-watch-fake.sh" <<'FAKE'
+#!/usr/bin/env bash
+sleep 300
+FAKE
+chmod +x "$T/coordinator-watch-fake.sh"
+"$T/coordinator-watch-fake.sh" & HPID=$!
+echo "$HPID $T" >"$T/proj/.swarm/coord-watch.pid"
+WATCH_SINGLETON_WAIT_SECS=20 DRY_RUN=1 "$ROOT/scripts/coordinator-watch.sh" "$T/proj" >"$T/d.log" 2>&1 &
+WPID=$!
+sleep 3
+check "replacement still waiting while old holder lives" "$HPID" "$(cut -d' ' -f1 "$T/proj/.swarm/coord-watch.pid")"
+kill "$HPID" 2>/dev/null; wait "$HPID" 2>/dev/null
+for _ in $(seq 1 100); do [ "$(cut -d' ' -f1 "$T/proj/.swarm/coord-watch.pid" 2>/dev/null)" = "$WPID" ] && break; sleep 0.2; done
+check "replacement claims after the old holder dies" "$WPID" "$(cut -d' ' -f1 "$T/proj/.swarm/coord-watch.pid" 2>/dev/null)"
+check "replacement is still running" "yes" "$(kill -0 "$WPID" 2>/dev/null && echo yes || echo no)"
+kill "$WPID" 2>/dev/null; wait "$WPID" 2>/dev/null; WPID=""
+
+# a holder that never dies: the second watcher gives up with exit 3 after the wait
+"$T/coordinator-watch-fake.sh" & HPID=$!
+echo "$HPID $T" >"$T/proj/.swarm/coord-watch.pid"
+WATCH_SINGLETON_WAIT_SECS=2 DRY_RUN=1 timeout 60 "$ROOT/scripts/coordinator-watch.sh" "$T/proj" >"$T/e.log" 2>&1; ec=$?
+check "live holder: second watcher exits 3 after the bounded wait" 3 "$ec"
+kill "$HPID" 2>/dev/null; wait "$HPID" 2>/dev/null
+rm -f "$T/proj/.swarm/coord-watch.pid"
 DRY_RUN=1 ONCE=1 timeout 60 "$ROOT/scripts/coordinator-watch.sh" "$T/proj" >"$T/c.log" 2>&1
 check "ONCE=1 never takes the lock (no 'already runs for')" 0 "$(grep -c "already runs for" "$T/c.log")"
 

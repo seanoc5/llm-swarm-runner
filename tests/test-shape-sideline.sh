@@ -73,7 +73,7 @@ export LLM_SWARM_DIR="$TEST_DIR/sandbox"
 mkdir -p "$LLM_SWARM_DIR/scripts"
 : > "$LLM_SWARM_DIR/.env.example"
 cp "$REPO/sandbox.sh" "$LLM_SWARM_DIR/"
-for s in _load-env.sh _window-flags.sh provision-worker.sh sideline-worker.sh lint-brief.sh; do
+for s in _load-env.sh _window-flags.sh _swarm-dir.sh provision-worker.sh sideline-worker.sh lint-brief.sh; do
     cp "$REPO/scripts/$s" "$LLM_SWARM_DIR/scripts/" 2>/dev/null || true
 done
 SIDELINE="$LLM_SWARM_DIR/scripts/sideline-worker.sh"

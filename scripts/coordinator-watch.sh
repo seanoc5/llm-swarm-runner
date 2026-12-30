@@ -3369,7 +3369,9 @@ mkdir -p "$(dirname "$EVENTS_LOG")" 2>/dev/null || true
 if [ "$ONCE" != "1" ] && [ "${WATCH_SINGLETON:-1}" = "1" ] && command -v flock >/dev/null 2>&1; then
     WATCH_SINGLETON_FILE="$PROJECT_DIR/.swarm/coord-watch.pid"
     # A restart (#296 self-kill respawn) can start while the old watcher is still
-    # shutting down: retry for WATCH_SINGLETON_WAIT_SECS before giving up.
+    # shutting down (tmux respawn-pane -k, then the old process group is killed):
+# retry for WATCH_SINGLETON_WAIT_SECS (default 30s, far longer than that
+# shutdown) before giving up. A holder that stays alive still ends in exit 3.
     _single_try=0
     while :; do
     set +e
@@ -3380,7 +3382,7 @@ if [ "$ONCE" != "1" ] && [ "${WATCH_SINGLETON:-1}" = "1" ] && command -v flock >
         [ -n "$holder" ] && [ "$holder" != "$$" ] && kill -0 "$holder" 2>/dev/null \
             && holder_cmd="$(tr '\0' ' ' <"/proc/$holder/cmdline" 2>/dev/null || true)"
         if [[ "$holder_cmd" == *coordinator-watch* ]]; then
-            [ "$_single_try" -ge "${WATCH_SINGLETON_WAIT_SECS:-10}" ] && \
+            [ "$_single_try" -ge "${WATCH_SINGLETON_WAIT_SECS:-30}" ] && \
             echo "coordinator-watch: another watcher (pid $holder, $(cut -s -d' ' -f2- "$WATCH_SINGLETON_FILE" 2>/dev/null)) already runs for $PROJECT_DIR; exiting (issue #1201)" >&2
             exit 3
         fi
@@ -3389,7 +3391,7 @@ if [ "$ONCE" != "1" ] && [ "${WATCH_SINGLETON:-1}" = "1" ] && command -v flock >
     _single_rc=$?
     set -e
     [ "$_single_rc" = "0" ] && break
-    if [ "$_single_rc" = "3" ] && [ "$_single_try" -lt "${WATCH_SINGLETON_WAIT_SECS:-10}" ]; then
+    if [ "$_single_rc" = "3" ] && [ "$_single_try" -lt "${WATCH_SINGLETON_WAIT_SECS:-30}" ]; then
         _single_try=$((_single_try + 1)); sleep 1; continue
     fi
     exit "$_single_rc"
@@ -4277,6 +4279,14 @@ cleanup_on_exit() {
     # and print its shutdown banner, then keep running the stale code
     # forever, exactly the failure mode issue #296 exists to close.
     [ -n "${seen_file:-}" ] && rm -f -- "$seen_file" || true
+    # issue #1201: release the one-watcher-per-project claim, but only if it is
+    # still ours (a second watcher that exited 3 must not delete the holder's
+    # claim). The staleness self-restart runs this BEFORE respawn-pane, so the
+    # replacement normally finds no holder at all; the claim retry below is the
+    # backstop for a kill that skips this (SIGKILL, tmux killing the pane first).
+    if [ -n "${WATCH_SINGLETON_FILE:-}" ] && [ "$(cut -d' ' -f1 "$WATCH_SINGLETON_FILE" 2>/dev/null)" = "$$" ]; then
+        rm -f -- "$WATCH_SINGLETON_FILE" 2>/dev/null || true
+    fi
 }
 trap cleanup_on_exit EXIT
 # INT/TERM get their own trap, calling exit explicitly, rather than
