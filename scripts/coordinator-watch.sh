@@ -13733,24 +13733,31 @@ host_load_wake_pass() {
 # its fresh worktree). Markers expire after WATCH_DISPATCH_RETRY_TTL_SECS (gh_unavailable
 # ones after WATCH_DISPATCH_RETRY_GH_TTL_SECS, both counted from first queue), and
 # host_load and gh_unavailable retries are spaced WATCH_DISPATCH_RETRY_LOAD_GAP_SECS apart.
+# Marker: "<epoch> <reason> <last attempt> <original first-queued epoch>" (last two optional). When a retry moves a
+# marker from gh_unavailable to spawn_stagger/host_load, the first field restarts at now (a fresh normal window); the
+# fourth field keeps the original time and the marker is dropped GH TTL + TTL after it, so alternating can't live forever.
 # Silent while parked or paused (markers kept for when that lifts).
 dispatch_retry_pass() {
     [ -d "$DISPATCH_RETRY_DIR" ] || return 0
     [ "$WATCH_DISPATCH_RETRY_TTL_SECS" -gt 0 ] || return 0
     [ -e "$SWARM_PARKED_FILE" ] && return 0
     dispatch_pause_active && return 0
-    local f issue ts reason last now out rc slots wins ttl
+    local f issue ts reason last orig now out rc slots wins ttl prev_reason new_ts new_reason max_life
     now=$(date +%s)
     for f in "$DISPATCH_RETRY_DIR"/*; do
         [ -f "$f" ] || continue
         issue="$(basename "$f")"
         [[ "$issue" =~ ^[0-9]+$ ]] || continue
-        read -r ts reason last < "$f" 2>/dev/null || continue
+        read -r ts reason last orig < "$f" 2>/dev/null || continue
         [[ "$ts" =~ ^[0-9]+$ ]] || { rm -f "$f"; continue; }
         [[ "${last:-}" =~ ^[0-9]+$ ]] || last=0
+        [[ "${orig:-}" =~ ^[0-9]+$ ]] || orig="$ts"
+        prev_reason="$reason"
+        max_life=$((WATCH_DISPATCH_RETRY_TTL_SECS + WATCH_DISPATCH_RETRY_TTL_SECS))
+        if [ "${WATCH_DISPATCH_RETRY_GH_TTL_SECS:-0}" -gt "$WATCH_DISPATCH_RETRY_TTL_SECS" ]; then max_life=$((WATCH_DISPATCH_RETRY_GH_TTL_SECS + WATCH_DISPATCH_RETRY_TTL_SECS)); fi
         ttl="$WATCH_DISPATCH_RETRY_TTL_SECS"
         if [ "$reason" = gh_unavailable ] && [ "${WATCH_DISPATCH_RETRY_GH_TTL_SECS:-0}" -gt "$ttl" ]; then ttl="$WATCH_DISPATCH_RETRY_GH_TTL_SECS"; fi
-        if [ $((now - ts)) -ge "$ttl" ]; then
+        if [ $((now - ts)) -ge "$ttl" ] || [ $((now - orig)) -ge "$max_life" ]; then
             rm -f "$f"; log_event dispatch.retry_expired "issue=$issue reason=$reason"; continue
         fi
         wins="$(tmux list-windows -t "$SESSION_NAME" -F '#{window_name}' 2>/dev/null || true)"
@@ -13761,7 +13768,7 @@ dispatch_retry_pass() {
         slots="$(capacity_free_slots)" || slots=0
         [ "$slots" -gt 0 ] || continue
         if [ "$DRY_RUN" = "1" ]; then echo "[DRY] would retry queued dispatch of issue #$issue ($reason)"; continue; fi
-        printf '%s %s %s\n' "$ts" "$reason" "$now" > "$f" 2>/dev/null || true
+        printf '%s %s %s %s\n' "$ts" "$reason" "$now" "$orig" > "$f" 2>/dev/null || true
         rc=0
         out="$(timeout 300 "$PROVISION_WORKER" "$issue" "$PROJECT_DIR" 2>&1)" || rc=$?
         case "$rc" in
@@ -13769,14 +13776,17 @@ dispatch_retry_pass() {
             3)
                 case "$out" in
                     # still waiting: the marker stays and its reason follows the latest refusal
-                    *"cap.refused reason=host_load"*) printf '%s host_load %s\n' "$ts" "$now" > "$f" 2>/dev/null || true ;;
-                    *"cap.refused reason=spawn_stagger"*) printf '%s spawn_stagger %s\n' "$ts" "$now" > "$f" 2>/dev/null || true ;;
+                    # Leaving gh_unavailable (GitHub answered again) restarts the normal window at now; orig keeps the overall limit.
+                    *"cap.refused reason=host_load"*|*"cap.refused reason=spawn_stagger"*)
+                        new_reason=spawn_stagger; case "$out" in *"cap.refused reason=host_load"*) new_reason=host_load ;; esac
+                        new_ts="$ts"; [ "$prev_reason" = gh_unavailable ] && new_ts="$now"
+                        printf '%s %s %s %s\n' "$new_ts" "$new_reason" "$now" "$orig" > "$f" 2>/dev/null || true ;;
                     *) rm -f "$f"; log_event dispatch.retry_dropped "issue=$issue reason=cap_other" ;;
                 esac ;;
             2)
                 case "$out" in
                     # GitHub unreachable / API limit used up (#1323): keep the marker, spaced like host_load
-                    *"gh.unavailable reason="*) printf '%s gh_unavailable %s\n' "$ts" "$now" > "$f" 2>/dev/null || true
+                    *"gh.unavailable reason="*) printf '%s gh_unavailable %s %s\n' "$ts" "$now" "$orig" > "$f" 2>/dev/null || true
                         log_event dispatch.retry_deferred "issue=$issue reason=gh_unavailable" ;;
                     *) rm -f "$f"; log_event dispatch.retry_dropped "issue=$issue reason=exit_2" ;;
                 esac ;;

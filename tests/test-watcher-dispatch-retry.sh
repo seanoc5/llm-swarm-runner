@@ -99,6 +99,23 @@ RC=2; run_pass
 check "...and still retried at 1300s total age" "1:yes" "$(calls):$(has 77)"
 reset; marker 77 spawn_stagger "$(( $(date +%s) - 1300 ))"; RC=2; OUT="gh.unavailable reason=rate_limit"; run_pass
 check "a spawn_stagger marker past the short TTL still expires (no gh_unavailable yet)" "0:no" "$(calls):$(has 77)"
+# #1323 review: gh_unavailable -> spawn_stagger/host_load restarts the normal window; overall limit; old formats
+for R in spawn_stagger host_load; do
+    T0=$(( $(date +%s) - 3700 )); reset; marker 77 gh_unavailable "$T0"; RC=3; OUT="cap.refused reason=$R"; run_pass
+    check "3700s gh_unavailable + exit 3 ($R): kept, reason follows" "1:yes:$R" "$(calls):$(has 77):$(cut -d" " -f2 "$DISPATCH_RETRY_DIR/77")"
+    check "...first-queued restarted at now, original time kept" "yes:$T0" "$([ $(( $(date +%s) - $(cut -d' ' -f1 "$DISPATCH_RETRY_DIR/77") )) -lt 10 ] && echo yes || echo no):$(cut -d' ' -f4 "$DISPATCH_RETRY_DIR/77")"
+    echo "$(cut -d' ' -f1 "$DISPATCH_RETRY_DIR/77") $R $(( $(date +%s) - 400 )) $T0" > "$DISPATCH_RETRY_DIR/77"
+    run_pass
+    check "...and retried again on a later tick ($R)" "1:yes" "$(calls):$(has 77)"
+done
+T0=$(( $(date +%s) - 6700 )); reset; mkdir -p "$DISPATCH_RETRY_DIR"
+echo "$(( $(date +%s) - 100 )) spawn_stagger $(( $(date +%s) - 400 )) $T0" > "$DISPATCH_RETRY_DIR/77"; RC=3; OUT="cap.refused reason=spawn_stagger"; run_pass
+check "alternating marker past GH TTL + TTL overall: dropped untried" "0:no" "$(calls):$(has 77)"
+T0=$(( $(date +%s) - 6000 )); reset; mkdir -p "$DISPATCH_RETRY_DIR"
+echo "$(( $(date +%s) - 100 )) spawn_stagger $(( $(date +%s) - 400 )) $T0" > "$DISPATCH_RETRY_DIR/77"; RC=3; OUT="cap.refused reason=spawn_stagger"; run_pass
+check "alternating marker inside the overall limit: still retried" "1:yes" "$(calls):$(has 77)"
+reset; mkdir -p "$DISPATCH_RETRY_DIR"; echo "$(( $(date +%s) - 3700 )) gh_unavailable" > "$DISPATCH_RETRY_DIR/77"; RC=2; OUT="gh.unavailable reason=rate_limit"; run_pass
+check "two-field marker: read correctly, retried, gains an original-time field" "1:yes:4" "$(calls):$(has 77):$(wc -w < "$DISPATCH_RETRY_DIR/77" | tr -d ' ')"
 reset; marker 77 spawn_stagger; RC=2; OUT="GraphQL: Could not resolve to an Issue with the number of 77."; run_pass
 check "issue not found (exit 2, no gh.unavailable): marker dropped" "no" "$(has 77)"
 reset; marker 77 spawn_stagger; RC=2; run_pass
