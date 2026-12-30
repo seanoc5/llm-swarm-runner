@@ -8,7 +8,13 @@ if [ "${WORKER_CMD:-}" = "agy" ] && [ -n "${GEMINI_API_KEY:-}" ]; then
     # Worker containers have a fresh writable ~/.gemini tmpfs and no host
     # keyring. A key alone is ignored until Antigravity selects its provider.
     mkdir -p "$HOME/.gemini/antigravity-cli"
-    printf '{"modelProvider":"gemini"}\n' > "$HOME/.gemini/antigravity-cli/settings.json"
+    # trustedWorkspaces lists only this worktree (the container's workdir), so
+    # agy never draws its "Do you trust this folder?" screen, which would
+    # otherwise stay on the pane while the worker runs behind it (#1249).
+    _agy_ws="$(printf '%s' "$PWD" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
+    printf '{"modelProvider":"gemini","trustedWorkspaces":["%s"]}\n' "$_agy_ws" \
+        > "$HOME/.gemini/antigravity-cli/settings.json"
+    unset _agy_ws
 fi
 # Gradle home must be writable by the sandbox user (#1219). Docker creates the
 # parent dirs of a bind-mount target (init.d scripts) root-owned when the image
