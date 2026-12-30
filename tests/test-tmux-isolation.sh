@@ -53,6 +53,19 @@ bash -c '
 ' || red "tmux_isolate_cleanup left its directory behind"
 green "tmux_isolate_cleanup kills the server and removes the directory"
 
+echo "=== 2b. helper: operator ~/.tmux.conf is ignored (issue #1296) ==="
+cfg_home="$(mktemp -d -t tmux-cfg-XXXXXX)"
+printf 'set -g base-index 1\nsetw -g pane-base-index 1\n' >"$cfg_home/.tmux.conf"
+first="$(HOME="$cfg_home" XDG_CONFIG_HOME="$cfg_home" bash -c '
+    . "'"$ROOT"'/tests/lib/tmux-isolate.sh"
+    tmux -L cfg-guard new-session -d -s g "sleep 60"
+    tmux -L cfg-guard list-panes -t g:0 -F "#{pane_index}" 2>&1
+    tmux_isolate_cleanup
+' || true)"
+rm -rf "$cfg_home"
+[ "$first" = "0" ] || red "pane index under a pane-base-index 1 config was '$first', want 0"
+green "bare tmux in a test ignores the operator's tmux.conf"
+
 echo "=== 3. runner: real tmux suite leaves nothing in the real dir ==="
 before="$(ls "$REAL_DIR" 2>/dev/null | grep -E '^test-chk-windows-' | sort || true)"
 "$ROOT/scripts/run-all-tests.sh" --only test-close-chk-windows.sh >/dev/null 2>&1 || red "test-close-chk-windows.sh failed under the runner"
