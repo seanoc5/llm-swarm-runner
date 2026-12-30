@@ -13724,10 +13724,11 @@ host_load_wake_pass() {
 # direct dispatch that lost the stagger race (3 of 4 workers in the 2026-12-08
 # fand-etl incident) waited for a human. This pass re-runs provision-worker.sh
 # for each marker: exit 0/5/6 (started, already running, still starting) drops
-# it; exit 3 for the same short wait keeps it; any other outcome drops it and is
+# it; exit 3 for the same short wait keeps it; exit 2 with a gh.unavailable
+# line (GitHub unreachable or API limit used up, #1323) keeps it, spaced like host_load; any other outcome drops it and is
 # logged (the issue is visible to idle_capacity again, since a refusal discards
 # its fresh worktree). Markers expire after WATCH_DISPATCH_RETRY_TTL_SECS, and
-# host_load retries are spaced WATCH_DISPATCH_RETRY_LOAD_GAP_SECS apart.
+# host_load and gh_unavailable retries are spaced WATCH_DISPATCH_RETRY_LOAD_GAP_SECS apart.
 # Silent while parked or paused (markers kept for when that lifts).
 dispatch_retry_pass() {
     [ -d "$DISPATCH_RETRY_DIR" ] || return 0
@@ -13750,7 +13751,7 @@ dispatch_retry_pass() {
         if grep -qx "iss-$issue" <<<"$wins"; then
             rm -f "$f"; log_event dispatch.retry_dropped "issue=$issue reason=window_alive"; continue
         fi
-        if [ "$reason" = host_load ] && [ $((now - last)) -lt "$WATCH_DISPATCH_RETRY_LOAD_GAP_SECS" ]; then continue; fi
+        if { [ "$reason" = host_load ] || [ "$reason" = gh_unavailable ]; } && [ $((now - last)) -lt "$WATCH_DISPATCH_RETRY_LOAD_GAP_SECS" ]; then continue; fi
         slots="$(capacity_free_slots)" || slots=0
         [ "$slots" -gt 0 ] || continue
         if [ "$DRY_RUN" = "1" ]; then echo "[DRY] would retry queued dispatch of issue #$issue ($reason)"; continue; fi
@@ -13765,6 +13766,13 @@ dispatch_retry_pass() {
                     *"cap.refused reason=host_load"*) printf '%s host_load %s\n' "$ts" "$now" > "$f" 2>/dev/null || true ;;
                     *"cap.refused reason=spawn_stagger"*) printf '%s spawn_stagger %s\n' "$ts" "$now" > "$f" 2>/dev/null || true ;;
                     *) rm -f "$f"; log_event dispatch.retry_dropped "issue=$issue reason=cap_other" ;;
+                esac ;;
+            2)
+                case "$out" in
+                    # GitHub unreachable / API limit used up (#1323): keep the marker, spaced like host_load
+                    *"gh.unavailable reason="*) printf '%s gh_unavailable %s\n' "$ts" "$now" > "$f" 2>/dev/null || true
+                        log_event dispatch.retry_deferred "issue=$issue reason=gh_unavailable" ;;
+                    *) rm -f "$f"; log_event dispatch.retry_dropped "issue=$issue reason=exit_2" ;;
                 esac ;;
             *) rm -f "$f"; log_event dispatch.retry_dropped "issue=$issue reason=exit_$rc" ;;
         esac

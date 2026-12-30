@@ -74,6 +74,17 @@ run_pass
 check "...and the next tick waits" "0" "$(calls)"
 reset; marker 77 spawn_stagger; RC=3; OUT="cap.refused reason=max_workers"; run_pass
 check "a different cap (exit 3): marker dropped, idle_capacity takes over" "no" "$(has 77)"
+reset; marker 77 spawn_stagger; RC=2; OUT="ERROR: gh issue view 77 failed
+gh.unavailable reason=rate_limit"; run_pass
+check "rate-limited gh (exit 2 + gh.unavailable): marker kept, reason gh_unavailable" "yes:gh_unavailable" "$(has 77):$(cut -d" " -f2 "$DISPATCH_RETRY_DIR/77")"
+run_pass
+check "...and the next tick waits for the gap" "0" "$(calls)"
+RC=0; OUT=""; echo "$(cut -d' ' -f1 "$DISPATCH_RETRY_DIR/77") gh_unavailable $(( $(date +%s) - 400 ))" > "$DISPATCH_RETRY_DIR/77"; run_pass
+check "...after the gap gh works: worker started, marker removed" "1:no" "$(calls):$(has 77)"
+reset; marker 77 spawn_stagger "$(( $(date +%s) - 1300 ))"; RC=2; OUT="gh.unavailable reason=rate_limit"; run_pass
+check "gh unavailable but past the TTL: marker still expires" "0:no" "$(calls):$(has 77)"
+reset; marker 77 spawn_stagger; RC=2; OUT="GraphQL: Could not resolve to an Issue with the number of 77."; run_pass
+check "issue not found (exit 2, no gh.unavailable): marker dropped" "no" "$(has 77)"
 reset; marker 77 spawn_stagger; RC=2; run_pass
 check "setup failure (exit 2): marker dropped and logged" "no:1" "$(has 77):$(grep -c 'dispatch.retry_dropped issue=77 reason=exit_2' "$EV")"
 reset; marker 77 spawn_stagger "$(( $(date +%s) - 1300 ))"; run_pass
@@ -98,4 +109,12 @@ reset; marker 77 spawn_stagger; marker 78 spawn_stagger; run_pass
 check "two queued issues: both retried" "2" "$(calls)"
 WATCH_DISPATCH_RETRY_TTL_SECS=0; reset; marker 77 spawn_stagger; run_pass
 check "TTL=0: off" "0" "$(calls)"
+
+# ── provision-worker.sh: gh_unavailable_line classifies gh stderr ────────────
+eval "$(sed -n '/^gh_unavailable_line() {/,/^}/p' "$ROOT/scripts/provision-worker.sh")"
+declare -F gh_unavailable_line >/dev/null || red "could not extract gh_unavailable_line"
+cls() { printf '%s\n' "$1" > "$T/err"; gh_unavailable_line "$T/err" 2>&1; }
+check "rate-limit message -> gh.unavailable rate_limit" "gh.unavailable reason=rate_limit" "$(cls 'GraphQL: API rate limit already exceeded for user ID 1.')"
+check "network failure -> gh.unavailable network" "gh.unavailable reason=network" "$(cls 'error connecting to api.github.com')"
+check "issue not found -> no line" "" "$(cls 'GraphQL: Could not resolve to an Issue with the number of 9. (repository.issue)')"
 green "all dispatch-retry checks passed"
