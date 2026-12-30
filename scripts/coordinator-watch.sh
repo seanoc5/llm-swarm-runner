@@ -7113,19 +7113,30 @@ declare -A SIDELINE_WAKE_REFUSED=()
 declare -A SIDELINE_WAKE_SLOW=()
 declare -A SIDELINE_WAKE_SLOW_OUT=()
 sideline_wake_write_failed() {
-    local issue="$1" wt_dir="$2" why="$3" out="$4" tail_block=""
+    local issue="$1" wt_dir="$2" why="$3" out="$4" where="${5:-inbox}" tail_block="" body
     SIDELINE_WAKE_FAIL_LOGGED[$issue]=1
     [ -z "$out" ] || tail_block="$(printf ' Last output:\n\n```\n%s\n```\n' "$(printf '%s\n' "$out" | tail -15)")"
-    coord_inbox_write sidelined_wake_failed "$(printf 'Waking sidelined issue #%s failed (%s). Its queued brief is still in %s/.swarm/tasks/inbox/.%s\nRetry by hand: `provision-worker.sh --wake %s`.\n' \
-        "$issue" "$why" "$wt_dir" "$tail_block" "$issue")" \
+    if [ "$where" = processing ]; then
+        # #1304: the brief was claimed, then the pane died; --wake only reads inbox/.
+        body="$(printf 'Sidelined issue #%s: its worker claimed the brief, then the pane died (%s). The brief is in %s/.swarm/tasks/processing/, not inbox/, so `provision-worker.sh --wake` will not pick it up; requeue it by hand.%s\n' \
+            "$issue" "$why" "$wt_dir" "$tail_block")"
+    else
+        body="$(printf 'Waking sidelined issue #%s failed (%s). Its queued brief is still in %s/.swarm/tasks/inbox/.%s\nRetry by hand: `provision-worker.sh --wake %s`.\n' \
+            "$issue" "$why" "$wt_dir" "$tail_block" "$issue")"
+    fi
+    coord_inbox_write sidelined_wake_failed "$body" \
         && log_event coord.inbox.write "trigger=sidelined_wake_failed issue=$issue"
 }
 # sideline_wake_slow_check: settle each deferred slow start. The brief that
 # triggered the wake having left inbox/ = claimed (another queued brief does
-# not matter); then, if the window is live, the worker is up, so drop the
-# sidelined marker that provision-worker.sh's early exit 6 never removed.
-# Pane dead, or that brief still unclaimed after WATCH_WAKE_SLOW_GRACE_SECS
-# (default 600) = exactly one note; the marker stays so the wake retries.
+# not matter). Claimed + live window = the worker is up: drop the sidelined
+# marker that provision-worker.sh's early exit 6 never removed and clear the
+# failure dedup (a note may predate the claim). Claimed + dead window: the
+# brief in processing/ is stranded, one note; in done/ the worker finished.
+# Pane dead, or the brief unclaimed after WATCH_WAKE_SLOW_GRACE_SECS (default
+# 600) = one note per failure streak (SIDELINE_WAKE_FAIL_LOGGED guards it);
+# the marker stays so the wake retries. After grace expiry the entry stays
+# tracked so a late claim still clears the marker.
 sideline_wake_slow_check() {
     local issue entry started rest wt_dir brief out
     for issue in "${!SIDELINE_WAKE_SLOW[@]}"; do
@@ -7135,14 +7146,24 @@ sideline_wake_slow_check() {
         out="${SIDELINE_WAKE_SLOW_OUT[$issue]:-}"
         if [ ! -e "$brief" ]; then
             unset "SIDELINE_WAKE_SLOW[$issue]" "SIDELINE_WAKE_SLOW_OUT[$issue]"
-            has_live_window_draining_brief "$issue" && rm -f "$wt_dir/.swarm/sidelined"
-            log_event watch.wake.slow_ok "issue=$issue secs=$(( $(date +%s) - started ))"
+            if has_live_window_draining_brief "$issue"; then
+                rm -f "$wt_dir/.swarm/sidelined"
+                unset "SIDELINE_WAKE_FAIL_LOGGED[$issue]"
+                log_event watch.wake.slow_ok "issue=$issue secs=$(( $(date +%s) - started ))"
+            elif [ -e "$wt_dir/.swarm/tasks/processing/$(basename "$brief")" ]; then
+                log_event watch.wake.error "issue=$issue rc=6 reason=pane_dead_after_claim"
+                [ -n "${SIDELINE_WAKE_FAIL_LOGGED[$issue]:-}" ] \
+                    || sideline_wake_write_failed "$issue" "$wt_dir" "provision-worker.sh --wake exit 6, then the worker claimed the brief and the pane died" "$out" processing
+            else
+                log_event watch.wake.slow_ok "issue=$issue secs=$(( $(date +%s) - started )) finished=1"
+            fi
         elif ! has_live_window_draining_brief "$issue"; then
             unset "SIDELINE_WAKE_SLOW[$issue]" "SIDELINE_WAKE_SLOW_OUT[$issue]"
             log_event watch.wake.error "issue=$issue rc=6 reason=pane_dead"
-            sideline_wake_write_failed "$issue" "$wt_dir" "provision-worker.sh --wake exit 6, then the worker pane died before claiming the brief" "$out"
-        elif [ $(( $(date +%s) - started )) -ge "${WATCH_WAKE_SLOW_GRACE_SECS:-600}" ]; then
-            unset "SIDELINE_WAKE_SLOW[$issue]" "SIDELINE_WAKE_SLOW_OUT[$issue]"
+            [ -n "${SIDELINE_WAKE_FAIL_LOGGED[$issue]:-}" ] \
+                || sideline_wake_write_failed "$issue" "$wt_dir" "provision-worker.sh --wake exit 6, then the worker pane died before claiming the brief" "$out"
+        elif [ -z "${SIDELINE_WAKE_FAIL_LOGGED[$issue]:-}" ] \
+             && [ $(( $(date +%s) - started )) -ge "${WATCH_WAKE_SLOW_GRACE_SECS:-600}" ]; then
             log_event watch.wake.error "issue=$issue rc=6 reason=grace_expired"
             sideline_wake_write_failed "$issue" "$wt_dir" "provision-worker.sh --wake exit 6, brief still unclaimed after ${WATCH_WAKE_SLOW_GRACE_SECS:-600}s" "$out"
         fi
@@ -7199,7 +7220,7 @@ sideline_wake_pass() {
                 esac ;;
             6)
                 # #1304: slow start, not a failure; settled by sideline_wake_slow_check.
-                [ -n "${SIDELINE_WAKE_FAIL_LOGGED[$issue]:-}" ] && continue
+                # Track even after a note (no second note: the dedup guards it) so a later claim clears the marker.
                 SIDELINE_WAKE_SLOW[$issue]="$(date +%s)"$'\t'"$wt_dir"$'\t'"$(worker_inbox_brief "$wt_dir")"
                 SIDELINE_WAKE_SLOW_OUT[$issue]="$out"
                 log_event watch.wake.slow "issue=$issue rc=6" ;;
