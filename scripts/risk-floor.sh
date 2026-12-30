@@ -30,10 +30,10 @@
 #   migrations  a changed path matches RISK_FLOOR_MIGRATION_RE
 #               (default: Flyway db/migration/, Alembic alembic/versions/,
 #               Rails/Django-style migrations/*.sql|py)
-#   sensitive   a changed path matches RISK_FLOOR_SENSITIVE_RE (default: build
+#   sensitive   a changed path (or a renamed file's previous path) matches RISK_FLOOR_SENSITIVE_RE (default: build
 #               files, Dockerfiles, CI workflows, compose files, auth/security
 #               config classes)
-#   guardrails  a changed path matches a `floor-high:` line in
+#   guardrails  a changed path (or a renamed file's previous path) matches a `floor-high:` line in
 #               scripts/protected-paths.txt (the merge guardrails' own switches,
 #               e.g. .swarm/config.yml): raises the floor to HIGH, so a 🟡 PR is
 #               bumped too and --auto-medium refuses it (#1327).
@@ -93,9 +93,15 @@ emoji() { case "$1" in low) echo 🟢 ;; medium) echo 🟡 ;; high) echo 🔴 ;;
 
 # --- changed files: path, status, additions, deletions -----------------------
 FILES_TSV="$(gh api --paginate "repos/{owner}/{repo}/pulls/$PR/files" \
-    --jq '.[] | [.filename, .status, .additions, .deletions] | @tsv' 2>/dev/null)" \
+    --jq '.[] | [.filename, .status, .additions, .deletions, (.previous_filename // "")] | @tsv' 2>/dev/null)" \
     || { echo "ERROR: couldn't list PR #$PR's changed files" >&2; exit 1; }
 [ -n "$FILES_TSV" ] || { echo "ERROR: PR #$PR lists no changed files" >&2; exit 1; }
+
+# Names a rule should test for the sensitive/guardrails rules: the new name and,
+# for a rename, the previous one (a rename away from .swarm/config.yml removes
+# its settings, and the API lists only the new name in .filename). Used only
+# there: the other rules and the line count stay on the one row per file.
+NAMES_WITH_PREV="$(awk -F'\t' '{print $1; if ($5 != "") print $5}' <<<"$FILES_TSV")"
 
 FLOOR=low
 RULES=()
@@ -113,7 +119,7 @@ if rule_on migrations; then
     [ -z "$HITS" ] || raise medium "rule: migrations — touches a database migration ($(join_first <<<"$HITS"))"
 fi
 if rule_on sensitive; then
-    HITS="$(cut -f1 <<<"$FILES_TSV" | grep -E -- "$SENSITIVE_RE" || true)"
+    HITS="$(grep -E -- "$SENSITIVE_RE" <<<"$NAMES_WITH_PREV" || true)"
     [ -z "$HITS" ] || raise medium "rule: sensitive — touches build, CI, container or auth/security config ($(join_first <<<"$HITS"))"
 fi
 if rule_on guardrails; then
@@ -121,7 +127,7 @@ if rule_on guardrails; then
     [ -r "$GUARD_FILE" ] || { echo "ERROR: protected-paths file not readable: $GUARD_FILE" >&2; exit 1; }
     while IFS= read -r re; do
         [ -n "$re" ] || continue
-        HITS="$(cut -f1 <<<"$FILES_TSV" | grep -E -i -- "$re" || true)"
+        HITS="$(grep -E -i -- "$re" <<<"$NAMES_WITH_PREV" || true)"
         [ -z "$HITS" ] || raise high "rule: guardrails — edits the merge guardrails' own switches, so only the operator merges it ($(join_first <<<"$HITS"))"
     done < <(sed -nE 's/^floor-high:[[:space:]]*(.+)$/\1/p' "$GUARD_FILE")
 fi

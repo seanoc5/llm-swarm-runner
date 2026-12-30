@@ -253,4 +253,18 @@ files '.swarm/config.yml\tmodified\t2\t1'
 RISK_FLOOR_DISABLE=guardrails run_floor 7; floor_is medium; has_rule sensitive
 green "swarm config guardrail"
 
+heading "Test 16 (#1327): renaming .swarm/config.yml away (previous name in column 5) is floor high; line count not doubled; other rules unchanged"
+files 'docs/old.yml\trenamed\t0\t0\t.swarm/config.yml'
+run_floor 7; floor_is high; has_rule guardrails; has_rule sensitive
+# a plain rename of an unrelated file stays low, and a rename INTO the config name is still caught
+files 'docs/b.md\trenamed\t0\t0\tdocs/a.md'
+run_floor 7; floor_is low
+# the renamed file's lines count once (200 changed < 300 limit), not twice
+files 'docs/old.yml\trenamed\t100\t100\t.swarm/config.yml'
+run_floor 7; no_rule lines
+# the previous name does not feed the migrations rule
+files 'docs/x.sql\trenamed\t0\t0\tdb/migration/V1__a.sql'
+run_floor 7; no_rule migrations
+green "rename away from swarm config"
+
 green "ALL TESTS PASSED"
