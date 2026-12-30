@@ -2228,6 +2228,7 @@ CONFIG  (precedence: shell env > <project>/.swarm/.env > <sandbox>/.env.example)
     STALL_WAKE_PROMPT   (built-in) coord-inbox instructions written on a stall wake
     SWARM_PARKED_FILE   (auto)    <project>/.swarm/parked — operator park switch, suppresses stall and idle-capacity wakes
     WATCH_DISPATCH_PAUSE_WAKE 1   coord-inbox note + doorbell when the nightly dispatch-paused marker lifts (0=off)
+    WATCH_AGY_CREDIT 1            issue #1250: detect "prepayment credits are depleted" (HTTP 402) in agy workers' cli.log, note once, pause dispatch (0=off); see scripts/_agy-credit.sh
     WATCH_IDLE_CAPACITY_WAKE_SECS 2700  at most one idle-capacity note per interval while slots are free and issues are dispatchable (0=off); see header comment
     WATCH_IDLE_CAPACITY_CHECK_SECS 600  minimum gap between available-issues.sh queries for the above
     WATCH_IDLE_CAPACITY_REPEAT_SECS 21600  no repeat idle-capacity note for an unchanged issue set within this window
@@ -2974,6 +2975,8 @@ WATCH_TIMER_TICK_SECS="${WATCH_TIMER_TICK_SECS:-2}"
 . "$SCRIPT_DIR/_coord-inbox-batch.sh"
 # shellcheck source=scripts/_watch-pause.sh
 . "$SCRIPT_DIR/_watch-pause.sh"
+# shellcheck source=scripts/_agy-credit.sh
+. "$SCRIPT_DIR/_agy-credit.sh"
 # shellcheck source=scripts/_coord-split.sh
 . "$SCRIPT_DIR/_coord-split.sh"
 . "$SCRIPT_DIR/_coord-layout.sh"
@@ -14139,6 +14142,7 @@ runner_offline_ring_pass() {
 run_capacity_wake_loop() {
     while true; do
         sleep "$WATCH_CAPACITY_POLL_SECS"
+        agy_credit_pass || true   # issue #1250: before the pause pass, so a recovery lifts this tick
         dispatch_pause_wake_pass || true
         host_load_wake_pass || true
         dispatch_retry_pass || true
