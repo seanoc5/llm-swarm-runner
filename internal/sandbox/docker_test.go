@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -188,5 +189,15 @@ func TestBuildDockerRunArgs_ExtraMountRefusesColon(t *testing.T) {
 	spec.ExtraMounts = []config.ExtraMount{{Path: "/tmp/a:/etc"}}
 	if _, err := BuildDockerRunArgs(spec); err == nil {
 		t.Error("mount path with ':' must be refused")
+	}
+}
+
+func TestBuildDockerRunArgs_ExtraMountRefusesSwarmdOwnFiles(t *testing.T) {
+	dir := t.TempDir()
+	spec := extraSpec(t)
+	spec.ExtraMounts = []config.ExtraMount{{Path: dir}}
+	spec.ProtectedPaths = []string{filepath.Join(dir, "swarm.db")}
+	if _, err := BuildDockerRunArgs(spec); err == nil {
+		t.Error("mount containing swarmd's state database must be refused")
 	}
 }

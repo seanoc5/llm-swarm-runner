@@ -360,6 +360,7 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 		BotLogin:        d.BotLogin,
 		AnthropicAPIKey: apiKey,
 		ExtraMounts:     rc.ExtraMounts,
+		ProtectedPaths:  rc.ProtectedPaths,
 		PassEnv:         rc.EnvAllow,
 		Prompt:          prompt,
 		Model:           rc.Model,

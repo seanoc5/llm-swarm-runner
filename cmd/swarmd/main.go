@@ -50,7 +50,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("load repo config for %s: %v", ref.Path, err)
 		}
-		applyHostProjectOverrides(rc, ref)
+		applyHostProjectOverrides(rc, ref, hostCfg.ProtectedPaths())
 		repoCfgs = append(repoCfgs, rc)
 		repoByID[rc.Repo] = rc
 		slugByID[rc.Repo] = config.ResolveSlug(rc.Repo, ref.Slug, rc.Slug, hostCfg.DefaultOwner)
@@ -260,9 +260,10 @@ func main() {
 
 // applyHostProjectOverrides copies the host.yml-only worker settings (#1311) onto
 // the repo config loaded from the project's own .swarm file.
-func applyHostProjectOverrides(rc *config.RepoConfig, ref config.ProjectRef) {
+func applyHostProjectOverrides(rc *config.RepoConfig, ref config.ProjectRef, protected []string) {
 	rc.ExtraMounts = ref.ExtraMounts
 	rc.EnvAllow = ref.EnvAllow
+	rc.ProtectedPaths = protected
 }
 
 // warnMissingEnv names (never prints values of) env_allow variables that are not set

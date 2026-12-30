@@ -20,9 +20,12 @@ func TestApplyHostProjectOverrides(t *testing.T) {
 		ExtraMounts: []config.ExtraMount{{Path: "/data", Mode: "ro"}},
 		EnvAllow:    []string{"FAND_DB_URL"},
 	}
-	applyHostProjectOverrides(rc, ref)
+	applyHostProjectOverrides(rc, ref, []string{"/var/lib/swarmd/swarm.db"})
 	if len(rc.ExtraMounts) != 1 || rc.ExtraMounts[0].Path != "/data" || !slices.Equal(rc.EnvAllow, ref.EnvAllow) {
 		t.Fatalf("host.yml settings not copied: %+v %v", rc.ExtraMounts, rc.EnvAllow)
+	}
+	if !slices.Equal(rc.ProtectedPaths, []string{"/var/lib/swarmd/swarm.db"}) {
+		t.Fatalf("protected paths not carried to the repo config: %v", rc.ProtectedPaths)
 	}
 }
 

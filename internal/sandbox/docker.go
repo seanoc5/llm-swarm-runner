@@ -34,6 +34,7 @@ type ContainerSpec struct {
 	AnthropicAPIKey string // when non-empty, passed as ANTHROPIC_API_KEY (PAYG API mode); empty = local OAuth
 	ExtraEnv        map[string]string
 	ExtraMounts     []config.ExtraMount // operator-declared, validated by config (#1311)
+	ProtectedPaths  []string            // swarmd's own files; no extra mount may overlap them (#1311)
 	PassEnv         []string            // env var NAMES forwarded by name; values never in args (#1311)
 	Command         []string
 }
@@ -123,7 +124,7 @@ func BuildDockerRunArgs(spec ContainerSpec) ([]string, error) {
 
 	// Operator-declared extra mounts (#1311). Re-checked here as defense in depth so a
 	// caller that skipped config validation still cannot hand out the Docker socket.
-	if errs := config.ValidateExtraMounts(spec.ExtraMounts); len(errs) > 0 {
+	if errs := config.ValidateExtraMounts(spec.ExtraMounts, spec.ProtectedPaths); len(errs) > 0 {
 		return nil, fmt.Errorf("sandbox: extra_mounts: %s", strings.Join(errs, "; "))
 	}
 	for _, m := range spec.ExtraMounts {

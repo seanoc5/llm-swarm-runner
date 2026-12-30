@@ -37,6 +37,7 @@ type RunSpec struct {
 	BotLogin        string
 	AnthropicAPIKey string
 	ExtraMounts     []config.ExtraMount
+	ProtectedPaths  []string
 	PassEnv         []string
 	Prompt          string
 	Model           string
@@ -129,6 +130,7 @@ func defaultDockerCommand(ctx context.Context, spec RunSpec, innerArgs []string)
 		BotLogin:        spec.BotLogin,
 		AnthropicAPIKey: spec.AnthropicAPIKey,
 		ExtraMounts:     spec.ExtraMounts,
+		ProtectedPaths:  spec.ProtectedPaths,
 		PassEnv:         spec.PassEnv,
 		Command:         innerArgs,
 	})

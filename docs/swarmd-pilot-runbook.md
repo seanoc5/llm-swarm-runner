@@ -78,7 +78,20 @@ projects:
 ```
 
 `--check-config` fails if a mount path is missing, relative, or would expose the Docker
-socket or a home credential folder (`~/.ssh`, `~/.aws`, `~/.claude`, ...). Env values are passed
+socket, a home credential folder (`~/.ssh`, `~/.aws`, `~/.claude`, ...), a system
+directory, or swarmd's own files. A mount is refused when it is, is inside, or contains
+any of these (so mounting `/`, `/var` or your whole home folder fails too), and a
+symlink is judged by where it points:
+
+- system directories: `/etc`, `/run`, `/var/run` (covers `/run/user/<uid>` with the rootless
+  Docker socket and the ssh/gpg agent sockets), `/proc`, `/sys`, `/dev`, `/boot`, `/root`,
+  `/var/lib/docker`, plus the folder in `$XDG_RUNTIME_DIR` when it is set;
+- swarmd's own files, read from the loaded `host.yml`: the GitHub App private key
+  (`github_app.private_key_path`), the state database (`state_db`, with its `-wal` and `-shm`
+  files), the control socket (`socket_path`) and `host.yml` itself. Relocating any of them
+  moves the protection with it. A data folder next to them is still fine.
+
+Env values are passed
 as `docker run -e NAME`, so they never appear in docker arguments or logs.
 
 Also refused: a mount path containing `:` (it changes how docker reads `-v`), the credential
