@@ -24,6 +24,9 @@ path: ^prompts/skill-self-review(-followup)?\.md$
 path: (^|/)\.swarm-policy\.md$
 path: (^|/)\.swarm/protected-paths\.txt$
 path: (^|/)\.swarm/post-merge\.sh$
+# the per-repo switches for auto-merge (governance.automerge.*), the migration
+# gate, the risk floor and unattended starts (#1327)
+path: (^|/)\.swarm/config\.ya?ml$
 
 # --- secrets and auth ---------------------------------------------------------
 path: (^|/)\.env($|\.)
