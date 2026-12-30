@@ -402,15 +402,8 @@ refuse() {
         case "$reason" in
             review-block) text="self-review returned BLOCK (or failed) at $ts."
                           next="$who — fix the finding, push, re-run pr-ready.sh $PR — waiting on nothing" ;;
-            ci-pending)   if [ "${CI_ALL_SKIPPED:-0}" = "1" ]; then
-                              # issue #1315: nothing is running; every lane was skipped.
-                              # Same reason word, so ready-sweep.sh / the watcher still retry it.
-                              text="every CI check was skipped on ${sha:0:7}, so no test has run on this commit (checked $ts)."
-                              next="coordinator (watcher, automatic) — re-runs pr-ready.sh $PR; this refusal takes the PR out of draft, which starts the ready_for_review run where the workflow has one, and if no run appears the coordinator re-triggers it — waiting on a real CI run on ${sha:0:7}"
-                          else
-                              text="CI was still running at $ts."
-                              next="coordinator (watcher, automatic) — re-runs pr-ready.sh $PR — waiting on CI to finish on ${sha:0:7}"
-                          fi ;;
+            ci-pending)   text="CI was still running at $ts."
+                          next="coordinator (watcher, automatic) — re-runs pr-ready.sh $PR — waiting on CI to finish on ${sha:0:7}" ;;
             ci-unknown)   text="CI status couldn't be read at $ts."
                           next="coordinator (watcher, automatic) — re-runs pr-ready.sh $PR — waiting on CI status becoming readable" ;;
             ci-cancelled) text="CI run was cancelled or timed out on ${sha:0:7} at $ts (no check ever ran to a result)."
@@ -422,6 +415,12 @@ refuse() {
             ci-failing)   text="CI failed on ${sha:0:7} at $ts."
                           next="$who — push a CI fix, re-run pr-ready.sh $PR — waiting on nothing" ;;
         esac
+        # issue #1315: ci-pending also covers "every check skipped" (nothing is
+        # running). Same reason word, so ready-sweep.sh / the watcher still retry it.
+        if [ "$reason" = "ci-pending" ] && [ "${CI_ALL_SKIPPED:-0}" = "1" ]; then
+            text="every CI check was skipped on ${sha:0:7}, so no test has run on this commit (checked $ts)."
+            next="coordinator (watcher, automatic) — re-runs pr-ready.sh $PR; this refusal takes the PR out of draft, which starts the ready_for_review run where the workflow has one, and if no run appears the coordinator re-triggers it — waiting on a real CI run on ${sha:0:7}"
+        fi
         [ "$HELD" = "1" ] && next="coordinator — whatever the ⛔ COORDINATOR HOLD banner's Next line says (a held PR is the coordinator's) — waiting on that banner's trigger"
         write_body "$(printf '<!-- SWARM_DRAFT_REASON: %s sha=%s -->\n> ⏳ **Held (label %s):** %s\n> **Next:** %s\n%s\n%s' \
             "$reason" "$sha" "$lbl" "$text" "$next" "$DRAFT_REASON_CLOSE" "$(body_without_reason)")"
