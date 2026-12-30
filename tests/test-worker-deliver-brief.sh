@@ -545,15 +545,16 @@ check "agy half-typed draft -> never attempts delivery" "no" "$(ev 'worker.deliv
 
 agy_show busy.txt
 agy_run
+check "agy busy pane: composer is NOT clear (shared with swarm-nudge / recycle)" "dirty" "$(compact_composer_clear "$SESSION_NAME:$WIN.0" && echo clear || echo dirty)"
 check "agy busy (esc to cancel) -> never attempts delivery" "no" "$(ev 'worker.deliver.attempt')"
 check "agy busy (esc to cancel) -> skipped as no_ctx_parsed" "yes" "$(ev 'reason=no_ctx_parsed')"
 
 # Steps after the composer check: with /quit typed the slash menu opens. The
-# footer then reads "esc to cancel", which is also the busy hint, so the
-# confirm-submitted check must not call this "still unsubmitted /quit" (that
-# would send a second Enter): its last line is the menu hint, not "/quit".
+# footer then reads "esc to cancel", which is also the busy hint and is NOT
+# filtered, so the last line is that footer, not "/quit": confirm-submitted
+# must not call this "still unsubmitted /quit" (a second Enter).
 agy_show quit-menu.txt
-check "slash menu open: last composer-ish line is the menu hint, not /quit" "↑/↓ Navigate · enter Select · tab Complete" "$(compact_last_pane_line "$SESSION_NAME:$WIN.0")"
+check "slash menu open: last line is the visible esc-to-cancel footer, not /quit" "esc to cancel                                        Gemini 4 Neon · high" "$(compact_last_pane_line "$SESSION_NAME:$WIN.0")"
 if compact_confirm_submitted "$SESSION_NAME:$WIN.0" "$WORKER_COMPACT_BUSY_PATTERN" "/quit"; then got=confirmed; else got=resubmit; fi
 check "slash menu open after /quit -> confirm-submitted does not resend Enter" "confirmed" "$got"
 agy_run

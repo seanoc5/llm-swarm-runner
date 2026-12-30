@@ -17,12 +17,15 @@ COMPACT_FOOTER_PATTERN="${COMPACT_FOOTER_PATTERN:-^[[:space:]]*(⏵⏵|⏸)[[:sp
 
 # (issue #1197) Antigravity (agy) draws its status footer BELOW the prompt:
 # "? for shortcuts <spaces> Gemini 4 Neon · high" when idle, " <spaces> Gemini
-# ... · high" with a draft typed, "esc to cancel <spaces> Gemini ... · high"
-# while busy or with a slash menu open (live panes, agy 1.6.5). Anchored to the
+# ... · high" with a draft typed (live panes, agy 1.6.5 and 1.5.30). The
+# "esc to cancel <spaces> Gemini ... · high" form (busy turn or open slash
+# menu) is deliberately NOT dropped: this filter is shared with swarm-nudge.sh
+# and the coordinator recycle, which have no agy busy check, so a busy or
+# menu-open pane must stay "composer not clear". Anchored to the
 # whole line (optional left hint, "Gemini <model> · <effort>", end of line) so
 # it cannot match claude pane content; the model name is matched loosely
 # because the worker image runs a different agy version than the capture.
-COMPACT_AGY_FOOTER_PATTERN="${COMPACT_AGY_FOOTER_PATTERN:-^[[:space:]]*((\? for shortcuts|esc to cancel)[[:space:]]+)?Gemini[^·]*·[[:space:]]*(minimal|low|medium|high)[[:space:]]*\$}"
+COMPACT_AGY_FOOTER_PATTERN="${COMPACT_AGY_FOOTER_PATTERN:-^[[:space:]]*((\? for shortcuts)[[:space:]]+)?Gemini[^·]*·[[:space:]]*(minimal|low|medium|high)[[:space:]]*\$}"
 
 # compact_last_pane_line <tmux-target>
 #
