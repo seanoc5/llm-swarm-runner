@@ -3836,6 +3836,7 @@ AVAILABLE_ISSUES="${AVAILABLE_ISSUES:-$LLM_SWARM_DIR/scripts/available-issues.sh
 # Same default as provision-worker.sh / nightly-full-tests.sh.
 HOST_STATE_DIR="${HOST_STATE_DIR:-${TMPDIR:-/tmp}/llm-swarm-host-$(id -u)}"
 DISPATCH_PAUSE_FILE="$HOST_STATE_DIR/dispatch-paused"
+AGY_CREDIT_PAUSE_FILE="$HOST_STATE_DIR/agy-credit-paused"   # issue #1250: pauses agy dispatch only
 IDLE_CAPACITY_WAKE_FILE="$PROJECT_DIR/.swarm/idle-capacity-wake.last"
 IDLE_CAPACITY_SET_FILE="$PROJECT_DIR/.swarm/idle-capacity-set.last"
 IDLE_CAPACITY_OUTCOME_FILE="$PROJECT_DIR/.swarm/idle-capacity-outcome.pending"
@@ -13565,9 +13566,12 @@ run_split_loop() {
 # own reading: an expired or malformed marker no longer blocks).
 dispatch_pause_active() {
     local until_epoch=""
-    [ -f "$DISPATCH_PAUSE_FILE" ] || return 1
-    read -r until_epoch _ < "$DISPATCH_PAUSE_FILE" 2>/dev/null || true
-    [[ "$until_epoch" =~ ^[0-9]+$ ]] && [ "$until_epoch" -gt "$(date +%s)" ]
+    if [ -f "$DISPATCH_PAUSE_FILE" ]; then
+        read -r until_epoch _ < "$DISPATCH_PAUSE_FILE" 2>/dev/null || true
+        if [[ "$until_epoch" =~ ^[0-9]+$ ]] && [ "$until_epoch" -gt "$(date +%s)" ]; then return 0; fi
+    fi
+    # Gemini credit pause (#1250): holds only an agy swarm (agy_credit_pause_active is in _agy-credit.sh).
+    agy_credit_pause_active
 }
 
 # capacity_free_slots: echoes min(MAX_WORKERS - alive iss-* windows,
