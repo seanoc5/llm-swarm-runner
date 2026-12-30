@@ -182,13 +182,13 @@ log_event() { local c="$1"; shift; printf '%s  %-15s %s\n' "$(date -u +%FT%TZ)" 
 extract_fn() { sed -n "/^${1}() {/,/^}/p" "$WATCH"; }
 for fn in coord_inbox_write mtime_epoch is_own_worktree_dir own_worktree_dirs_for_scan \
           has_live_window_draining_brief worker_inbox_brief sideline_reason sidelined_worker_body \
-          sideline_idle_pass sideline_wake_windows_sig sideline_wake_pass stranded_brief_queue_lines stranded_brief_body \
+          sideline_idle_pass sideline_wake_write_failed sideline_wake_slow_check sideline_wake_windows_sig sideline_wake_pass stranded_brief_queue_lines stranded_brief_body \
           stranded_brief_sweep_pass; do
     body="$(extract_fn "$fn")"
     [ -n "$body" ] || red "could not extract '$fn' from $WATCH — renamed?"
     eval "$body"
 done
-declare -A SIDELINE_WAKE_FAIL_LOGGED=() SIDELINE_WAKE_REFUSED=() STRANDED_BRIEF_LOGGED=()
+declare -A SIDELINE_WAKE_FAIL_LOGGED=() SIDELINE_WAKE_SLOW=() SIDELINE_WAKE_REFUSED=() STRANDED_BRIEF_LOGGED=()
 
 # tmux as a function: one live iss-5 window with a settable activity time.
 LIVE=1; ACTIVITY=0; OTHER=0
@@ -341,6 +341,38 @@ sideline_wake_pass; sideline_wake_pass
 grep -q "watch.wake.error .*issue=5 rc=4" "$EVENTS_LOG" || red "watch.wake.error not logged"
 rm -f "$COORD_INBOX_DIR"/*.md
 green "other wake failures: one coordinator note per issue, deduped"
+
+# issue #1304: exit 6 (slow start, pane alive) is not a failure.
+LIVE=0; has_live_window_draining_brief() { [ "$LIVE" = 1 ]; }   # no window yet: the wake runs
+BRIEF_Q="$(worker_inbox_brief "$WT")"; [ -n "$BRIEF_Q" ] || red "test needs a queued brief"
+unset "SIDELINE_WAKE_FAIL_LOGGED[5]"
+echo 6 > "$TEST_DIR/provision-rc"
+sideline_wake_pass
+[ "$(inbox_notes)" -eq 0 ] || red "rc=6 must not write a note at once"
+grep -q "watch.wake.slow .*issue=5" "$EVENTS_LOG" || red "watch.wake.slow not logged"
+LIVE=1   # the slow-starting window now exists
+sideline_wake_pass   # brief still queued, within grace, pane alive
+[ "$(inbox_notes)" -eq 0 ] || red "rc=6 inside the grace period must stay quiet"
+mv "$BRIEF_Q" "$WT/.swarm/tasks/processing/"   # worker claims the brief
+sideline_wake_pass
+[ "$(inbox_notes)" -eq 0 ] || red "claimed brief must write no note"
+[ -z "${SIDELINE_WAKE_SLOW[5]:-}" ] || red "claimed brief must clear the slow state"
+green "rc=6 then claimed within grace: no note (#1304)"
+mv "$WT/.swarm/tasks/processing/$(basename "$BRIEF_Q")" "$BRIEF_Q"
+LIVE=0; sideline_wake_pass   # rc=6 again
+LIVE=1; sideline_wake_pass   # alive, within grace
+LIVE=0; sideline_wake_pass; sideline_wake_pass
+[ "$(inbox_notes)" -eq 1 ] || red "rc=6 then pane death writes exactly one note, got $(inbox_notes)"
+rm -f "$COORD_INBOX_DIR"/*.md; unset "SIDELINE_WAKE_FAIL_LOGGED[5]"
+green "rc=6 then pane dead: exactly one note (#1304)"
+LIVE=0; echo 6 > "$TEST_DIR/provision-rc"
+sideline_wake_pass; LIVE=1
+SIDELINE_WAKE_SLOW[5]="$(( $(date +%s) - 700 )) ${SIDELINE_WAKE_SLOW[5]#* }"
+sideline_wake_pass; sideline_wake_pass
+[ "$(inbox_notes)" -eq 1 ] || red "rc=6 past the grace period writes exactly one note, got $(inbox_notes)"
+rm -f "$COORD_INBOX_DIR"/*.md; unset "SIDELINE_WAKE_FAIL_LOGGED[5]" "SIDELINE_WAKE_SLOW[5]"
+green "rc=6 then grace expired: exactly one note (#1304)"
+eval "$(extract_fn has_live_window_draining_brief)"
 
 echo 0 > "$TEST_DIR/provision-rc"
 sideline_wake_pass

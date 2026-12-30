@@ -570,8 +570,9 @@
 #                           which runs the usual caps and host admission —
 #                           a cap refusal (issue #664; except spawn_stagger/host_load, #758) is not retried every tick: it
 #                           waits until the iss-* window set changes or
-#                           WATCH_WAKE_BACKOFF_SECS=300 passes. Other
-#                           failures write one coord-inbox note per issue.
+#                           WATCH_WAKE_BACKOFF_SECS=300 passes. Exit 6 (slow start, issue #1304)
+#                           waits WATCH_WAKE_SLOW_GRACE_SECS=600 for the brief to be
+#                           claimed. Other failures write one coord-inbox note per issue.
 #                           0 disables both passes.
 #   COORD_WAKE_RETRY_SECS=15
 #                           (issue #422, #366 part B) llm-start.sh's
@@ -7104,6 +7105,39 @@ sideline_idle_pass() {
 # waits (spawn_stagger, host_load; issue #758) are not backed off at all. SIDELINE_WAKE_REFUSED[issue]="<epoch> <window signature>".
 declare -A SIDELINE_WAKE_FAIL_LOGGED=()
 declare -A SIDELINE_WAKE_REFUSED=()
+# issue #1304: provision-worker.sh --wake exit 6 = slow start (pane alive,
+# container not up yet; busy host). Not a failure: SIDELINE_WAKE_SLOW[issue]=
+# "<epoch> <worktree>" defers the verdict to sideline_wake_slow_check.
+declare -A SIDELINE_WAKE_SLOW=()
+sideline_wake_write_failed() {
+    local issue="$1" wt_dir="$2" why="$3" out="$4"
+    SIDELINE_WAKE_FAIL_LOGGED[$issue]=1
+    coord_inbox_write sidelined_wake_failed "$(printf 'Waking sidelined issue #%s failed (%s). Its queued brief is still in %s/.swarm/tasks/inbox/. Last output:\n\n```\n%s\n```\n\nRetry by hand: `provision-worker.sh --wake %s`.\n' \
+        "$issue" "$why" "$wt_dir" "$(printf '%s\n' "$out" | tail -15)" "$issue")" \
+        && log_event coord.inbox.write "trigger=sidelined_wake_failed issue=$issue"
+}
+# sideline_wake_slow_check: settle each deferred slow start. Brief claimed
+# (inbox empty) = fine, no note. Pane dead, or brief still unclaimed after
+# WATCH_WAKE_SLOW_GRACE_SECS (default 600) = exactly one note.
+sideline_wake_slow_check() {
+    local issue entry started wt_dir
+    for issue in "${!SIDELINE_WAKE_SLOW[@]}"; do
+        entry="${SIDELINE_WAKE_SLOW[$issue]}"
+        started="${entry%% *}"; wt_dir="${entry#* }"
+        if [ -z "$(worker_inbox_brief "$wt_dir")" ]; then
+            unset "SIDELINE_WAKE_SLOW[$issue]"
+            log_event watch.wake.slow_ok "issue=$issue secs=$(( $(date +%s) - started ))"
+        elif ! has_live_window_draining_brief "$issue"; then
+            unset "SIDELINE_WAKE_SLOW[$issue]"
+            log_event watch.wake.error "issue=$issue rc=6 reason=pane_dead"
+            sideline_wake_write_failed "$issue" "$wt_dir" "provision-worker.sh --wake exit 6, then the worker pane died before claiming the brief" ""
+        elif [ $(( $(date +%s) - started )) -ge "${WATCH_WAKE_SLOW_GRACE_SECS:-600}" ]; then
+            unset "SIDELINE_WAKE_SLOW[$issue]"
+            log_event watch.wake.error "issue=$issue rc=6 reason=grace_expired"
+            sideline_wake_write_failed "$issue" "$wt_dir" "provision-worker.sh --wake exit 6, brief still unclaimed after ${WATCH_WAKE_SLOW_GRACE_SECS:-600}s" ""
+        fi
+    done
+}
 sideline_wake_windows_sig() {
     tmux list-windows -t "$SESSION_NAME" -F '#{window_name}' 2>/dev/null \
         | grep '^iss-' | sort | tr '\n' ',' || true
@@ -7112,6 +7146,7 @@ sideline_wake_pass() {
     local wt_dir issue out rc refused_at sig
     local -A seen=()
     sig="$(sideline_wake_windows_sig)"
+    sideline_wake_slow_check
     while IFS= read -r wt_dir; do
         [ -n "$wt_dir" ] || continue
         [ -e "$wt_dir/.swarm/sidelined" ] || continue
@@ -7152,13 +7187,15 @@ sideline_wake_pass() {
                         unset "SIDELINE_WAKE_REFUSED[$issue]" 2>/dev/null || true ;;
                     *) SIDELINE_WAKE_REFUSED[$issue]="$(date +%s) $sig" ;;
                 esac ;;
+            6)
+                # #1304: slow start, not a failure; settled by sideline_wake_slow_check.
+                [ -n "${SIDELINE_WAKE_FAIL_LOGGED[$issue]:-}" ] && continue
+                SIDELINE_WAKE_SLOW[$issue]="$(date +%s) $wt_dir"
+                log_event watch.wake.slow "issue=$issue rc=6" ;;
             *)
                 [ -n "${SIDELINE_WAKE_FAIL_LOGGED[$issue]:-}" ] && continue
-                SIDELINE_WAKE_FAIL_LOGGED[$issue]=1
                 log_event watch.wake.error "issue=$issue rc=$rc"
-                coord_inbox_write sidelined_wake_failed "$(printf 'Waking sidelined issue #%s failed (provision-worker.sh --wake exit %s). Its queued brief is still in %s/.swarm/tasks/inbox/. Last output:\n\n```\n%s\n```\n\nRetry by hand: `provision-worker.sh --wake %s`.\n' \
-                    "$issue" "$rc" "$wt_dir" "$(printf '%s\n' "$out" | tail -15)" "$issue")" \
-                    && log_event coord.inbox.write "trigger=sidelined_wake_failed issue=$issue"
+                sideline_wake_write_failed "$issue" "$wt_dir" "provision-worker.sh --wake exit $rc" "$out"
                 ;;
         esac
     done < <(own_worktree_dirs_for_scan "$PROJECT_DIR")
