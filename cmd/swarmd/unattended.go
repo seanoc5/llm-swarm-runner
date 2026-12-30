@@ -10,15 +10,17 @@ import (
 // BuildUnattendedStatus reports whether swarmd starts work by itself, mirroring the
 // unattended branch of Dispatcher.resolveAuthLocked. Used by `swarm status`, the web
 // page and --check-config so a missing API key is not hidden behind label filtering.
-func BuildUnattendedStatus(authMode string, apiKeySet, dispatch bool, repos []*config.RepoConfig) *control.UnattendedStatus {
+func BuildUnattendedStatus(authMode string, apiKeySet, dispatch, githubApp bool, repos []*config.RepoConfig) *control.UnattendedStatus {
 	if authMode == "" {
 		authMode = "hybrid"
 	}
+	validMode := authMode == "hybrid" || authMode == "api" || authMode == "oauth"
 	st := &control.UnattendedStatus{}
 	any := false
 	for _, rc := range repos {
 		route := "off"
 		switch {
+		case !validMode:
 		case authMode == "oauth":
 			route = "subscription (host-wide, no per-repo cap)"
 		case apiKeySet:
@@ -34,6 +36,11 @@ func BuildUnattendedStatus(authMode string, apiKeySet, dispatch bool, repos []*c
 	switch {
 	case !dispatch:
 		st.Summary = "unattended work is off: swarmd started with --dispatch=false"
+	case !githubApp:
+		// tick() only dispatches when a GitHub client exists, so nothing would ever start.
+		st.Summary = "unattended work is off: GitHub App not configured (local-control-only mode)"
+	case !validMode:
+		st.Summary = fmt.Sprintf("unattended work is off: invalid auth_mode %q (use hybrid, api or oauth)", authMode)
 	case any:
 		st.Enabled = true
 		st.Summary = "unattended work is on"

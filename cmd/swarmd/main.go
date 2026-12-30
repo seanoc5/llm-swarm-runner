@@ -54,10 +54,12 @@ func main() {
 		slugByID[rc.Repo] = config.ResolveSlug(rc.Repo, ref.Slug, rc.Slug, hostCfg.DefaultOwner)
 	}
 
+	githubAppConfigured := hostCfg.GitHubApp.AppID > 0 && hostCfg.GitHubApp.InstallationID > 0 && hostCfg.GitHubApp.PrivateKeyPath != ""
+
 	if *checkConfig {
 		fmt.Printf("host.yml OK (host_id=%s, projects=%d, agy_enabled=%v)\n",
 			hostCfg.HostID, len(repoCfgs), hostCfg.Drivers.AgyEnabled)
-		us := BuildUnattendedStatus(hostCfg.Drivers.AuthMode, os.Getenv(hostCfg.Drivers.APIKeyEnv) != "", *dispatchWorkers, repoCfgs)
+		us := BuildUnattendedStatus(hostCfg.Drivers.AuthMode, os.Getenv(hostCfg.Drivers.APIKeyEnv) != "", *dispatchWorkers, githubAppConfigured, repoCfgs)
 		fmt.Printf("unattended: %s\n", us.Summary)
 		for _, ur := range us.Repos {
 			fmt.Printf("  - %s: %s\n", ur.Repo, ur.Route)
@@ -95,7 +97,7 @@ func main() {
 		minter   *ghapp.Minter
 		ghClient *ghsync.Client
 	)
-	if hostCfg.GitHubApp.AppID > 0 && hostCfg.GitHubApp.InstallationID > 0 && hostCfg.GitHubApp.PrivateKeyPath != "" {
+	if githubAppConfigured {
 		minter, err = ghapp.NewMinter(ghapp.Config{
 			AppID:          hostCfg.GitHubApp.AppID,
 			InstallationID: hostCfg.GitHubApp.InstallationID,
@@ -141,7 +143,7 @@ func main() {
 	ctrl := control.NewServer(hostCfg.HostID, st, cmdExec)
 	ctrl.Slugs = slugByID
 	ctrl.Unattended = func() *control.UnattendedStatus {
-		return BuildUnattendedStatus(dispatcher.AuthMode, dispatcher.APIKey != "", *dispatchWorkers, repoCfgs)
+		return BuildUnattendedStatus(dispatcher.AuthMode, dispatcher.APIKey != "", *dispatchWorkers, githubAppConfigured, repoCfgs)
 	}
 	if us := ctrl.Unattended(); !us.Enabled {
 		log.Printf("WARN: %s", us.Summary)
