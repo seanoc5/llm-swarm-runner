@@ -100,7 +100,11 @@ func cmdStatus(ctx context.Context, client *control.Client) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Host: %s (%s)\n\n", snap.HostID, snap.Generated)
+	fmt.Printf("Host: %s (%s)\n", snap.HostID, snap.Generated)
+	if snap.Unattended != nil {
+		fmt.Printf("Unattended: %s\n", snap.Unattended.Summary)
+	}
+	fmt.Println()
 
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(tw, "PROJECT\tPAUSED\tLAST SYNC\tREAD (issues, PRs)")
