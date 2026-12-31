@@ -8167,19 +8167,26 @@ SCRIPT
     } > "$runner_script" 2>/dev/null
     chmod +x "$runner_script" 2>/dev/null
 
+    # Issue #1216: tmux forks panes from its server, outside batch.slice; wrap
+    # the runner so Gradle/Kotlin daemons inherit the low CPU/IO weight.
+    local -a runner_cmd=(bash "$runner_script")
+    if [ "${SWARM_BATCH_SLICE:-0}" = "1" ] && [ -x "$SCRIPT_DIR/batch-run.sh" ]; then
+        runner_cmd=("$SCRIPT_DIR/batch-run.sh" bash "$runner_script")
+    fi
+
     local pane how
     pane="$(check_pane_for_issue "$issue")"
     if [ -n "$pane" ]; then
         how="reused"
-        tmux respawn-pane -k -t "$pane" -c "$wt_dir" bash "$runner_script" 2>/dev/null || pane=""
+        tmux respawn-pane -k -t "$pane" -c "$wt_dir" "${runner_cmd[@]}" 2>/dev/null || pane=""
     elif tmux list-windows -t "$SESSION_NAME" -F '#W' 2>/dev/null | grep -x "iss-$issue" >/dev/null; then
         how="split"
         pane="$(tmux split-window -d -v -l 35% -t "$SESSION_NAME:iss-$issue" -c "$wt_dir" \
-                    -P -F '#{pane_id}' bash "$runner_script" 2>/dev/null)" || pane=""
+                    -P -F '#{pane_id}' "${runner_cmd[@]}" 2>/dev/null)" || pane=""
     else
         how="window"
         pane="$(tmux new-window -d -t "$SESSION_NAME" -n "chk-$issue" -c "$wt_dir" \
-                    -P -F '#{pane_id}' bash "$runner_script" 2>/dev/null)" || pane=""
+                    -P -F '#{pane_id}' "${runner_cmd[@]}" 2>/dev/null)" || pane=""
     fi
     if [ -z "$pane" ]; then
         log_event watch.check_on_done.error "issue=$issue task_id=$task_id reason=tmux_${how}_failed"
