@@ -222,6 +222,9 @@ func TestEvaluateRiskFloor_ExtraProtectedPaths(t *testing.T) {
 	})
 	t.Run("rename away from a protected path is flagged by the old path", func(t *testing.T) {
 		ev := run([]string{"ops/keep.txt"}, func(r string) {
+			if err := os.MkdirAll(filepath.Join(r, "docs"), 0o755); err != nil {
+				t.Fatal(err)
+			}
 			gitRun(r, "mv", "ops/keep.txt", "docs/moved.txt")
 		})
 		if ev.EffectiveRisk != result.RiskHigh || !hasReason(ev, "ops/keep.txt") {
@@ -230,6 +233,9 @@ func TestEvaluateRiskFloor_ExtraProtectedPaths(t *testing.T) {
 	})
 	t.Run("rename into a protected path is flagged by the new path", func(t *testing.T) {
 		ev := run([]string{"vault/**"}, func(r string) {
+			if err := os.MkdirAll(filepath.Join(r, "vault"), 0o755); err != nil {
+				t.Fatal(err)
+			}
 			gitRun(r, "mv", "ops/keep.txt", "vault/keep.txt")
 		})
 		if ev.EffectiveRisk != result.RiskHigh || !hasReason(ev, "vault/keep.txt") {

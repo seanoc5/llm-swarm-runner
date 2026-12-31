@@ -494,12 +494,7 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 
 	// C3: Compute authoritative deterministic risk_effective from the actual git diff.
 	riskEval, riskErr := verify.EvaluateRiskFloor(ctx, wtPath, rc.DefaultBranch, workerRes.RiskClaimed, rc.Governance.RiskFloor.MaxLines, rc.Governance.RiskFloor.ExtraProtectedPaths)
-	effectiveRisk := string(workerRes.RiskClaimed)
-	var riskReasons []string
-	if riskErr == nil && riskEval != nil {
-		effectiveRisk = string(riskEval.EffectiveRisk)
-		riskReasons = riskEval.Reasons
-	}
+	effectiveRisk, riskReasons := resolveEffectiveRisk(riskEval, riskErr, workerRes.RiskClaimed)
 
 	// Auto-push committed branch & open GitHub PR + post SWARM_FACTS_V1 comment (ADR 0010 v1.2).
 	headSHA := workerRes.HeadSHA
@@ -733,4 +728,18 @@ func inWindow(now time.Time, window string) bool {
 		return cur >= sMin && cur < eMin
 	}
 	return cur >= sMin || cur < eMin
+}
+
+// resolveEffectiveRisk picks the authoritative risk. If the deterministic floor
+// could not be computed it fails closed to high (the worker's own claim would
+// skip the protected-path checks) and says why in the reasons.
+func resolveEffectiveRisk(eval *verify.RiskEvaluation, err error, claimed result.RiskLevel) (string, []string) {
+	if err != nil || eval == nil {
+		msg := "no evaluation returned"
+		if err != nil {
+			msg = err.Error()
+		}
+		return string(result.RiskHigh), []string{"risk_floor_error: " + msg}
+	}
+	return string(eval.EffectiveRisk), eval.Reasons
 }

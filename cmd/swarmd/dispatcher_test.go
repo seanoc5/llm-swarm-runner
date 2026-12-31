@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,7 +14,9 @@ import (
 	"github.com/seanoc5/llm-swarm-runner/internal/control"
 	"github.com/seanoc5/llm-swarm-runner/internal/driver"
 	"github.com/seanoc5/llm-swarm-runner/internal/fsm"
+	"github.com/seanoc5/llm-swarm-runner/internal/result"
 	"github.com/seanoc5/llm-swarm-runner/internal/store"
+	"github.com/seanoc5/llm-swarm-runner/internal/verify"
 )
 
 type stubDriver struct {
@@ -276,5 +280,22 @@ func TestCommandExecutor_MergeHoldAndRequeue(t *testing.T) {
 	pr, _ = st.GetPullRequest(ctx, proj, 30)
 	if pr.FSMState != "merged" || len(br.mergedPRs) != 1 || len(br.reaped) != 1 || len(br.deployed) != 1 {
 		t.Fatalf("expected merged + reaped + dev deploy, got pr=%+v bridge=%+v", pr, br)
+	}
+}
+
+func TestResolveEffectiveRisk_FailsClosedOnError(t *testing.T) {
+	got, reasons := resolveEffectiveRisk(nil, errors.New("git diff: boom"), result.RiskLow)
+	if got != "high" {
+		t.Fatalf("risk = %q, want high on floor error", got)
+	}
+	if len(reasons) != 1 || !strings.HasPrefix(reasons[0], "risk_floor_error: ") || !strings.Contains(reasons[0], "boom") {
+		t.Fatalf("reasons = %v", reasons)
+	}
+	if got, _ := resolveEffectiveRisk(nil, nil, result.RiskLow); got != "high" {
+		t.Fatalf("nil evaluation must fail closed, got %q", got)
+	}
+	ev := &verify.RiskEvaluation{EffectiveRisk: result.RiskMedium, Reasons: []string{"x"}}
+	if got, r := resolveEffectiveRisk(ev, nil, result.RiskLow); got != "medium" || len(r) != 1 {
+		t.Fatalf("normal path changed: %q %v", got, r)
 	}
 }
