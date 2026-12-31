@@ -25,11 +25,15 @@ type RunSpec struct {
 	WorktreePath    string
 	GitCommonDir    string
 	GitWorktreeDir  string
-	ClaudeDir       string
-	ClaudeHooksDir  string
-	ClaudeStateFile string
-	NpmGlobalDir    string
-	SandboxProfile  config.SandboxProfile
+	ClaudeDir          string
+	ClaudeHooksDir     string
+	ClaudeStateFile    string
+	NpmGlobalDir       string
+	AgyBinaryPath      string
+	AgyOAuthTokenPath  string
+	AgyJetskiStatePath string
+	AgyEntrypointPath  string
+	SandboxProfile     config.SandboxProfile
 	Image           string
 	CPUs            int
 	Memory          string
@@ -114,25 +118,29 @@ func BuildClaudeArgs(spec RunSpec) []string {
 
 func defaultDockerCommand(ctx context.Context, spec RunSpec, innerArgs []string) (*exec.Cmd, error) {
 	dockerArgs, err := sandbox.BuildDockerRunArgs(sandbox.ContainerSpec{
-		Name:            spec.ContainerName,
-		Profile:         spec.SandboxProfile,
-		Image:           spec.Image,
-		WorktreePath:    spec.WorktreePath,
-		GitCommonDir:    spec.GitCommonDir,
-		GitWorktreeDir:  spec.GitWorktreeDir,
-		ClaudeDir:       spec.ClaudeDir,
-		ClaudeHooksDir:  spec.ClaudeHooksDir,
-		ClaudeStateFile: spec.ClaudeStateFile,
-		NpmGlobalDir:    spec.NpmGlobalDir,
-		CPUs:            spec.CPUs,
-		Memory:          spec.Memory,
-		GitHubToken:     spec.GitHubToken,
-		BotLogin:        spec.BotLogin,
-		AnthropicAPIKey: spec.AnthropicAPIKey,
-		ExtraMounts:     spec.ExtraMounts,
-		ProtectedPaths:  spec.ProtectedPaths,
-		PassEnv:         spec.PassEnv,
-		Command:         innerArgs,
+		Name:               spec.ContainerName,
+		Profile:            spec.SandboxProfile,
+		Image:              spec.Image,
+		WorktreePath:       spec.WorktreePath,
+		GitCommonDir:       spec.GitCommonDir,
+		GitWorktreeDir:     spec.GitWorktreeDir,
+		ClaudeDir:          spec.ClaudeDir,
+		ClaudeHooksDir:     spec.ClaudeHooksDir,
+		ClaudeStateFile:    spec.ClaudeStateFile,
+		NpmGlobalDir:       spec.NpmGlobalDir,
+		AgyBinaryPath:      spec.AgyBinaryPath,
+		AgyOAuthTokenPath:  spec.AgyOAuthTokenPath,
+		AgyJetskiStatePath: spec.AgyJetskiStatePath,
+		AgyEntrypointPath:  spec.AgyEntrypointPath,
+		CPUs:               spec.CPUs,
+		Memory:             spec.Memory,
+		GitHubToken:        spec.GitHubToken,
+		BotLogin:           spec.BotLogin,
+		AnthropicAPIKey:    spec.AnthropicAPIKey,
+		ExtraMounts:        spec.ExtraMounts,
+		ProtectedPaths:     spec.ProtectedPaths,
+		PassEnv:            spec.PassEnv,
+		Command:            innerArgs,
 	})
 	if err != nil {
 		return nil, err
@@ -143,6 +151,17 @@ func defaultDockerCommand(ctx context.Context, spec RunSpec, innerArgs []string)
 // Run executes Claude Code headlessly, teeing every raw NDJSON line to
 // spec.StreamLogPath while parsing session_id, token counts, cost, and progress events.
 func (d *ClaudeDriver) Run(ctx context.Context, spec RunSpec, onEvent func(StreamEvent)) RunResult {
+	return runStreamingCommand(ctx, spec, BuildClaudeArgs(spec), d.CmdFactory, d.Name(), onEvent)
+}
+
+func runStreamingCommand(
+	ctx context.Context,
+	spec RunSpec,
+	innerArgs []string,
+	factory CommandFactory,
+	driverName string,
+	onEvent func(StreamEvent),
+) RunResult {
 	start := time.Now()
 	runCtx := ctx
 	var cancel context.CancelFunc
@@ -151,11 +170,10 @@ func (d *ClaudeDriver) Run(ctx context.Context, spec RunSpec, onEvent func(Strea
 		defer cancel()
 	}
 
-	factory := d.CmdFactory
 	if factory == nil {
 		factory = defaultDockerCommand
 	}
-	cmd, err := factory(runCtx, spec, BuildClaudeArgs(spec))
+	cmd, err := factory(runCtx, spec, innerArgs)
 	if err != nil {
 		return RunResult{ExitCode: -1, Duration: time.Since(start), Err: err}
 	}
@@ -200,7 +218,7 @@ func (d *ClaudeDriver) Run(ctx context.Context, spec RunSpec, onEvent func(Strea
 	if runCtx.Err() == context.DeadlineExceeded {
 		res.TimedOut = true
 		res.ExitCode = 124
-		res.Err = fmt.Errorf("claude run timed out after %s", spec.Timeout)
+		res.Err = fmt.Errorf("%s run timed out after %s", driverName, spec.Timeout)
 		return res
 	}
 	if waitErr != nil {
@@ -218,11 +236,14 @@ func (d *ClaudeDriver) Run(ctx context.Context, spec RunSpec, onEvent func(Strea
 	return res
 }
 
-// ParseStreamJSON reads Claude Code `--output-format stream-json` NDJSON lines,
-// writes raw lines to logWriter (when non-nil), emits condensed progress events,
-// and aggregates session_id, token usage, cost, and final result text.
+// ParseStreamJSON reads Claude Code or Antigravity (`agy`) `--output-format stream-json`
+// NDJSON lines, writes raw lines to logWriter (when non-nil), emits condensed progress
+// events, and aggregates session_id, token usage, cost, and final result text.
 func ParseStreamJSON(r io.Reader, logWriter io.Writer, onEvent func(StreamEvent)) RunResult {
 	var res RunResult
+	var agyStepIn, agyStepOut, agyStepCache int
+	hasAgyFinalUsage := false
+
 	sc := bufio.NewScanner(r)
 	// Allow up to 4 MiB per JSON line (large tool outputs / diffs).
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
@@ -235,12 +256,13 @@ func ParseStreamJSON(r io.Reader, logWriter io.Writer, onEvent func(StreamEvent)
 		}
 
 		var env struct {
-			Type         string  `json:"type"`
-			Subtype      string  `json:"subtype"`
-			SessionID    string  `json:"session_id"`
-			Result       string  `json:"result"`
-			TotalCostUSD float64 `json:"total_cost_usd"`
-			CostUSD      float64 `json:"cost_usd"`
+			// Claude Code fields
+			Type         string          `json:"type"`
+			Subtype      string          `json:"subtype"`
+			SessionID    string          `json:"session_id"`
+			Result       json.RawMessage `json:"result"`
+			TotalCostUSD float64         `json:"total_cost_usd"`
+			CostUSD      float64         `json:"cost_usd"`
 			Usage        *struct {
 				InputTokens         int `json:"input_tokens"`
 				OutputTokens        int `json:"output_tokens"`
@@ -253,9 +275,131 @@ func ParseStreamJSON(r io.Reader, logWriter io.Writer, onEvent func(StreamEvent)
 					Text string `json:"text"`
 				} `json:"content"`
 			} `json:"message"`
+
+			// Antigravity (`agy`) stream-json fields
+			Event          string `json:"event"`
+			ConversationID string `json:"conversation_id"`
+			StepUpdate     *struct {
+				ConversationID string `json:"conversation_id"`
+				State          string `json:"state"`
+				StepType       string `json:"step_type"`
+				ToolName       string `json:"tool_name"`
+				TextDelta      string `json:"text_delta"`
+				Usage          *struct {
+					InputTokens     int `json:"input_tokens"`
+					OutputTokens    int `json:"output_tokens"`
+					CacheReadTokens int `json:"cache_read_tokens"`
+				} `json:"usage"`
+			} `json:"step_update"`
 		}
 		if err := json.Unmarshal(line, &env); err != nil {
 			continue
+		}
+
+		// Handle Antigravity (`agy`) events when `event` is present.
+		if env.Event != "" {
+			if env.ConversationID != "" {
+				res.SessionID = env.ConversationID
+			}
+			var evType, summary string
+			switch env.Event {
+			case "init":
+				evType = "system"
+				summary = "system:init"
+			case "step_update":
+				if su := env.StepUpdate; su != nil {
+					if su.ConversationID != "" {
+						res.SessionID = su.ConversationID
+					}
+					if su.Usage != nil && !hasAgyFinalUsage {
+						agyStepIn += su.Usage.InputTokens
+						agyStepOut += su.Usage.OutputTokens
+						agyStepCache += su.Usage.CacheReadTokens
+						res.TokensIn = agyStepIn
+						res.TokensOut = agyStepOut
+						res.TokensCacheRd = agyStepCache
+					}
+					switch su.StepType {
+					case "tool":
+						if su.State == "ACTIVE" && su.ToolName != "" {
+							evType = "assistant"
+							summary = "tool:" + su.ToolName
+						}
+					case "agent_response":
+						if t := strings.TrimSpace(su.TextDelta); t != "" {
+							if len(t) > 120 {
+								t = t[:120] + "..."
+							}
+							evType = "assistant"
+							summary = t
+						}
+					}
+				}
+			case "result":
+				var ar struct {
+					ConversationID string `json:"conversation_id"`
+					Status         string `json:"status"`
+					Response       string `json:"response"`
+					Error          string `json:"error"`
+					Usage          *struct {
+						InputTokens     int `json:"input_tokens"`
+						OutputTokens    int `json:"output_tokens"`
+						CacheReadTokens int `json:"cache_read_tokens"`
+					} `json:"usage"`
+				}
+				if len(env.Result) > 0 && json.Unmarshal(env.Result, &ar) == nil {
+					if ar.ConversationID != "" {
+						res.SessionID = ar.ConversationID
+					}
+					if ar.Response != "" {
+						res.FinalText = ar.Response
+					}
+					if ar.Usage != nil {
+						hasAgyFinalUsage = true
+						res.TokensIn = ar.Usage.InputTokens
+						res.TokensOut = ar.Usage.OutputTokens
+						res.TokensCacheRd = ar.Usage.CacheReadTokens
+					}
+					if ar.Status != "" && !strings.EqualFold(ar.Status, "SUCCESS") && res.Err == nil {
+						detail := strings.TrimSpace(ar.Error)
+						if detail == "" {
+							detail = strings.TrimSpace(ar.Response)
+						}
+						if detail != "" {
+							res.Err = fmt.Errorf("agy result status %s: %s", ar.Status, detail)
+						} else {
+							res.Err = fmt.Errorf("agy result status %s", ar.Status)
+						}
+					}
+					evType = "result"
+					t := strings.TrimSpace(ar.Response)
+					if len(t) > 140 {
+						t = t[:140] + "..."
+					}
+					if t != "" {
+						summary = "result: " + t
+					} else if ar.Status != "" {
+						summary = "result:" + strings.ToLower(ar.Status)
+					} else {
+						summary = "result:done"
+					}
+				}
+			}
+			if onEvent != nil && summary != "" {
+				onEvent(StreamEvent{
+					TS:        time.Now().UTC().Format(time.RFC3339),
+					Type:      evType,
+					Summary:   summary,
+					SessionID: res.SessionID,
+				})
+			}
+			continue
+		}
+
+		// Claude Code stream-json handling.
+		var claudeResult string
+		if len(env.Result) > 0 {
+			_ = json.Unmarshal(env.Result, &claudeResult)
 		}
 		if env.SessionID != "" {
 			res.SessionID = env.SessionID
@@ -276,12 +420,12 @@ func ParseStreamJSON(r io.Reader, logWriter io.Writer, onEvent func(StreamEvent)
 				res.TokensCacheRd = env.Usage.CacheReadInputToken
 			}
 		}
-		if env.Type == "result" && env.Result != "" {
-			res.FinalText = env.Result
+		if env.Type == "result" && claudeResult != "" {
+			res.FinalText = claudeResult
 		}
 
 		if onEvent != nil {
-			summary := summarizeLine(env.Type, env.Subtype, env.Result, env.Message)
+			summary := summarizeLine(env.Type, env.Subtype, claudeResult, env.Message)
 			if summary != "" {
 				onEvent(StreamEvent{
 					TS:        time.Now().UTC().Format(time.RFC3339),

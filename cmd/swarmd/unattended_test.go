@@ -128,3 +128,62 @@ func TestUnattendedOAuthSlotTakenAndReleased(t *testing.T) {
 		t.Fatalf("slot not released: repo=%d host=%d", held, oauth)
 	}
 }
+
+func TestResolveAuth_AgyOAuthNeverUsesAnthropicAPIKey(t *testing.T) {
+	d := NewDispatcher(nil, nil, nil, nil, nil, "", "", "")
+	d.APIKey = "sk-ant-should-never-be-used-for-agy"
+	agyOff := repoWith("o/agy-off", false, 0)
+	agyOff.Driver = config.DriverAgy
+	agyOn := repoWith("o/agy-on", true, 1)
+	agyOn.Driver = config.DriverAgy
+
+	// Unattended in hybrid mode requires queue.unattended_oauth even when ANTHROPIC_API_KEY is set.
+	if _, _, ok, reason := d.resolveAuthLocked(agyOff, false); ok || !strings.HasPrefix(reason, "unattended_off_agy_oauth") {
+		t.Fatalf("agy opted-out unattended should be refused: ok=%v reason=%q", ok, reason)
+	}
+	if key, oauth, ok, reason := d.resolveAuthLocked(agyOn, false); !ok || !oauth || key != "" {
+		t.Fatalf("agy opted-in unattended should use OAuth without key: key=%q oauth=%v ok=%v reason=%q", key, oauth, ok, reason)
+	}
+	// Manual run uses OAuth and stops at oauth_concurrency_cap instead of falling back to Anthropic API key.
+	if key, oauth, ok, reason := d.resolveAuthLocked(agyOff, true); !ok || !oauth || key != "" {
+		t.Fatalf("agy manual should use OAuth without key: key=%q oauth=%v ok=%v reason=%q", key, oauth, ok, reason)
+	}
+	d.activeOAuth = 2
+	if _, _, ok, reason := d.resolveAuthLocked(agyOff, true); ok || !strings.HasPrefix(reason, "oauth_concurrency_cap:2") {
+		t.Fatalf("agy manual at cap must not fall back to Anthropic key: ok=%v reason=%q", ok, reason)
+	}
+	// auth_mode: api refuses agy OAuth.
+	d.AuthMode = "api"
+	d.activeOAuth = 0
+	if _, _, ok, reason := d.resolveAuthLocked(agyOn, false); ok || !strings.HasPrefix(reason, "auth_mode_api_disallows_agy_oauth") {
+		t.Fatalf("auth_mode api should refuse agy: ok=%v reason=%q", ok, reason)
+	}
+	// auth_mode: oauth allows agy.
+	d.AuthMode = "oauth"
+	if key, oauth, ok, reason := d.resolveAuthLocked(agyOff, false); !ok || !oauth || key != "" {
+		t.Fatalf("auth_mode oauth should allow agy: key=%q oauth=%v ok=%v reason=%q", key, oauth, ok, reason)
+	}
+}
+
+func TestBuildUnattendedStatus_AgyRepo(t *testing.T) {
+	agyOff := repoWith("o/agy-off", false, 0)
+	agyOff.Driver = config.DriverAgy
+	agyOn := repoWith("o/agy-on", true, 2)
+	agyOn.Driver = config.DriverAgy
+	claudeRepo := repoWith("o/claude", false, 0)
+	claudeRepo.Driver = config.DriverClaude
+
+	// Even with ANTHROPIC_API_KEY set, agy repos never route to api_key.
+	s := BuildUnattendedStatus("hybrid", true, true, true, []*config.RepoConfig{agyOff, agyOn, claudeRepo})
+	if !s.Enabled {
+		t.Fatalf("expected enabled: %+v", s)
+	}
+	if s.Repos[0].Route != "off" || s.Repos[1].Route != "subscription (cap 2)" || s.Repos[2].Route != "api_key" {
+		t.Fatalf("unexpected routes: %+v", s.Repos)
+	}
+	// auth_mode: api disables agy repos.
+	s = BuildUnattendedStatus("api", true, true, true, []*config.RepoConfig{agyOn})
+	if s.Enabled || s.Repos[0].Route != "off" {
+		t.Fatalf("auth_mode api should mark agy repo off: %+v", s)
+	}
+}

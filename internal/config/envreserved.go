@@ -16,12 +16,13 @@ var reservedEnvNames = []string{
 	// Names BuildDockerRunArgs sets itself (also covered by the prefixes below;
 	// listed so the intent survives a prefix edit).
 	"GIT_SSH_COMMAND", "GIT_TERMINAL_PROMPT", "GIT_CONFIG_COUNT", "ANTHROPIC_API_KEY",
+	"SANDBOX_PROJECT_DIR",
 }
 
 // reservedEnvPrefixes refuse whole families (credentials, git behaviour, docker
 // client, ssh agent, dynamic-linker injection).
 var reservedEnvPrefixes = []string{
-	"ANTHROPIC_", "CLAUDE_", "GIT_", "DOCKER_", "SSH_", "LD_",
+	"ANTHROPIC_", "CLAUDE_", "GEMINI_", "AGY_", "GIT_", "DOCKER_", "SSH_", "LD_",
 }
 
 // ReservedEnvReason returns why name may not be forwarded, or "". Matching is

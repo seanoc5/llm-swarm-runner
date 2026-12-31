@@ -67,6 +67,9 @@ func main() {
 		for _, ur := range us.Repos {
 			fmt.Printf("  - %s: %s\n", ur.Repo, ur.Route)
 		}
+		if hostCfg.Drivers.AgyEnabled {
+			warnMissingAgyOAuth(os.Stdout, home)
+		}
 		for _, rc := range repoCfgs {
 			fmt.Printf("  - %s: extra_mounts=%d env_allow=%d\n", rc.Repo, len(rc.ExtraMounts), len(rc.EnvAllow))
 			warnMissingEnv(os.Stdout, rc)
@@ -77,6 +80,9 @@ func main() {
 		return
 	}
 
+	if hostCfg.Drivers.AgyEnabled {
+		warnMissingAgyOAuth(os.Stderr, home)
+	}
 	for _, rc := range repoCfgs {
 		warnMissingEnv(os.Stderr, rc)
 	}
@@ -142,7 +148,13 @@ func main() {
 	if ghClient != nil {
 		ghOps = ghClient
 	}
-	dispatcher := NewDispatcher(st, sched, driver.NewClaudeDriver(), minter, ghOps, hostCfg.WorktreeRoot, logDir, string(promptBytes))
+	claudeDrv := driver.NewClaudeDriver()
+	dispatcher := NewDispatcher(st, sched, claudeDrv, minter, ghOps, hostCfg.WorktreeRoot, logDir, string(promptBytes))
+	dispatcher.Drivers = map[config.DriverName]driver.Driver{
+		config.DriverClaude: claudeDrv,
+		config.DriverAgy:    driver.NewAgyDriver(),
+	}
+	dispatcher.RunnerRoot = runnerRoot
 	dispatcher.BotLogin = hostCfg.GitHubApp.BotLogin
 	dispatcher.AuthMode = hostCfg.Drivers.AuthMode
 	dispatcher.APIKey = os.Getenv(hostCfg.Drivers.APIKeyEnv)
@@ -313,6 +325,13 @@ func applyHostProjectOverrides(rc *config.RepoConfig, ref config.ProjectRef, pro
 	rc.ExtraMounts = ref.ExtraMounts
 	rc.EnvAllow = ref.EnvAllow
 	rc.ProtectedPaths = protected
+}
+
+func warnMissingAgyOAuth(w io.Writer, homeDir string) {
+	tok := driver.DefaultAgyOAuthTokenPath(homeDir)
+	if !driver.HasReadableFile(tok) {
+		fmt.Fprintf(w, "WARNING: drivers.agy_enabled is true but Antigravity OAuth token %s is missing; run `agy login` on this host before running agy workers\n", tok)
+	}
 }
 
 // warnMissingEnv names (never prints values of) env_allow variables that are not set
