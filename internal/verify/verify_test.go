@@ -78,7 +78,12 @@ func TestExportWorkflowPatches_ExportsAndStripsWorkflowFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := ExportWorkflowPatches(ctx, st, "seanoc5/demo", repo, tree, "main", 42)
+	sc, err := tree.NewScratch(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sc.Close()
+	res, err := ExportWorkflowPatches(ctx, st, "seanoc5/demo", repo, tree, sc, 42)
 	if err != nil {
 		t.Fatalf("ExportWorkflowPatches: %v", err)
 	}
@@ -90,8 +95,8 @@ func TestExportWorkflowPatches_ExportsAndStripsWorkflowFiles(t *testing.T) {
 		t.Fatalf("expected valid patch at %s, err=%v", res.PatchPath, err)
 	}
 
-	// Verify .github/workflows/ci.yml is gone from the branch diff, while app.py remains!
-	diffNames, err := exec.Command("git", "-C", repo, "diff", "--name-only", "main...HEAD").Output()
+	// The commit to push has no workflow change against main, while app.py remains.
+	diffNames, err := sc.Output(ctx, "diff-tree", "-r", "--name-only", sc.Base, res.PushSHA)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +166,12 @@ func TestEvaluateRiskFloor_BumpsMigrationAndLargeDiff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eval, err := EvaluateRiskFloor(context.Background(), tree, "main", result.RiskLow, 300)
+	sc, err := tree.NewScratch(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sc.Close()
+	eval, err := EvaluateRiskFloor(context.Background(), sc, sc.Head, result.RiskLow, 300)
 	if err != nil {
 		t.Fatalf("EvaluateRiskFloor: %v", err)
 	}

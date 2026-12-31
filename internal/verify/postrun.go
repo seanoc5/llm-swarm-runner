@@ -96,11 +96,13 @@ var (
 )
 
 // EvaluateRiskFloor deterministically computes authoritative risk_effective from
-// the actual git diff against baseRef (never trusting worker prose alone, ADR 0010 / C3).
+// the actual git diff of headSHA against the pinned base commit (never trusting
+// worker prose alone, ADR 0010 / C3). It reads committed objects only, through the
+// scratch repository (#1332).
 func EvaluateRiskFloor(
 	ctx context.Context,
-	tree *safegit.Tree,
-	baseRef string,
+	sc *safegit.Scratch,
+	headSHA string,
 	claimed result.RiskLevel,
 	maxLowLines int,
 ) (*RiskEvaluation, error) {
@@ -111,9 +113,9 @@ func EvaluateRiskFloor(
 		claimed = result.RiskLow
 	}
 
-	out, err := tree.Command(ctx, "diff", "--numstat", baseRef+"...HEAD").Output()
+	out, err := sc.Numstat(ctx, headSHA)
 	if err != nil {
-		return nil, fmt.Errorf("verify: git diff --numstat: %w", err)
+		return nil, fmt.Errorf("verify: git diff-tree --numstat: %w", err)
 	}
 
 	eval := &RiskEvaluation{EffectiveRisk: claimed}
@@ -124,11 +126,12 @@ func EvaluateRiskFloor(
 		}
 	}
 
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+	// -z records: "<added>\t<deleted>\t<path>\0" (no renames, so one path each).
+	for _, line := range strings.Split(string(out), "\x00") {
 		if line == "" {
 			continue
 		}
-		parts := strings.Split(line, "\t")
+		parts := strings.SplitN(line, "\t", 3)
 		if len(parts) < 3 {
 			continue
 		}

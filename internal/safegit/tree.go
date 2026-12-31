@@ -10,21 +10,22 @@ import (
 	"strings"
 )
 
-// Tree is a worker worktree whose git locations were resolved once, before the
-// worker started (#1332).
+// Tree is a worker worktree whose git locations and base commit were resolved
+// once, before the worker started (#1332).
 //
 // A worktree's `.git` file, and the `commondir` / `gitdir` files in its admin
 // folder, say where git finds the repository. A worker that can rewrite them can
-// point host-side git at a folder it built itself, whose config may define
-// filter.<x>.clean (or diff textconv) programs that `-c` overrides cannot name.
-// So after the worker runs, the host never asks the worktree where its git
-// folder is: Command passes the pinned GIT_DIR / GIT_COMMON_DIR / GIT_WORK_TREE,
-// and Check refuses a worktree whose pointer files no longer match what Pin saw.
+// point host-side git at a folder it built itself. So after the worker runs, the
+// host never asks the worktree where its git folder is: the pinned GitDir and
+// CommonDir are used, and Check refuses a worktree whose pointer files no longer
+// match what Pin saw. A Tree never runs git in the working folder; the only
+// calls it makes read refs (CurrentBranch, HeadSHA) or create the scratch
+// repository (NewScratch).
 type Tree struct {
 	Path      string // absolute worktree path
 	GitDir    string // this worktree's admin folder (GIT_DIR)
 	CommonDir string // shared git folder (GIT_COMMON_DIR)
-	Base      string // ref the worker branched from; gitlinks are compared against it
+	BaseSHA   string // commit the base branch pointed at when Pin ran; every later call uses this, never the branch name
 
 	// snapshots of the pointer files at Pin time; has* is false when the file did not exist
 	gitFile   []byte // Path/.git when it is a file (linked worktree)
@@ -40,7 +41,9 @@ type Tree struct {
 // before the worker starts. A worktree whose `.git` is a directory (a plain
 // checkout) pins that directory.
 //
-// repo is the project's own checkout and base the ref workers branch from. Pin
+// repo is the project's own checkout and base the ref workers branch from; Pin
+// resolves it to BaseSHA now, because the worker can move a branch name later
+// (the shared .git is writable). Pin
 // refuses a worktree whose pointers do not lead to repo's own .git folder
 // (`<repo>/.git/worktrees/<name>` for a linked worktree): a worktree reused after
 // a refused run may carry a tampered pointer, and pinning it would bless it.
@@ -60,7 +63,6 @@ func Pin(worktree, repo, base string) (*Tree, error) {
 	if err != nil {
 		return nil, err
 	}
-	t.Base = base
 	gotCommon, err := realDir(t.CommonDir)
 	if err != nil {
 		return nil, fmt.Errorf("safegit: pin %s: common git folder %s: %w", abs, t.CommonDir, err)
@@ -79,6 +81,9 @@ func Pin(worktree, repo, base string) (*Tree, error) {
 	}
 	if !t.linked && gotGit != wantCommon {
 		return nil, fmt.Errorf("safegit: pin %s: .git folder is %s, want the project repo's %s", abs, gotGit, wantCommon)
+	}
+	if t.BaseSHA, err = t.refCommit(context.Background(), "--end-of-options", base+"^{commit}"); err != nil {
+		return nil, fmt.Errorf("safegit: pin %s: resolve base %q: %w", abs, base, err)
 	}
 	return t, nil
 }
@@ -166,46 +171,69 @@ func (t *Tree) Check() error {
 	return nil
 }
 
-// Command is the pinned equivalent of the package-level Command: it runs git in
-// the worktree against the pinned folders, with Args' overrides, and with any
-// repository-locating variables inherited from swarmd's environment removed. If
-// Check fails the returned command refuses to start, with that error.
-func (t *Tree) Command(ctx context.Context, args ...string) *exec.Cmd {
-	cmd := t.build(ctx, args...)
-	err := t.Check()
-	if err == nil && changesRepo(args) {
-		err = t.CheckNested(ctx)
-	}
-	if err != nil {
-		cmd.Err = err
-	}
-	return cmd
-}
-
-// build assembles the pinned command without any refusal check.
-func (t *Tree) build(ctx context.Context, args ...string) *exec.Cmd {
+// refCommand builds a git call that reads refs only: GIT_DIR and GIT_COMMON_DIR
+// are the pinned folders, there is no work tree, and it runs in the common git
+// folder rather than in the working folder. It performs no Check; callers do.
+func (t *Tree) refCommand(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", Args(args...)...)
-	cmd.Dir = t.Path
+	cmd.Dir = t.CommonDir
 	cmd.Env = append(cleanEnv(os.Environ()),
 		"GIT_DIR="+t.GitDir,
 		"GIT_COMMON_DIR="+t.CommonDir,
-		"GIT_WORK_TREE="+t.Path,
+		"GIT_NO_REPLACE_OBJECTS=1",
 	)
 	return cmd
 }
 
-// changesRepo reports whether the subcommand stages, checks out, commits or
-// pushes worktree content, the calls that must never carry a worker's nested repo.
-func changesRepo(args []string) bool {
-	i := subcommandIndex(args)
-	if i < 0 {
+// refCommit runs `rev-parse --verify <args>` on the pinned folders and returns
+// the full commit SHA.
+func (t *Tree) refCommit(ctx context.Context, args ...string) (string, error) {
+	out, err := t.refCommand(ctx, append([]string{"rev-parse", "--verify"}, args...)...).Output()
+	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok && len(ee.Stderr) > 0 {
+			err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(ee.Stderr)))
+		}
+		return "", err
+	}
+	sha := strings.TrimSpace(string(out))
+	if !isSHA(sha) {
+		return "", fmt.Errorf("rev-parse printed %q, not a commit id", clip([]byte(sha)))
+	}
+	return sha, nil
+}
+
+// HeadSHA returns the commit the worktree's HEAD names, read from the pinned
+// folders (refs only; the index and working folder are not consulted).
+func (t *Tree) HeadSHA(ctx context.Context) (string, error) {
+	if err := t.Check(); err != nil {
+		return "", err
+	}
+	return t.refCommit(ctx, "HEAD^{commit}")
+}
+
+// CurrentBranch returns the branch HEAD names, or "" when HEAD is detached or
+// unreadable. Refs only.
+func (t *Tree) CurrentBranch(ctx context.Context) string {
+	if t.Check() != nil {
+		return ""
+	}
+	out, err := t.refCommand(ctx, "symbolic-ref", "--quiet", "--short", "HEAD").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func isSHA(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
 		return false
 	}
-	switch args[i] {
-	case "add", "checkout", "commit", "push", "rm", "reset", "restore", "stash", "merge", "rebase", "cherry-pick":
-		return true
+	for _, c := range s {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
 	}
-	return false
+	return true
 }
 
 func realDir(p string) (string, error) {

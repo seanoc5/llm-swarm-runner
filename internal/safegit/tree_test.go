@@ -62,31 +62,6 @@ func repointCommondir(t *testing.T, f linkedFixture, admin string) {
 	write(t, filepath.Join(admin, "commondir"), f.forged+"\n", 0o644)
 }
 
-// hostCalls runs the host-side calls the dispatcher makes after a worker. With
-// mustRun false it asserts each call is refused; with true it clears the refusal
-// so the pinned environment is tested on its own.
-func hostCalls(t *testing.T, tr *Tree, remote string, mustRun bool) {
-	t.Helper()
-	ctx := context.Background()
-	calls := [][]string{
-		{"status", "--porcelain"},
-		{"diff", "--no-ext-diff", "HEAD"},
-		{"add", "-N", "--", "a.txt"},
-		{"add", "-A"},
-		{"push", remote, "HEAD:refs/heads/work"},
-	}
-	for _, args := range calls {
-		cmd := tr.Command(ctx, args...)
-		if mustRun {
-			cmd.Err = nil // pretend Check passed: only the pinned environment protects us
-		}
-		out, err := cmd.CombinedOutput()
-		if !mustRun && err == nil {
-			t.Fatalf("git %v ran against a tampered worktree; output: %s", args, out)
-		}
-	}
-}
-
 func TestPinResolvesLinkedWorktree(t *testing.T) {
 	f := linked(t)
 	tr, err := Pin(f.wt, f.repo, "main")
@@ -104,9 +79,13 @@ func TestPinResolvesLinkedWorktree(t *testing.T) {
 	if err := tr.Check(); err != nil {
 		t.Errorf("untouched worktree failed Check: %v", err)
 	}
+	want := strings.TrimSpace(gitOut(t, f.repo, "rev-parse", "main"))
+	if tr.BaseSHA != want {
+		t.Errorf("BaseSHA = %s, want main's commit %s", tr.BaseSHA, want)
+	}
 }
 
-func TestRepointedDotGitFileRunsNothing(t *testing.T) {
+func TestRepointedDotGitFileIsRefused(t *testing.T) {
 	f := linked(t)
 	tr, err := Pin(f.wt, f.repo, "main")
 	if err != nil {
@@ -127,16 +106,16 @@ func TestRepointedDotGitFileRunsNothing(t *testing.T) {
 	if err := tr.Check(); err == nil || !strings.Contains(err.Error(), ".git file") {
 		t.Fatalf("Check on repointed .git = %v, want an error naming the .git file", err)
 	}
-	// Layer 1: the Tree refuses to start git at all.
-	hostCalls(t, tr, f.remote, false)
-	// Layer 2: even with the refusal bypassed, the pinned folders mean the forged config is never read.
-	hostCalls(t, tr, f.remote, true)
+	// The host never reads HEAD, or makes a scratch repository, for a tampered worktree.
+	if _, err := tr.NewScratch(context.Background()); err == nil || !strings.Contains(err.Error(), ".git file") {
+		t.Fatalf("NewScratch on repointed .git = %v, want a refusal", err)
+	}
 	if got := markers(t, f.markerDir); len(got) != 0 {
 		t.Fatalf("host-side git ran a program from the forged git folder: %v", got)
 	}
 }
 
-func TestRepointedCommondirRunsNothing(t *testing.T) {
+func TestRepointedCommondirIsRefused(t *testing.T) {
 	f := linked(t)
 	tr, err := Pin(f.wt, f.repo, "main")
 	if err != nil {
@@ -156,8 +135,9 @@ func TestRepointedCommondirRunsNothing(t *testing.T) {
 	if err := tr.Check(); err == nil || !strings.Contains(err.Error(), "commondir") {
 		t.Fatalf("Check on repointed commondir = %v, want an error naming commondir", err)
 	}
-	hostCalls(t, tr, f.remote, false)
-	hostCalls(t, tr, f.remote, true)
+	if _, err := tr.NewScratch(context.Background()); err == nil {
+		t.Fatal("NewScratch accepted a repointed commondir")
+	}
 	if got := markers(t, f.markerDir); len(got) != 0 {
 		t.Fatalf("host-side git ran a program from the forged git folder: %v", got)
 	}
@@ -189,70 +169,12 @@ func TestDeletedPointerFileFailsCheck(t *testing.T) {
 	}
 }
 
-// The ordinary path still works: commit, push and the read-only queries on a
-// pinned, untouched worktree.
-func TestPinnedCommandNormalCommitAndPush(t *testing.T) {
-	f := linked(t)
-	if err := os.Remove(filepath.Join(f.wt, ".gitattributes")); err != nil {
-		t.Fatal(err)
-	}
-	tr, err := Pin(f.wt, f.repo, "main")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	run(t, tr.Command(ctx, "status", "--porcelain"))
-	run(t, tr.Command(ctx, "add", "-A"))
-	run(t, tr.Command(ctx, "commit", "-qm", "x"))
-	run(t, tr.Command(ctx, "push", "-u", f.remote, "HEAD:refs/heads/work"))
-	out, err := tr.Command(ctx, "rev-list", "--count", "main..HEAD").Output()
-	if err != nil || strings.TrimSpace(string(out)) != "1" {
-		t.Fatalf("rev-list = %q, %v; want 1", out, err)
-	}
-	if err := tr.Check(); err != nil {
-		t.Fatalf("Check after normal commit: %v", err)
-	}
-}
-
-func TestPinnedCommandReplacesInheritedRepoVariables(t *testing.T) {
-	f := linked(t)
-	tr, err := Pin(f.wt, f.repo, "main")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, k := range []string{"GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"} {
-		t.Setenv(k, "/nonexistent/"+k)
-	}
-	want := map[string]string{"GIT_DIR": tr.GitDir, "GIT_COMMON_DIR": tr.CommonDir, "GIT_WORK_TREE": tr.Path}
-	seen := map[string]int{}
-	for _, kv := range tr.Command(context.Background(), "status").Env {
-		k, v, _ := strings.Cut(kv, "=")
-		if k == "GIT_INDEX_FILE" {
-			t.Errorf("inherited GIT_INDEX_FILE leaked: %s", kv)
-		}
-		if w, ok := want[k]; ok {
-			seen[k]++
-			if v != w {
-				t.Errorf("%s = %s, want pinned %s", k, v, w)
-			}
-		}
-	}
-	for k := range want {
-		if seen[k] != 1 {
-			t.Errorf("%s appears %d times in child env, want exactly 1", k, seen[k])
-		}
-	}
-	// The plain Command drops them too, so a stray GIT_DIR cannot redirect it.
-	for _, kv := range Command(context.Background(), "status").Env {
-		if strings.HasPrefix(kv, "GIT_DIR=") || strings.HasPrefix(kv, "GIT_WORK_TREE=") {
-			t.Errorf("plain Command leaked %s", kv)
-		}
-	}
-}
-
 func TestPinPlainCheckout(t *testing.T) {
 	root := t.TempDir()
 	sh(t, root, "init", "-q", "-b", "main")
+	write(t, filepath.Join(root, "a.txt"), "a\n", 0o644)
+	sh(t, root, "add", ".")
+	sh(t, root, "commit", "-q", "-m", "init")
 	tr, err := Pin(root, root, "main")
 	if err != nil {
 		t.Fatal(err)
@@ -263,4 +185,67 @@ func TestPinPlainCheckout(t *testing.T) {
 	if err := tr.Check(); err != nil {
 		t.Error(err)
 	}
+}
+
+func TestPinRefusesPointerOutsideProjectRepo(t *testing.T) {
+	t.Run(".git file to a foreign folder", func(t *testing.T) {
+		f := linked(t)
+		repointDotGit(t, f)
+		if _, err := Pin(f.wt, f.repo, "main"); err == nil || !strings.Contains(err.Error(), "common git folder") {
+			t.Fatalf("Pin = %v, want a refusal naming the common git folder", err)
+		}
+	})
+	t.Run("commondir to a foreign folder", func(t *testing.T) {
+		f := linked(t)
+		tr, err := Pin(f.wt, f.repo, "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		repointCommondir(t, f, tr.GitDir)
+		if _, err := Pin(f.wt, f.repo, "main"); err == nil || !strings.Contains(err.Error(), "common git folder") {
+			t.Fatalf("Pin = %v, want a refusal naming the common git folder", err)
+		}
+	})
+	t.Run(".git file to the project repo's own .git", func(t *testing.T) {
+		f := linked(t)
+		write(t, filepath.Join(f.wt, ".git"), "gitdir: "+filepath.Join(f.repo, ".git")+"\n", 0o644)
+		if _, err := Pin(f.wt, f.repo, "main"); err == nil || !strings.Contains(err.Error(), "worktrees/<name>") {
+			t.Fatalf("Pin = %v, want a refusal: git folder is not under worktrees/", err)
+		}
+	})
+	t.Run("plain checkout of another repo", func(t *testing.T) {
+		other, repo := t.TempDir(), t.TempDir()
+		sh(t, other, "init", "-q", "-b", "main")
+		sh(t, repo, "init", "-q", "-b", "main")
+		if _, err := Pin(other, repo, "main"); err == nil {
+			t.Fatal("Pin accepted a checkout that is not the project repo")
+		}
+	})
+	t.Run("empty project repo path", func(t *testing.T) {
+		f := linked(t)
+		if _, err := Pin(f.wt, "", "main"); err == nil {
+			t.Fatal("Pin accepted an empty project repo path")
+		}
+	})
+	t.Run("base that does not resolve", func(t *testing.T) {
+		f := linked(t)
+		if _, err := Pin(f.wt, f.repo, "no-such-branch"); err == nil {
+			t.Fatal("Pin accepted a base ref that is not a commit")
+		}
+	})
+	t.Run("base that looks like an option", func(t *testing.T) {
+		f := linked(t)
+		if _, err := Pin(f.wt, f.repo, "--all"); err == nil {
+			t.Fatal("Pin accepted a base ref that starts with a dash")
+		}
+	})
+}
+
+func gitOut(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).Output()
+	if err != nil {
+		t.Fatalf("git %v: %v", args, err)
+	}
+	return string(out)
 }

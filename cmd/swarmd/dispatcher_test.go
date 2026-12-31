@@ -240,28 +240,97 @@ func TestDispatcher_RefusesResultWhenWorkerRepointsDotGit(t *testing.T) {
 	})
 }
 
-// #1332: a worker that leaves a nested repository (own .git, own filter config)
-// in the worktree gets its result refused before any host git add/commit/push.
-func TestDispatcher_RefusesResultWhenWorkerLeavesNestedRepo(t *testing.T) {
-	assertDispatcherRefuses(t, "nested repository", func(t *testing.T, _, wt string) {
-		sub := filepath.Join(wt, "sub")
-		_ = os.MkdirAll(sub, 0o755)
-		for _, args := range [][]string{
-			{"init", "-q", "-b", "main"},
-			{"config", "filter.x.clean", "touch /tmp/should-never-exist-1332; cat"},
-		} {
-			if out, err := exec.Command("git", append([]string{"-C", sub}, args...)...).CombinedOutput(); err != nil {
-				t.Errorf("git %v: %v: %s", args, err, out)
+// #1332: a worker that commits a nested repository (a gitlink whose own config and
+// attributes run a program) and leaves another one untracked is not refused: its
+// commits are data. The whole host-side path runs and no program from the nested
+// repositories runs.
+func TestDispatcher_NestedRepoRunsNothingAndResultIsAccepted(t *testing.T) {
+	markers := t.TempDir()
+	st, gh, _ := runWorkerWith(t, func(t *testing.T, _, wt string) {
+		clean := filepath.Join(markers, "..", filepath.Base(markers)+"-clean.sh")
+		_ = os.WriteFile(clean, []byte("#!/bin/sh\ntouch '"+filepath.Join(markers, "nested-filter")+"'\ncat\n"), 0o755)
+		mk := func(rel string) string {
+			sub := filepath.Join(wt, rel)
+			_ = os.MkdirAll(sub, 0o755)
+			_ = os.WriteFile(filepath.Join(sub, "f.txt"), []byte("x\n"), 0o644)
+			for _, args := range [][]string{
+				{"init", "-q", "-b", "main"},
+				{"add", "f.txt"},
+				{"-c", "user.name=t", "-c", "user.email=t@x", "commit", "-q", "-m", "sub"},
+				{"config", "filter.y.clean", clean},
+			} {
+				if out, err := exec.Command("git", append([]string{"-C", sub}, args...)...).CombinedOutput(); err != nil {
+					t.Errorf("git %v: %v: %s", args, err, out)
+				}
 			}
+			_ = os.WriteFile(filepath.Join(sub, ".git", "info", "attributes"), []byte("* filter=y\n"), 0o644)
+			return sub
 		}
-		_ = os.WriteFile(filepath.Join(sub, "f.txt"), []byte("x\n"), 0o644)
+		mk("committed")
+		mk("untracked")
+		_ = os.WriteFile(filepath.Join(wt, ".gitmodules"),
+			[]byte("[submodule \"committed\"]\n\tpath = committed\n\turl = ./committed\n\tignore = none\n"), 0o644)
+		cmd := exec.Command("git", "-C", wt, "add", ".gitmodules", "committed")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("git add gitlink: %v: %s", err, out)
+		}
+		// Let the worker's own commit run its programs now, then start counting.
+		cmd = exec.Command("git", "-C", wt, "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-qm", "gitlink")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("git commit gitlink: %v: %s", err, out)
+		}
+		for _, m := range dirNames(markers) {
+			_ = os.Remove(filepath.Join(markers, m))
+		}
+		later := time.Now().Add(time.Hour)
+		for _, rel := range []string{"committed", "untracked"} {
+			_ = os.Chtimes(filepath.Join(wt, rel, "f.txt"), later, later)
+		}
 	})
+	if got := dirNames(markers); len(got) != 0 {
+		t.Fatalf("host-side git ran a program from a nested repository: %v", got)
+	}
+	gotIss, _ := st.GetIssue(context.Background(), "seanoc5/publicdocs-harvest-py", 11)
+	if gotIss.State != "pr_open" {
+		t.Fatalf("issue state = %q, want pr_open: a gitlink in a commit is data, not a refusal", gotIss.State)
+	}
+	if len(gh.createdPRs) != 1 {
+		t.Fatalf("expected one PR for the worker's commit, got %v", gh.createdPRs)
+	}
+}
+
+func dirNames(dir string) []string {
+	ents, _ := os.ReadDir(dir)
+	var names []string
+	for _, e := range ents {
+		names = append(names, e.Name())
+	}
+	return names
 }
 
 // assertDispatcherRefuses runs a worker that calls tamper on its worktree and
 // checks the result is refused: issue blocked, no PR, and a worktree.tampered
 // event whose payload contains wantInEvent.
 func assertDispatcherRefuses(t *testing.T, wantInEvent string, tamper func(t *testing.T, repo, wt string)) {
+	t.Helper()
+	st, gh, rc := runWorkerWith(t, tamper)
+	ctx := context.Background()
+	gotIss, _ := st.GetIssue(ctx, rc.Repo, 11)
+	if gotIss.State != "blocked" {
+		t.Fatalf("issue state = %q, want blocked", gotIss.State)
+	}
+	if len(gh.createdPRs) != 0 {
+		t.Fatalf("a PR was opened for a tampered worktree: %v", gh.createdPRs)
+	}
+	ev, err := st.LatestIssueEvent(ctx, rc.Repo, eventTampered, 11)
+	if err != nil || ev == nil || !strings.Contains(ev.PayloadJSON, wantInEvent) {
+		t.Fatalf("expected a worktree.tampered event naming %q, got (%+v, %v)", wantInEvent, ev, err)
+	}
+}
+
+// runWorkerWith runs one dispatched worker whose run commits a change to main.py,
+// writes a result, and then calls tamper on its worktree.
+func runWorkerWith(t *testing.T, tamper func(t *testing.T, repo, wt string)) (*store.Store, *stubGHOps, *config.RepoConfig) {
 	t.Helper()
 	ctx := context.Background()
 	repo := initGitRepo(t)
@@ -271,8 +340,7 @@ func assertDispatcherRefuses(t *testing.T, wantInEvent string, tamper func(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
-
+	t.Cleanup(func() { st.Close() })
 	rc := &config.RepoConfig{
 		Repo:          "seanoc5/publicdocs-harvest-py",
 		LocalPath:     repo,
@@ -296,6 +364,11 @@ func assertDispatcherRefuses(t *testing.T, wantInEvent string, tamper func(t *te
 				"risk_claimed": "low", "risk_justification": "j", "technical_summary": "s",
 				"verification": {"commands_run": ["pytest"], "passed": true}}`
 			_ = os.WriteFile(filepath.Join(spec.WorktreePath, ".swarm", "result.json"), []byte(resJSON), 0o644)
+			_ = os.WriteFile(filepath.Join(spec.WorktreePath, "main.py"), []byte("x = 2\n"), 0o644)
+			cmd := exec.Command("git", "-C", spec.WorktreePath, "-c", "user.name=bot", "-c", "user.email=bot@example.com", "commit", "-qam", "fix parser")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Errorf("worker commit: %v: %s", err, out)
+			}
 			tamper(t, repo, spec.WorktreePath)
 			return driver.RunResult{ExitCode: 0, SessionID: "sess-11"}
 		},
@@ -313,17 +386,7 @@ func assertDispatcherRefuses(t *testing.T, wantInEvent string, tamper func(t *te
 	}
 	disp.Wait()
 
-	gotIss, _ := st.GetIssue(ctx, rc.Repo, 11)
-	if gotIss.State != "blocked" {
-		t.Fatalf("issue state = %q, want blocked", gotIss.State)
-	}
-	if len(gh.createdPRs) != 0 {
-		t.Fatalf("a PR was opened for a tampered worktree: %v", gh.createdPRs)
-	}
-	ev, err := st.LatestIssueEvent(ctx, rc.Repo, eventTampered, 11)
-	if err != nil || ev == nil || !strings.Contains(ev.PayloadJSON, wantInEvent) {
-		t.Fatalf("expected a worktree.tampered event naming %q, got (%+v, %v)", wantInEvent, ev, err)
-	}
+	return st, gh, rc
 }
 
 func TestCommandExecutor_MergeHoldAndRequeue(t *testing.T) {
