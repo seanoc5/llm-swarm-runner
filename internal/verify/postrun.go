@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/seanoc5/llm-swarm-runner/internal/result"
+	"github.com/seanoc5/llm-swarm-runner/internal/safegit"
 	"github.com/seanoc5/llm-swarm-runner/internal/store"
 	"github.com/seanoc5/llm-swarm-runner/internal/ulid"
 )
@@ -110,7 +111,7 @@ func EvaluateRiskFloor(
 		claimed = result.RiskLow
 	}
 
-	out, err := exec.CommandContext(ctx, "git", "-C", worktreePath, "diff", "--numstat", baseRef+"...HEAD").Output()
+	out, err := safegit.Command(ctx, "-C", worktreePath, "diff", "--numstat", baseRef+"...HEAD").Output()
 	if err != nil {
 		return nil, fmt.Errorf("verify: git diff --numstat: %w", err)
 	}

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	"github.com/seanoc5/llm-swarm-runner/internal/fsm"
 	"github.com/seanoc5/llm-swarm-runner/internal/ghapp"
 	"github.com/seanoc5/llm-swarm-runner/internal/result"
+	"github.com/seanoc5/llm-swarm-runner/internal/safegit"
 	"github.com/seanoc5/llm-swarm-runner/internal/sandbox"
 	"github.com/seanoc5/llm-swarm-runner/internal/store"
 	"github.com/seanoc5/llm-swarm-runner/internal/ulid"
@@ -368,7 +368,7 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 			log.Printf("[%s] worktree error: %v", key, err)
 			return
 		}
-	} else if cur, err := exec.CommandContext(ctx, "git", "-C", wtPath, "branch", "--show-current").Output(); err == nil {
+	} else if cur, err := safegit.Command(ctx, "-C", wtPath, "branch", "--show-current").Output(); err == nil {
 		if b := strings.TrimSpace(string(cur)); b != "" {
 			branch = b
 		}
@@ -503,12 +503,12 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 
 	// Auto-push committed branch & open GitHub PR + post SWARM_FACTS_V1 comment (ADR 0010 v1.2).
 	headSHA := workerRes.HeadSHA
-	if shaOut, err := exec.CommandContext(ctx, "git", "-C", wtPath, "rev-parse", "HEAD").Output(); err == nil {
+	if shaOut, err := safegit.Command(ctx, "-C", wtPath, "rev-parse", "HEAD").Output(); err == nil {
 		if s := strings.TrimSpace(string(shaOut)); s != "" {
 			headSHA = s
 		}
 	}
-	aheadOut, _ := exec.CommandContext(ctx, "git", "-C", wtPath, "rev-list", "--count", rc.DefaultBranch+"..HEAD").Output()
+	aheadOut, _ := safegit.Command(ctx, "-C", wtPath, "rev-list", "--count", rc.DefaultBranch+"..HEAD").Output()
 	commitsAhead, _ := strconv.Atoi(strings.TrimSpace(string(aheadOut)))
 
 	parts := strings.SplitN(rc.Repo, "/", 2)
@@ -516,7 +516,7 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 		pushOK := true
 		if !d.SkipPush && tok != "" {
 			pushURL := fmt.Sprintf("https://x-access-token:%s@github.com/%s.git", tok, rc.Repo)
-			cmd := exec.CommandContext(ctx, "git", "-C", wtPath, "push", "-u", pushURL, "HEAD:refs/heads/"+branch)
+			cmd := safegit.Command(ctx, "-C", wtPath, "push", "-u", pushURL, "HEAD:refs/heads/"+branch)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				pushOK = false
 				// Never log pushURL/token.

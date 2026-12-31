@@ -7,12 +7,12 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/seanoc5/llm-swarm-runner/internal/config"
+	"github.com/seanoc5/llm-swarm-runner/internal/safegit"
 )
 
 // ContainerSpec describes a single worker or verify container invocation.
@@ -99,9 +99,16 @@ func BuildDockerRunArgs(spec ContainerSpec) ([]string, error) {
 		if st, err := os.Stat(hooksDir); err == nil && st.IsDir() {
 			args = append(args, "-v", hooksDir+":"+hooksDir+":ro")
 		}
+		// config is read-only (#1332): git settings such as core.hooksPath and
+		// core.fsmonitor make git run a program, and swarmd runs git on the host in
+		// this same repository. Trade-off: `git config`, `push -u` and `branch -m`
+		// inside the container fail; plain commit/fetch/push do not write config.
+		args = appendROFile(args, filepath.Join(spec.GitCommonDir, "config"))
 	}
 	if spec.GitWorktreeDir != "" {
 		args = append(args, "-v", spec.GitWorktreeDir+":"+spec.GitWorktreeDir+":rw")
+		// Per-worktree config (extensions.worktreeConfig) is read the same way (#1332).
+		args = appendROFile(args, filepath.Join(spec.GitWorktreeDir, "config.worktree"))
 	}
 
 	// Claude Code runtime & auth mounts matching llm-swarm-runner:latest (/home/sandbox).
@@ -180,6 +187,15 @@ func BuildDockerRunArgs(spec ContainerSpec) ([]string, error) {
 	return args, nil
 }
 
+// appendROFile mounts an existing regular file read-only at its own host path.
+// A missing file is skipped: Docker would create a directory in its place.
+func appendROFile(args []string, path string) []string {
+	if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() {
+		return append(args, "-v", path+":"+path+":ro")
+	}
+	return args
+}
+
 // BuildShellArgs builds `docker exec -it` (if containerRunning) or an ephemeral
 // debug container command mounted on worktreePath for `swarm shell`.
 func BuildShellArgs(containerName, image, worktreePath string, containerRunning bool) []string {
@@ -203,7 +219,7 @@ func CreateWorktree(ctx context.Context, repoPath, worktreePath, branchName, bas
 	if err := os.MkdirAll(filepath.Dir(worktreePath), 0o755); err != nil {
 		return fmt.Errorf("mkdir worktree parent: %w", err)
 	}
-	cmd := exec.CommandContext(ctx, "git", "-C", repoPath, "worktree", "add", "-b", branchName, worktreePath, baseRef)
+	cmd := safegit.Command(ctx, "-C", repoPath, "worktree", "add", "-b", branchName, worktreePath, baseRef)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("git worktree add %s: %w: %s", worktreePath, err, strings.TrimSpace(string(out)))
 	}
@@ -212,7 +228,7 @@ func CreateWorktree(ctx context.Context, repoPath, worktreePath, branchName, bas
 
 // RemoveWorktree forcefully removes a git worktree and prunes stale metadata.
 func RemoveWorktree(ctx context.Context, repoPath, worktreePath string) error {
-	cmd := exec.CommandContext(ctx, "git", "-C", repoPath, "worktree", "remove", "--force", worktreePath)
+	cmd := safegit.Command(ctx, "-C", repoPath, "worktree", "remove", "--force", worktreePath)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("git worktree remove %s: %w: %s", worktreePath, err, strings.TrimSpace(string(out)))
 	}
@@ -223,7 +239,7 @@ func RemoveWorktree(ctx context.Context, repoPath, worktreePath string) error {
 // and this worktree's private admin dir (mounted :rw) for #504 lockdown.
 func ResolveGitDirs(ctx context.Context, worktreePath string) (commonDir, gitDir string, err error) {
 	run := func(flag string) (string, error) {
-		out, err := exec.CommandContext(ctx, "git", "-C", worktreePath, "rev-parse", flag).Output()
+		out, err := safegit.Command(ctx, "-C", worktreePath, "rev-parse", flag).Output()
 		if err != nil {
 			return "", err
 		}

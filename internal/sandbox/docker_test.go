@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -199,5 +200,48 @@ func TestBuildDockerRunArgs_ExtraMountRefusesSwarmdOwnFiles(t *testing.T) {
 	spec.ProtectedPaths = []string{filepath.Join(dir, "swarm.db")}
 	if _, err := BuildDockerRunArgs(spec); err == nil {
 		t.Error("mount containing swarmd's state database must be refused")
+	}
+}
+
+// #1332: the shared config (and config.worktree when present) is mounted read-only,
+// in every profile, so a worker cannot plant core.hooksPath / core.fsmonitor.
+func TestGitConfigMountedReadOnly(t *testing.T) {
+	common := t.TempDir()
+	wtDir := t.TempDir()
+	for _, f := range []string{filepath.Join(common, "config"), filepath.Join(wtDir, "config.worktree")} {
+		if err := os.WriteFile(f, []byte("[core]\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range []config.SandboxProfile{config.SandboxStandard, config.SandboxNoDooD, config.SandboxNoNet} {
+		args, err := BuildDockerRunArgs(ContainerSpec{
+			Profile: p, Image: "img", WorktreePath: "/tmp/wt",
+			GitCommonDir: common, GitWorktreeDir: wtDir, Command: []string{"true"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range []string{filepath.Join(common, "config"), filepath.Join(wtDir, "config.worktree")} {
+			if !slices.Contains(args, f+":"+f+":ro") {
+				t.Errorf("%s: %s not mounted :ro; args=%v", p, f, args)
+			}
+		}
+	}
+}
+
+// A missing config.worktree must not be mounted (Docker would create a directory there).
+func TestMissingConfigWorktreeNotMounted(t *testing.T) {
+	wtDir := t.TempDir()
+	args, err := BuildDockerRunArgs(ContainerSpec{
+		Profile: config.SandboxNoNet, Image: "img", WorktreePath: "/tmp/wt",
+		GitWorktreeDir: wtDir, Command: []string{"true"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range args {
+		if strings.Contains(a, "config.worktree") {
+			t.Fatalf("unexpected config.worktree mount: %v", a)
+		}
 	}
 }
