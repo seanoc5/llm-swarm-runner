@@ -13791,16 +13791,17 @@ dispatch_retry_pass() {
     [ -d "$DISPATCH_RETRY_DIR" ] || return 0
     [ "$WATCH_DISPATCH_RETRY_TTL_SECS" -gt 0 ] || return 0
     [ -e "$SWARM_PARKED_FILE" ] && return 0
-    local f issue ts reason last orig now out rc slots wins ttl prev_reason new_ts new_reason max_life
+    local f issue ts reason last orig now out rc slots wins ttl prev_reason new_ts new_reason max_life state stop
     now=$(date +%s)
     if dispatch_pause_active; then
         # #1213: a dispatch_paused marker must outlive the pause (up to hours, longer than the
         # TTL), so keep restamping it while paused; the TTL then counts from the lift.
         for f in "$DISPATCH_RETRY_DIR"/*; do
             [ -f "$f" ] || continue
-            read -r ts reason last < "$f" 2>/dev/null || continue
+            read -r ts reason last orig < "$f" 2>/dev/null || continue
             [[ "$ts" =~ ^[0-9]+$ ]] || continue
-            [ "$DRY_RUN" = "1" ] || printf '%s %s %s %s\n' "$now" "$reason" "${last:-0}" "$now" > "$f" 2>/dev/null || true
+            [[ "${last:-}" =~ ^[0-9]+$ ]] || last=0
+            [ "$DRY_RUN" = "1" ] || printf '%s %s %s %s\n' "$now" "$reason" "$last" "$now" > "$f" 2>/dev/null || true
         done
         return 0
     fi
@@ -13835,6 +13836,21 @@ dispatch_retry_pass() {
                 [ $((now - last)) -lt "$WATCH_DISPATCH_RETRY_LOAD_GAP_SECS" ] && continue ;;
         esac
         if [ "$DRY_RUN" = "1" ]; then echo "[DRY] would retry queued dispatch of issue #$issue ($reason)"; continue; fi
+        # A start is about to happen: skip it when the issue was closed or put on hold while queued
+        # (markers can outlive a pause by hours). One GitHub call; unreadable keeps the marker (gh_unavailable path).
+        if state="$(cd "$PROJECT_DIR" && gh issue view "$issue" --json state,labels --jq '[.state, (.labels[].name)] | join(" ")' 2>/dev/null)"; then
+            stop=""
+            case " $state " in
+                " CLOSED "*|*" CLOSED "*) stop=closed ;;
+                *" blocked "*|*" deferred "*|*" awaiting-review "*) stop=stop_label ;;
+            esac
+            if [ -n "$stop" ]; then
+                rm -f "$f"; log_event dispatch.retry_dropped "issue=$issue reason=$stop"; continue
+            fi
+        else
+            printf '%s gh_unavailable %s %s\n' "$ts" "$now" "$orig" > "$f" 2>/dev/null || true
+            log_event dispatch.retry_deferred "issue=$issue reason=gh_unavailable"; continue
+        fi
         printf '%s %s %s %s\n' "$ts" "$reason" "$now" "$orig" > "$f" 2>/dev/null || true
         rc=0
         out="$(timeout 300 "$PROVISION_WORKER" "$issue" "$PROJECT_DIR" 2>&1)" || rc=$?

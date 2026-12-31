@@ -62,11 +62,13 @@ tmux() { [ "$1" = list-windows ] || return 1; printf '%s\n' "$WINDOWS"; }
 CALLS="$T/calls"; RC=0; OUT=""
 PROVISION_WORKER="$T/provision"
 printf '#!/bin/sh\necho "$1" >> "%s"\necho "$FAKE_OUT"\nexit "$FAKE_RC"\n' "$CALLS" > "$PROVISION_WORKER"; chmod +x "$PROVISION_WORKER"
+GH_OUT="OPEN"; GH_RC=0; GH_CALLS="$T/ghcalls"
+gh() { echo "$*" >> "$GH_CALLS"; echo "$GH_OUT"; return "$GH_RC"; }
 run_pass() { : > "$CALLS"; FAKE_RC="$RC" FAKE_OUT="$OUT" dispatch_retry_pass; }
 calls() { wc -l < "$CALLS" | tr -d ' '; }
 marker() { mkdir -p "$DISPATCH_RETRY_DIR"; echo "${3:-$(date +%s)} $2" > "$DISPATCH_RETRY_DIR/$1"; }
 has() { [ -e "$DISPATCH_RETRY_DIR/$1" ] && echo yes || echo no; }
-reset() { rm -rf "$DISPATCH_RETRY_DIR" "$SWARM_PARKED_FILE"; : > "$EV"; RC=0; OUT=""; SLOTS=2; }
+reset() { GH_OUT="OPEN"; GH_RC=0; : > "$GH_CALLS"; rm -rf "$DISPATCH_RETRY_DIR" "$SWARM_PARKED_FILE"; : > "$EV"; RC=0; OUT=""; SLOTS=2; }
 
 reset; marker 77 spawn_stagger; RC=0; run_pass
 check "spawn_stagger marker: dispatch retried once" "1" "$(calls)"
@@ -171,6 +173,23 @@ reset; marker 77 spawn_stagger; marker 78 spawn_stagger; run_pass
 check "two queued issues: both retried" "2" "$(calls)"
 WATCH_DISPATCH_RETRY_TTL_SECS=0; reset; marker 77 spawn_stagger; run_pass
 check "TTL=0: off" "0" "$(calls)"
+# review fixes: pause ticks keep four fields; closed/held issues get no worker
+WATCH_DISPATCH_RETRY_TTL_SECS=1200
+reset; mkdir -p "$DISPATCH_RETRY_DIR"; echo "$(( $(date +%s) - 900 )) host_load $(( $(date +%s) - 500 )) $(( $(date +%s) - 900 ))" > "$DISPATCH_RETRY_DIR/77"
+dispatch_pause_active() { return 0; }; run_pass; run_pass; run_pass; dispatch_pause_active() { return 1; }
+check "paused ticks: marker keeps exactly four fields" "4:host_load" "$(wc -w < "$DISPATCH_RETRY_DIR/77" | tr -d ' '):$(cut -d' ' -f2 "$DISPATCH_RETRY_DIR/77")"
+reset; marker 77 spawn_stagger; GH_OUT="CLOSED"; run_pass
+check "closed issue: marker dropped, no worker" "0:no:1" "$(calls):$(has 77):$(grep -c 'reason=closed' "$EV")"
+for lab in blocked deferred awaiting-review; do
+    reset; marker 77 spawn_stagger; GH_OUT="OPEN bug $lab"; run_pass
+    check "$lab issue: marker dropped, no worker" "0:no" "$(calls):$(has 77)"
+done
+reset; marker 77 spawn_stagger; GH_OUT="OPEN bug"; run_pass
+check "open issue: one gh call, worker started" "1:1" "$(calls):$(wc -l < "$GH_CALLS" | tr -d ' ')"
+reset; marker 77 spawn_stagger; GH_RC=1; GH_OUT=""; run_pass
+check "unreadable issue: marker kept, no worker" "0:yes:gh_unavailable" "$(calls):$(has 77):$(cut -d' ' -f2 "$DISPATCH_RETRY_DIR/77")"
+reset; marker 77 host_load; run_pass; run_pass
+check "gap-spaced retry waits before any gh call" "1" "$(wc -l < "$GH_CALLS" | tr -d ' ')"
 # pause-lifted note wording follows the retry setting
 eval "$(sed -n '/^dispatch_pause_lifted_note() {/,/^}/p' "$ROOT/scripts/coordinator-watch.sh")"
 WATCH_DISPATCH_RETRY_TTL_SECS=1200
