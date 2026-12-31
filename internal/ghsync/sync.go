@@ -434,11 +434,22 @@ func (c *Client) IssueIsOpen(ctx context.Context, owner, repo string, number int
 	if resp.StatusCode != http.StatusOK {
 		return false, fmt.Errorf("ghsync: issue %s#%d HTTP %d: %s", slug, number, resp.StatusCode, strings.TrimSpace(string(body)))
 	}
+	// A transferred issue answers 301 to the new repo; the client follows it. An answer
+	// that came from another repo says nothing about this one, so it is not open here.
+	if resp.Request != nil && resp.Request.URL != nil &&
+		!strings.EqualFold(resp.Request.URL.Path, req.URL.Path) {
+		return false, nil
+	}
 	var out struct {
-		State string `json:"state"`
+		State         string `json:"state"`
+		RepositoryURL string `json:"repository_url"`
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
 		return false, fmt.Errorf("ghsync: decode issue %s#%d: %w", slug, number, err)
+	}
+	if out.RepositoryURL != "" &&
+		!strings.HasSuffix(strings.ToLower(out.RepositoryURL), strings.ToLower("/repos/"+slug)) {
+		return false, nil
 	}
 	return strings.EqualFold(out.State, "open"), nil
 }
