@@ -5236,8 +5236,16 @@ def ci: (.statusCheckRollup // [] | ci_real) as $raw
                     # SKIPPED/NEUTRAL rows (label-event runs) never count as the newer run:
                     # a cancelled real run beside a newer skipped run must stay "fail".
                     | ($raw | group_by(.workflowName // "") | map({k: (.[0].workflowName // ""), m: (map(select((.conclusion // "") | test("^(SKIPPED|NEUTRAL)$") | not) | run_id) | max // 0)})) as $newest_run
-                    | ($raw | map(. as $e | select(((.conclusion // "") == "CANCELLED" and run_id > 0
-                          and (run_id < ($newest_run | map(select(.k == ($e.workflowName // ""))) | .[0].m))) | not))) as $all
+                    # Rule: drop the cancelled row only while the newest real run still has an
+                    # unfinished row, or has its own real (non-skipped) row for the same check.
+                    # A newest run that finished without that check leaves the cancelled row: fail.
+                    | ($raw | map(. as $e
+                          | (($newest_run | map(select(.k == ($e.workflowName // ""))) | .[0].m)) as $m
+                          | [$raw[] | select((.workflowName // "") == ($e.workflowName // "") and run_id == $m
+                                             and ((.conclusion // "") | test("^(SKIPPED|NEUTRAL)$") | not))] as $nr
+                          | select(((.conclusion // "") == "CANCELLED" and run_id > 0 and run_id < $m
+                                    and (any($nr[]; ((.status // "COMPLETED") != "COMPLETED") or ((.state // "") | test("^(PENDING|EXPECTED)$")))
+                                         or any($nr[]; (.name // .context // "") == ($e.name // $e.context // "")))) | not))) as $all
                     # Collapse to the newest run per check (workflow + job
                     # name, falling back to legacy status-context "context")
                     # first — a rerun or a concurrency-superseded run leaves

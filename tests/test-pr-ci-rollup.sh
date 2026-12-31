@@ -203,3 +203,34 @@ run_case "cancelled row in the newest run only -> fail" '[{
     {"__typename":"CheckRun","workflowName":"CI","name":"db","status":"COMPLETED","conclusion":"CANCELLED","detailsUrl":"https://github.com/o/r/actions/runs/200/job/2","startedAt":"2026-12-31T01:00:06Z","completedAt":"2026-12-31T01:00:07Z"}
   ]
 }]' "fail"
+# Issue #1347 review round 2: the newest real run decides whether a cancelled row is superseded.
+run_case "cancelled Fast + newer run finished Slow, no Fast row -> fail" '[{
+  "number": 1, "body": "",
+  "statusCheckRollup": [
+    {"__typename":"CheckRun","workflowName":"CI","name":"Fast","status":"COMPLETED","conclusion":"CANCELLED","detailsUrl":"https://github.com/o/r/actions/runs/100/job/1","startedAt":"2026-12-31T01:00:00Z","completedAt":"2026-12-31T01:10:00Z"},
+    {"__typename":"CheckRun","workflowName":"CI","name":"Slow","status":"COMPLETED","conclusion":"SUCCESS","detailsUrl":"https://github.com/o/r/actions/runs/200/job/2","startedAt":"2026-12-31T01:00:00Z","completedAt":"2026-12-31T01:10:00Z"}
+  ]
+}]' "fail"
+run_case "cancelled Fast + newer run Slow SUCCESS and Fast SKIPPED -> fail" '[{
+  "number": 1, "body": "",
+  "statusCheckRollup": [
+    {"__typename":"CheckRun","workflowName":"CI","name":"Fast","status":"COMPLETED","conclusion":"CANCELLED","detailsUrl":"https://github.com/o/r/actions/runs/100/job/1","startedAt":"2026-12-31T01:00:00Z","completedAt":"2026-12-31T01:10:00Z"},
+    {"__typename":"CheckRun","workflowName":"CI","name":"Slow","status":"COMPLETED","conclusion":"SUCCESS","detailsUrl":"https://github.com/o/r/actions/runs/200/job/2","startedAt":"2026-12-31T01:00:00Z","completedAt":"2026-12-31T01:10:00Z"},
+    {"__typename":"CheckRun","workflowName":"CI","name":"Fast","status":"COMPLETED","conclusion":"SKIPPED","detailsUrl":"https://github.com/o/r/actions/runs/200/job/3","startedAt":"2026-12-31T01:00:00Z","completedAt":"2026-12-31T01:10:00Z"}
+  ]
+}]' "fail"
+run_case "cancelled Fast + newer run Slow queued, no Fast row -> pending" '[{
+  "number": 1, "body": "",
+  "statusCheckRollup": [
+    {"__typename":"CheckRun","workflowName":"CI","name":"Fast","status":"COMPLETED","conclusion":"CANCELLED","detailsUrl":"https://github.com/o/r/actions/runs/100/job/1","startedAt":"2026-12-31T01:00:00Z","completedAt":"2026-12-31T01:10:00Z"},
+    {"__typename":"CheckRun","workflowName":"CI","name":"Slow","status":"QUEUED","conclusion":"","detailsUrl":"https://github.com/o/r/actions/runs/200/job/2","startedAt":"2026-12-31T01:00:00Z","completedAt":"2026-12-31T01:10:00Z"}
+  ]
+}]' "pending"
+run_case "cancelled Fast + newer run Fast and Slow both SUCCESS -> pass" '[{
+  "number": 1, "body": "",
+  "statusCheckRollup": [
+    {"__typename":"CheckRun","workflowName":"CI","name":"Fast","status":"COMPLETED","conclusion":"CANCELLED","detailsUrl":"https://github.com/o/r/actions/runs/100/job/1","startedAt":"2026-12-31T01:00:00Z","completedAt":"2026-12-31T01:10:00Z"},
+    {"__typename":"CheckRun","workflowName":"CI","name":"Slow","status":"COMPLETED","conclusion":"SUCCESS","detailsUrl":"https://github.com/o/r/actions/runs/200/job/2","startedAt":"2026-12-31T01:00:00Z","completedAt":"2026-12-31T01:10:00Z"},
+    {"__typename":"CheckRun","workflowName":"CI","name":"Fast","status":"COMPLETED","conclusion":"SUCCESS","detailsUrl":"https://github.com/o/r/actions/runs/200/job/3","startedAt":"2026-12-31T01:00:00Z","completedAt":"2026-12-31T01:10:00Z"}
+  ]
+}]' "pass"
