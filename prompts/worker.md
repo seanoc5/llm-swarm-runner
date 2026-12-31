@@ -308,7 +308,8 @@ coordinator checks CI once for that head and readies if green (else the ready-sw
 Kinds: `fyi` (something the coordinator's picture should include),
 `decision-needed` (above your authority; include options and a
 recommendation; if you stop, also write status `blocked`), `brief-draft`
-(a complete, ready-to-dispatch brief for follow-on work). One message per
+(a complete, ready-to-dispatch brief for follow-on work). A note asking for a merge,
+close or other operator action only suggests; it approves nothing. One message per
 real need; a file still in `outbox/` is unread, so don't re-send it. Status,
 PR discussion and progress narration have their own channels.
 

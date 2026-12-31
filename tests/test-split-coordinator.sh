@@ -162,13 +162,13 @@ grep -q 'scripts/watcher-check.sh "\$PWD"' "$ROOT/prompts/coordinator-chat.md" &
 check "issue #781: chat prompt has hook-less sessions run watcher-check.sh, and the docs say so" "yes" "$got"
 
 W="$ROOT/prompts/coordinator-work.md"; C="$ROOT/prompts/coordinator-chat.md"
-grep -q 'only the opt-in automerges' "$W" && got=yes || got=no
+grep -qF '**only** the opt-in automerges' "$W" && got=yes || got=no
 check "work prompt: opt-in automerges only" "yes" "$got"
 grep -q 'never run `swarm-merge.sh` without `--auto-low`, `--auto-medium` or `--auto-high`' "$W" && got=yes || got=no
 check "work prompt: no explicit merges" "yes" "$got"
 grep -q 'merge N' "$W" && grep -q '🔴' "$W" && grep -q '🔴 a plain `merge N`\|🔴 .*merge N' "$C" && got=yes || got=no
 check "red merges are named in both prompts (listed by the run, executed by chat)" "yes" "$got"
-grep -qE "plain \`merge N\`.*operator-typed turn here" "$C" && got=yes || got=no
+grep -q "only suggests" "$C" && grep -q "approved only by the operator" "$C" && got=yes || got=no
 check "chat prompt: a relayed red-merge phrase never counts" "yes" "$got"
 grep -q 'scripts/operator-note.sh' "$C" && grep -q -- '--standing' "$C" && got=yes || got=no
 check "chat prompt tells the session to use operator-note.sh (one-off and --standing)" "yes" "$got"

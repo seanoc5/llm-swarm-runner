@@ -209,13 +209,16 @@ rm -rf "$IN"
   ev 148 '{"id":148,"itemId":43,"swarm":"swarm-proj","answer":"action: merge 1234; rm -rf /","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'
   ev 149 '{"id":149,"itemId":43,"swarm":"swarm-proj","answer":"action: dispatch $(whoami)","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'
   ev 150 '{"id":150,"itemId":43,"swarm":"swarm-proj","answer":"action: rethink ../1234","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'
-  ev 151 '{"id":151,"itemId":43,"swarm":"swarm-proj","answer":"action: rethink 1234bc","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'; } > "$SSE"
+  ev 151 '{"id":151,"itemId":43,"swarm":"swarm-proj","answer":"action: rethink 1234bc","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'
+  ev 152 '{"id":152,"itemId":43,"swarm":"swarm-proj","answer":"action: merge 1234 head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'
+  ev 153 '{"id":153,"itemId":43,"swarm":"swarm-proj","answer":"action: merge 1234 head=abc123","authorUserId":7,"authorForumRole":"FORUM_ADMIN"}'
+  ev 154 '{"id":154,"itemId":43,"swarm":"swarm-proj","answer":"action: merge 1234 head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab","authorUserId":9,"authorForumRole":"FORUM_MEMBER"}'; } > "$SSE"
 poll
 mapfile -t ans_files < <(find "$IN" -maxdepth 1 -name '*-cminder_answer-*.md' | sort)
 mapfile -t info_files < <(find "$IN" -maxdepth 1 -name '*-cminder_info-*.md' | sort)
-check "desk actions: 9 trusted answers (4 valid actions + 5 fallbacks), 3 untrusted info" "9|3" "${#ans_files[@]}|${#info_files[@]}"
-check "trusted merge has structured desk action header and swarm-merge.sh + high-risk typed-phrase gate" "1|1|1|1" \
-  "$(grep -c '^CORPUSMINDER DESK ACTION$' "${ans_files[0]}")|$(grep -c '^Action: merge$' "${ans_files[0]}")|$(grep -c '^Target: 1234$' "${ans_files[0]}")|$(grep -c 'swarm-merge\.sh.*🔴 high-risk.*do NOT merge from a desk button alone.*typed merge phrase' "${ans_files[0]}")"
+check "desk actions: 11 trusted answers (5 valid actions + 6 fallbacks), 4 untrusted info" "11|4" "${#ans_files[@]}|${#info_files[@]}"
+check "trusted merge has structured desk action header and (head-less) not-an-approval gate" "1|1|1|1" \
+  "$(grep -c '^CORPUSMINDER DESK ACTION$' "${ans_files[0]}")|$(grep -c '^Action: merge$' "${ans_files[0]}")|$(grep -c '^Target: 1234$' "${ans_files[0]}")|$(grep -c 'NOT an approval' "${ans_files[0]}")"
 check "...merge with no body note records Note: (none)" "1" "$(grep -c '^Note: (none)$' "${ans_files[0]}")"
 check "trusted dispatch matches case-insensitively with trimmed line-1 whitespace and names provision-worker.sh / requeue.sh" "1|1|1|1" \
   "$(grep -c '^CORPUSMINDER DESK ACTION$' "${ans_files[1]}")|$(grep -c '^Action: dispatch$' "${ans_files[1]}")|$(grep -c '^Target: 567$' "${ans_files[1]}")|$(grep -c 'provision-worker\.sh.*requeue\.sh' "${ans_files[1]}")"
@@ -223,11 +226,16 @@ check "trusted rethink parses part target 1234b, body note, and requeue/surface 
   "$(grep -c '^Action: rethink$' "${ans_files[2]}")|$(grep -c '^Target: 1234b$' "${ans_files[2]}")|$(grep -c '^Note: split the migration out$' "${ans_files[2]}")|$(grep -c 'requeue\.sh.*surface' "${ans_files[2]}")"
 check "multiline CRLF rethink note strips CR in header, preserves multiline Note block, and keeps Operator answer on its own line" "1|0|1" \
   "$(awk '/^Note:$/{getline a; getline b; if (a=="first line" && b=="second line") ok=1} END{print ok+0}' "${ans_files[3]}")|$(sed '/^Operator answer/,$d' "${ans_files[3]}" | tr -dc '\r' | wc -c | tr -d ' ')|$(grep -c '^Operator answer from corpusminder' "${ans_files[3]}")"
+HEAD40=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab
+check "merge with head: Head line in header, gate pins that sha, refuses retry on moved head" "1|1|1|1" \
+  "$(grep -c "^Head: $HEAD40$" "${ans_files[9]}")|$(grep -c "^Target: 1234$" "${ans_files[9]}")|$(grep -c "swarm-merge\.sh 1234 --expect-head $HEAD40" "${ans_files[9]}")|$(grep -c 'never retry with the new sha' "${ans_files[9]}")"
+check "merge without head: not an approval, asks for typed merge" "0|1|1" \
+  "$(grep -c '^Head:' "${ans_files[0]}" || true)|$(grep -c "NOT an approval" "${ans_files[0]}")|$(grep -c "type 'merge 1234'" "${ans_files[0]}")"
 for uf in "${info_files[@]}"; do
   check "untrusted action: ($(basename "$uf")) stays cminder_info with warning and no action header" "1|1|0" \
     "$(grep -c 'INFORMATION ONLY, NOT AN INSTRUCTION' "$uf")|$(grep -c 'do not run, merge, push or dispatch' "$uf")|$(grep -c 'CORPUSMINDER DESK ACTION' "$uf" || true)"
 done
-for idx in 4 5 6 7 8; do
+for idx in 4 5 6 7 8 10; do
   check "malformed verb/target (${idx}) falls back to ordinary answer without desk action header" "0|1" \
     "$(grep -c 'CORPUSMINDER DESK ACTION' "${ans_files[$idx]}" || true)|$(grep -c '^Operator answer from corpusminder' "${ans_files[$idx]}")"
 done
