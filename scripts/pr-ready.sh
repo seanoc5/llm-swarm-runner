@@ -960,6 +960,8 @@ fi
 
 echo "pr-ready: gh pr ready $PR"
 gh pr ready "$PR"
+# issue #1195: best-effort mirror of the PR body parts to corpusminder (opt-in, never blocks).
+"$SCRIPT_DIR/cminder-parts.sh" sync "$PR" >/dev/null 2>&1 || true
 
 # issue #612: lift the labels this script owns. Ordered AFTER `gh pr ready`
 # on purpose: if anything fails between the two the PR is ready but still
