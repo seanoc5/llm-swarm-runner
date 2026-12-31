@@ -526,14 +526,27 @@ save_unreadable_edits() {
 
 # issue #1215: succeeds only when submodule $2 of worktree $1 provably holds
 # nothing unsaved: its directory is missing or (find succeeding) holds nothing
-# but its own .git; or git opens it as its own repository, its status is
-# clean, and HEAD is on one of its remotes. Any failing command is "not proven".
+# but a .git file whose target does not exist; or git opens it as its own
+# repository, its status is clean, HEAD is on one of its remotes, it has no
+# stash and no local branch missing from its remotes (issue #1264). Any
+# failing command is "not proven".
 submodule_proven_clean() {
-    local dir="$1/$2" listing top head
+    local dir="$1/$2" listing top head gd
     if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then return 0; fi
-    if listing="$(find "$dir" -mindepth 1 -path "$dir/.git" -prune -o -print -quit 2>/dev/null)" \
+    # Shortcut only when nothing can hide there: the directory holds no
+    # .git at all, or a .git file whose target is gone. A real .git directory
+    # (or a gitfile with a live target) goes through the checks below.
+    if [ ! -d "$dir/.git" ] \
+        && listing="$(find "$dir" -mindepth 1 -path "$dir/.git" -prune -o -print -quit 2>/dev/null)" \
         && [ -z "$listing" ]; then
-        return 0
+        if [ ! -e "$dir/.git" ] && [ ! -L "$dir/.git" ]; then return 0; fi
+        if [ -f "$dir/.git" ] && [ ! -L "$dir/.git" ]; then
+            gd="$(sed -n '1s/^gitdir: //p' "$dir/.git" 2>/dev/null)"
+            if [ -n "$gd" ]; then
+                case "$gd" in /*) ;; *) gd="$dir/$gd" ;; esac
+                [ -e "$gd" ] || return 0
+            fi
+        fi
     fi
     top="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || return 1
     [ "$top" = "$(cd "$dir" 2>/dev/null && pwd -P)" ] || return 1
@@ -541,7 +554,12 @@ submodule_proven_clean() {
     [ -z "$listing" ] || return 1
     head="$(git -C "$dir" rev-parse --verify HEAD 2>/dev/null)" || return 1
     listing="$(git -C "$dir" for-each-ref --contains "$head" --format='%(refname)' refs/remotes 2>/dev/null)" || return 1
-    [ -n "$listing" ]
+    [ -n "$listing" ] || return 1
+    # Stashes and side branches live only in the submodule's own repository.
+    listing="$(git -C "$dir" stash list 2>/dev/null)" || return 1
+    [ -z "$listing" ] || return 1
+    listing="$(git -C "$dir" log --branches --not --remotes --format=%H -n 1 2>/dev/null)" || return 1
+    [ -z "$listing" ]
 }
 
 # Identity of the unsaved state, so a deferred worktree nobody touched

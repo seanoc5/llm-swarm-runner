@@ -19,6 +19,7 @@
 #   Case 14: healthy clean submodule beside a broken one -> reaps.
 #   Case 15: find fails                                  -> --grace refuses.
 #   Case 16: non-ASCII submodule path holding a file     -> --grace refuses.
+#   Cases 17-20 (#1264): submodule stash, unpushed side branch, unpushed HEAD, emptied submodule with real .git dir -> --grace refuses.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/scrub-coord-env.sh"   # issue #1282
 red() { printf '\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
@@ -215,3 +216,40 @@ run --grace
 { [ "$RC" -eq 77 ] && [ -f "$WT/süb/edited.txt" ]; } || red "case16: non-ASCII submodule with a file must refuse (rc=$RC): $(cat "$TEST_DIR/run.log")"
 grep -q 'süb' "$TEST_DIR/run.log" || red "case16: refusal must name the path: $(cat "$TEST_DIR/run.log")"
 green "case 16: a non-ASCII submodule path holding a file refuses"
+
+# issue #1264: a healthy-looking submodule can still hold a stash, a side
+# branch or HEAD commits that exist nowhere else.
+sm_commit() { git -C "$1" -c user.email=t@e -c user.name=T commit -q --allow-empty -m "$2"; }
+
+mkorigin
+setup smstash
+git clone -q "$TEST_DIR/origin" "$WT/sub2"
+echo "work" > "$WT/sub2/tracked.txt"; git -C "$WT/sub2" add tracked.txt
+git -C "$WT/sub2" -c user.email=t@e -c user.name=T stash -q
+run --grace
+{ [ "$RC" -eq 77 ] && [ -d "$WT/sub2/.git" ]; } || red "case17: submodule stash must refuse (rc=$RC): $(cat "$TEST_DIR/run.log")"
+grep -q 'unproven submodule(s).*sub2' "$TEST_DIR/run.log" || red "case17: refusal must name sub2: $(cat "$TEST_DIR/run.log")"
+green "case 17: a stash inside a submodule refuses"
+
+setup smbranch
+git clone -q "$TEST_DIR/origin" "$WT/sub2"
+git -C "$WT/sub2" checkout -q -b side; sm_commit "$WT/sub2" side-work
+git -C "$WT/sub2" checkout -q master
+run --grace
+{ [ "$RC" -eq 77 ] && [ -d "$WT/sub2/.git" ]; } || red "case18: unpushed side branch must refuse (rc=$RC): $(cat "$TEST_DIR/run.log")"
+green "case 18: an unpushed side branch inside a submodule refuses"
+
+setup smhead
+git clone -q "$TEST_DIR/origin" "$WT/sub2"
+sm_commit "$WT/sub2" unpushed
+run --grace
+{ [ "$RC" -eq 77 ] && [ -d "$WT/sub2/.git" ]; } || red "case19: unpushed HEAD must refuse (rc=$RC): $(cat "$TEST_DIR/run.log")"
+green "case 19: an unpushed HEAD inside a submodule refuses"
+
+setup smempty
+git clone -q "$TEST_DIR/origin" "$WT/sub2"
+sm_commit "$WT/sub2" unpushed
+find "$WT/sub2" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+run --grace
+{ [ "$RC" -eq 77 ] && [ -d "$WT/sub2/.git" ]; } || red "case20: emptied submodule with a real .git dir must refuse (rc=$RC): $(cat "$TEST_DIR/run.log")"
+green "case 20: an emptied submodule with a real .git directory refuses"
