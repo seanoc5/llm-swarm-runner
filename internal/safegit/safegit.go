@@ -42,6 +42,13 @@ var overrides = []string{
 	"commit.gpgsign=false",     // no gpg.program via signing
 	"tag.gpgsign=false",
 	"submodule.recurse=false",
+	// Git reads objects/info/commit-graph (and commit-graphs/) through the alternates
+	// and trusts its parent links without re-reading the commits. A worker can write
+	// there, so a forged graph could make merge-base / rev-list name the wrong commit
+	// and hide changes from the risk check. Same for the multi-pack-index.
+	"core.commitGraph=false",
+	"core.multiPackIndex=false",
+	"gc.writeCommitGraph=false",
 }
 
 // strippedEnv are environment variables that make git run a program, or that

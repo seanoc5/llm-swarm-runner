@@ -332,6 +332,13 @@ func assertDispatcherRefuses(t *testing.T, wantInEvent string, tamper func(t *te
 // writes a result, and then calls tamper on its worktree.
 func runWorkerWith(t *testing.T, tamper func(t *testing.T, repo, wt string)) (*store.Store, *stubGHOps, *config.RepoConfig) {
 	t.Helper()
+	return runWorkerWithDispatcher(t, tamper, nil)
+}
+
+// runWorkerWithDispatcher is runWorkerWith with a hook to adjust the dispatcher
+// (for example to turn the push back on) before the worker starts.
+func runWorkerWithDispatcher(t *testing.T, tamper func(t *testing.T, repo, wt string), configure func(*Dispatcher)) (*store.Store, *stubGHOps, *config.RepoConfig) {
+	t.Helper()
 	ctx := context.Background()
 	repo := initGitRepo(t)
 	tmp := t.TempDir()
@@ -380,6 +387,9 @@ func runWorkerWith(t *testing.T, tamper func(t *testing.T, repo, wt string)) (*s
 	disp := NewDispatcher(st, sched, drv, stubToken{}, gh, filepath.Join(tmp, "wt"), filepath.Join(tmp, "logs"), "prompt")
 	disp.VerifyRunner = func(_ context.Context, _, _ string) (string, error) { return "ok", nil }
 	disp.SkipPush = true
+	if configure != nil {
+		configure(disp)
+	}
 
 	if launched, reason := disp.DispatchManual(ctx, rc, iss, false, map[int]bool{}); !launched {
 		t.Fatalf("expected manual worker launched, got reason=%q", reason)
@@ -439,5 +449,61 @@ func TestCommandExecutor_MergeHoldAndRequeue(t *testing.T) {
 	pr, _ = st.GetPullRequest(ctx, proj, 30)
 	if pr.FSMState != "merged" || len(br.mergedPRs) != 1 || len(br.reaped) != 1 || len(br.deployed) != 1 {
 		t.Fatalf("expected merged + reaped + dev deploy, got pr=%+v bridge=%+v", pr, br)
+	}
+}
+
+// #1332: a rejected push must not look like success. The issue stays blocked (the
+// state other failed runs use), no PR is opened, and a push.failed event says why
+// without the token or the push URL.
+func TestDispatcher_FailedPushBlocksIssueAndRecordsEvent(t *testing.T) {
+	ctx := context.Background()
+	missing := filepath.Join(t.TempDir(), "no-such-remote.git")
+	st, gh, rc := runWorkerWithDispatcher(t, func(*testing.T, string, string) {}, func(d *Dispatcher) {
+		d.SkipPush = false
+		// The token is embedded on purpose: git's error text echoes the URL.
+		d.PushURL = func(_, tok string) string { return missing + "-" + tok }
+	})
+
+	iss, err := st.GetIssue(ctx, rc.Repo, 11)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if iss.State != "blocked" {
+		t.Fatalf("issue state = %q after a failed push, want blocked", iss.State)
+	}
+	if iss.RetryCount != 1 {
+		t.Fatalf("retry count = %d, want 1", iss.RetryCount)
+	}
+	if len(gh.createdPRs) != 0 {
+		t.Fatalf("no PR may open after a failed push, got %v", gh.createdPRs)
+	}
+	ev, err := st.LatestIssueEvent(ctx, rc.Repo, eventPushFailed, 11)
+	if err != nil || ev == nil {
+		t.Fatalf("expected a %s event, got (%v, %v)", eventPushFailed, ev, err)
+	}
+	if strings.Contains(ev.PayloadJSON, "ghs_test") || strings.Contains(ev.PayloadJSON, missing) {
+		t.Fatalf("event leaks the token or push URL: %s", ev.PayloadJSON)
+	}
+	if !strings.Contains(ev.PayloadJSON, "not on GitHub") {
+		t.Fatalf("event lacks the reason: %s", ev.PayloadJSON)
+	}
+}
+
+func TestRecordPushFailed_NonFastForwardNamesRetryCause(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "swarm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	recordPushFailed(ctx, st, "o/r", 5, "fix/issue-5-abc", " ! [rejected] x -> fix/issue-5-abc (non-fast-forward)")
+	ev, err := st.LatestIssueEvent(ctx, "o/r", eventPushFailed, 5)
+	if err != nil || ev == nil {
+		t.Fatalf("event missing: %v", err)
+	}
+	for _, want := range []string{"workflows", "does not force-push"} {
+		if !strings.Contains(ev.PayloadJSON, want) {
+			t.Fatalf("event lacks %q: %s", want, ev.PayloadJSON)
+		}
 	}
 }

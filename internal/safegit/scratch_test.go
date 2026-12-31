@@ -122,3 +122,18 @@ func TestScratchIgnoresHostileSharedConfig(t *testing.T) {
 		t.Fatalf("scratch calls ran programs from the shared config: %v", got)
 	}
 }
+
+// A worker can write objects/info/commit-graph into the shared objects folder, and git
+// trusts its parent links. Every call must switch the graph (and multi-pack-index) off.
+func TestScratchCallsDisableCommitGraph(t *testing.T) {
+	s := &Scratch{Dir: t.TempDir()}
+	args := strings.Join(s.Command(context.Background(), "merge-base", "a", "b").Args, " ")
+	for _, want := range []string{"-c core.commitGraph=false", "-c core.multiPackIndex=false"} {
+		if !strings.Contains(args, want) {
+			t.Fatalf("scratch command lacks %q: %s", want, args)
+		}
+	}
+	if got := strings.Join(Command(context.Background(), "status").Args, " "); !strings.Contains(got, "core.commitGraph=false") {
+		t.Fatalf("plain Command lacks core.commitGraph=false: %s", got)
+	}
+}

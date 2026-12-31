@@ -55,6 +55,9 @@ type Dispatcher struct {
 	// aborts the launch (issue #1310). Manual runs ask it before admission so the caller
 	// hears the refusal; background launches ask it once per real launch, in the worker.
 	ConfirmOpen func(ctx context.Context, rc *config.RepoConfig, iss store.Issue) (bool, error)
+	// PushURL builds the remote to push to; nil means GitHub over https with the token.
+	// Tests point it at a local bare repository.
+	PushURL func(repo, token string) string
 
 	mu           sync.Mutex
 	activeWeight float64
@@ -539,12 +542,26 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 		pushOK := true
 		if !d.SkipPush && tok != "" {
 			pushURL := fmt.Sprintf("https://x-access-token:%s@github.com/%s.git", tok, rc.Repo)
+			if d.PushURL != nil {
+				pushURL = d.PushURL(rc.Repo, tok)
+			}
 			if out, err := sc.Push(ctx, pushURL, pushSHA, branch); err != nil {
 				pushOK = false
-				// Never log pushURL/token.
-				safeOut := strings.ReplaceAll(string(out), tok, "<redacted>")
+				// Never log or store pushURL/token.
+				safeOut := redactSecrets(string(out), pushURL, tok)
 				log.Printf("[%s] git push failed: %v: %s", key, err, strings.TrimSpace(safeOut))
+				recordPushFailed(ctx, d.Store, rc.Repo, iss.Number, branch, safeOut)
 			}
+		}
+		if !pushOK {
+			// A rejected push must not look like success: the new work is not on GitHub.
+			// Leave the issue blocked, like any other failed run, so the operator sees it.
+			runRow.Status = "failed"
+			iss.State = "blocked"
+			iss.RetryCount++
+			_ = d.Store.FinishRun(ctx, runRow)
+			_ = d.Store.UpsertIssue(ctx, iss)
+			return
 		}
 		if pushOK {
 			prTitle := fmt.Sprintf("%s (#%d)", iss.Title, iss.Number)
