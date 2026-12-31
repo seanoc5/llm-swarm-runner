@@ -57,6 +57,12 @@ ARG UV_VERSION=0.11.8
 # workers talk to (both hosts run 18): pg_dump/pg_restore refuse a newer server
 # ("server version mismatch"), and Ubuntu noble's own postgresql-client is 16.
 ARG PG_CLIENT_MAJOR=18
+# Go toolchain (#1356). GO_VERSION must equal the `go` line in go.mod;
+# tests/test-dockerfile-go-version.sh fails when they drift. GO_SHA256 is the
+# published checksum of go${GO_VERSION}.linux-amd64.tar.gz
+# (curl -s 'https://go.dev/dl/?mode=json&include=all' | jq). Bump both together.
+ARG GO_VERSION=1.27.5
+ARG GO_SHA256=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
 
 # buildpack-deps:noble already provides:
 #   build-essential, curl, wget, git, ca-certificates, gnupg, and a large set of dev libs.
@@ -196,6 +202,27 @@ ENV CHROME_BIN=/usr/bin/google-chrome
 ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/google-chrome
 ENV PUPPETEER_SKIP_DOWNLOAD=true
 
+# Go (#1356), in its own layer so a version bump rebuilds only this step.
+# Workers that change swarmd (cmd/, internal/) must be able to run
+# `go vet ./... && go test -race ./...`. The race detector needs cgo, hence the
+# gcc assertion (build-essential comes from buildpack-deps). PATH is set twice:
+# ENV covers a plain `bash -c`; /etc/profile.d covers a login shell, because
+# Ubuntu's /etc/profile resets PATH before sourcing profile.d.
+RUN curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" -o /tmp/go.tar.gz \
+    && printf '%s  %s\n' "$GO_SHA256" /tmp/go.tar.gz | sha256sum -c - \
+    && tar -xzf /tmp/go.tar.gz -C /usr/local \
+    && rm /tmp/go.tar.gz \
+    && printf '%s\n' 'case ":$PATH:" in *:/usr/local/go/bin:*) ;; *) export PATH="/usr/local/go/bin:$PATH" ;; esac' \
+         > /etc/profile.d/go.sh \
+    && command -v gcc >/dev/null && gcc --version \
+    && /usr/local/go/bin/go version
+ENV PATH="/usr/local/go/bin:${PATH}"
+# Per-container, sandbox-owned module/build caches (created below); never the
+# host's caches. CGO_ENABLED is explicit so `-race` cannot silently lose cgo.
+ENV GOPATH=/home/sandbox/go
+ENV GOCACHE=/home/sandbox/.cache/go-build
+ENV CGO_ENABLED=1
+
 # Create non-root user matching host UID
 ARG HOST_UID=1000
 ARG HOST_GID=1000
@@ -224,7 +251,7 @@ ENV PATH="/home/sandbox/.npm-global/bin:/home/sandbox/.local/bin:${PATH}"
 # into it, and a missing parent is created root-owned by Docker at container
 # start, leaving ~/.gradle unwritable so ./gradlew cannot cache or unpack.
 RUN mkdir -p /home/sandbox/.npm /home/sandbox/.cache/pip /home/sandbox/.cache/uv /home/sandbox/.config/gh \
-        /home/sandbox/.gradle/init.d \
+        /home/sandbox/.gradle/init.d /home/sandbox/go /home/sandbox/.cache/go-build \
     && chown -R sandbox:sandbox /home/sandbox
 
 # Add aliases for LLM CLIs
