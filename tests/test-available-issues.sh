@@ -109,5 +109,37 @@ else
     bad "7. OWNER_LABELS and EXTRA_STOP_LABELS default combine" "rc=$rc calls: $(cat "$TMP/calls.txt" 2>/dev/null)"
 fi
 
+# ── 8-10. #1343: --search refused → plain-list fallback, same result ──
+FB="$TMP/fb"; mkdir -p "$FB"
+cat > "$FB/gh" <<'EOF2'
+#!/usr/bin/env bash
+if [ "$1" = "api" ] && [ "$2" = "user" ]; then echo me; exit 0; fi
+case "$*" in *--search*|*--label*|*--assignee*)
+    echo "GraphQL: API rate limit already exceeded" >&2; exit 1;; esac
+[ -n "${FB_FAIL:-}" ] && exit 1
+cat <<'J'
+[{"number":1,"title":"free","assignees":[],"labels":[]},
+ {"number":2,"title":"mine","assignees":[{"login":"me"}],"labels":[{"name":"bug"}]},
+ {"number":3,"title":"theirs","assignees":[{"login":"bob"}],"labels":[]},
+ {"number":4,"title":"blocked","assignees":[],"labels":[{"name":"blocked"}]},
+ {"number":5,"title":"demo","assignees":[],"labels":[{"name":"demo"}]},
+ {"number":6,"title":"owned","assignees":[],"labels":[{"name":"sean-owns"}]}]
+J
+EOF2
+chmod +x "$FB/gh"
+fb() { env -i PATH="$FB:/usr/bin:/bin" "$@" bash "$SCRIPT" 2>/dev/null; }
+nums() { jq -c '[.[].number]'; }
+
+got="$(fb OWNER_LABELS=sean-owns | nums)"
+[ "$got" = "[1,2]" ] && ok "8. search refused: fallback keeps me+unassigned, drops stop/owner/demo" \
+    || bad "8. fallback default scope" "got=$got"
+
+got="$(fb INCLUDE_ASSIGNED_TO_OTHERS=1 | nums)"
+[ "$got" = "[1,2,3,6]" ] && ok "9. search refused + INCLUDE_ASSIGNED_TO_OTHERS=1: others' issues kept" \
+    || bad "9. fallback include-others" "got=$got"
+
+fb FB_FAIL=1 >/dev/null; rc=$?
+[ "$rc" != 0 ] && ok "10. fallback also fails: non-zero exit kept" || bad "10. fallback failure exit" "rc=$rc"
+
 echo; echo "  $PASS passed, $FAIL failed"; echo
 [ "$FAIL" -eq 0 ]

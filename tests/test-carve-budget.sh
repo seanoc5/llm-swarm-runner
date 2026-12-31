@@ -49,5 +49,23 @@ run 0 CARVE_MAX_PER_DAY=6 GH_FAIL=1
 grep -q -- "--label swarm-carved" "$TMP/calls" && grep -q "created:>=$(date -u +%Y-%m-%d)" "$TMP/calls" \
     && ok "queries swarm-carved issues created today" || bad "query shape" "$(cat "$TMP/calls")"
 
+# ── #1343: --search/--label refused → plain-list fallback ──
+mkdir -p "$TMP/fb"
+cat > "$TMP/fb/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in *--search*|*--label*) echo "API rate limit already exceeded" >&2; exit 1;; esac
+[ -n "${GH_FAIL:-}" ] && exit 1
+T="$(date -u +%Y-%m-%d)"
+echo "[{\"number\":1,\"labels\":[{\"name\":\"swarm-carved\"}],\"createdAt\":\"${T}T01:00:00Z\"},
+ {\"number\":2,\"labels\":[{\"name\":\"swarm-carved\"}],\"createdAt\":\"2020-01-01T00:00:00Z\"},
+ {\"number\":3,\"labels\":[{\"name\":\"bug\"}],\"createdAt\":\"${T}T02:00:00Z\"},
+ {\"number\":4,\"labels\":[{\"name\":\"swarm-carved\"}],\"createdAt\":\"${T}T03:00:00Z\"}]"
+STUB
+chmod +x "$TMP/fb/gh"
+OUT="$(env PATH="$TMP/fb:$PATH" CARVE_MAX_PER_DAY=6 bash "$SCRIPT" 2>/dev/null)"; RC=$?
+{ [ "$RC" = 0 ] && [[ "$OUT" == *"used=2 cap=6 remaining=4"* ]]; } && ok "search refused: fallback counts used=2" || bad "fallback count" "rc=$RC out=$OUT"
+OUT="$(env PATH="$TMP/fb:$PATH" CARVE_MAX_PER_DAY=6 GH_FAIL=1 bash "$SCRIPT" 2>/dev/null)"; RC=$?
+[ "$RC" != 0 ] && [[ "$OUT" != *remaining* ]] && ok "fallback also fails: non-zero, no budget" || bad "fallback failure" "rc=$RC out=$OUT"
+
 echo "carve-budget: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
