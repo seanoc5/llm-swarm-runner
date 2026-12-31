@@ -434,13 +434,83 @@ func (c *Client) IssueIsOpen(ctx context.Context, owner, repo string, number int
 	if resp.StatusCode != http.StatusOK {
 		return false, fmt.Errorf("ghsync: issue %s#%d HTTP %d: %s", slug, number, resp.StatusCode, strings.TrimSpace(string(body)))
 	}
+	// The answer may come from another repo: a transferred issue answers 301 to the new
+	// repo, and so does every issue when the configured repo itself was renamed or moved.
+	// Tell the two apart by asking whether the configured repo now resolves to that repo.
+	// GitHub's redirects point at numeric-id URLs (/repositories/<id>/issues/N) that carry
+	// no owner/name, so the body's repository_url is the source of truth and the redirect
+	// path is only a fallback.
+	redirected := resp.Request != nil && resp.Request.URL != nil &&
+		!strings.EqualFold(resp.Request.URL.Path, req.URL.Path)
 	var out struct {
-		State string `json:"state"`
+		State         string `json:"state"`
+		RepositoryURL string `json:"repository_url"`
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
 		return false, fmt.Errorf("ghsync: decode issue %s#%d: %w", slug, number, err)
 	}
+	answeredBy := repoSlugFromPath(out.RepositoryURL)
+	if answeredBy == "" && redirected {
+		answeredBy = repoSlugFromPath(resp.Request.URL.Path)
+		if answeredBy == "" {
+			return false, fmt.Errorf("ghsync: issue %s#%d redirected to %q with no repository_url naming the repo", slug, number, resp.Request.URL.Path)
+		}
+	}
+	if answeredBy != "" && !strings.EqualFold(answeredBy, slug) {
+		same, err := c.repoResolvesTo(ctx, tok, slug, answeredBy)
+		if err != nil {
+			return false, fmt.Errorf("ghsync: issue %s#%d answered by %s, cannot tell rename from transfer: %w", slug, number, answeredBy, err)
+		}
+		if !same {
+			return false, nil // really transferred: not open here
+		}
+	}
 	return strings.EqualFold(out.State, "open"), nil
+}
+
+// repoSlugFromPath extracts "owner/repo" from a REST path like /repos/owner/repo/issues/N
+// (an optional proxy prefix before /repos is tolerated). It returns "" when absent.
+func repoSlugFromPath(path string) string {
+	i := strings.Index(path, "/repos/")
+	if i < 0 {
+		return ""
+	}
+	parts := strings.Split(strings.Trim(path[i+len("/repos/"):], "/"), "/")
+	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
+		return ""
+	}
+	return parts[0] + "/" + parts[1]
+}
+
+// repoResolvesTo reports whether GET /repos/<slug> (following redirects) lands on the repo
+// named want, i.e. slug is a renamed or moved name for it. Any failure is an error.
+func (c *Client) repoResolvesTo(ctx context.Context, tok, slug, want string) (bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.restBaseURL+"/repos/"+slug, nil)
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("repo %s HTTP %d: %s", slug, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var repo struct {
+		FullName string `json:"full_name"`
+	}
+	if err := json.Unmarshal(body, &repo); err != nil {
+		return false, fmt.Errorf("decode repo %s: %w", slug, err)
+	}
+	if repo.FullName == "" {
+		return false, fmt.Errorf("repo %s: no full_name in answer", slug)
+	}
+	return strings.EqualFold(repo.FullName, want), nil
 }
 
 // FetchCheckRuns queries per-check commit status via REST with conditional ETag.
