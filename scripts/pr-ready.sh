@@ -424,6 +424,8 @@ refuse() {
             [ "${CI_ALL_SKIPPED_HIDDEN:-}" = "fail" ] && text="CI FAILED on ${sha:0:7}: an earlier real run failed, and a later run with every check skipped hides it (checked $ts). Fix the failing CI and push; do not just wait."
             next="coordinator (watcher, automatic) — re-runs pr-ready.sh $PR; this refusal takes the PR out of draft, which starts the ready_for_review run where the workflow has one, and if no run appears the coordinator re-triggers it — waiting on a real CI run on ${sha:0:7}"
         fi
+        [ "$reason" = "ci-pending" ] && [ "${CI_ALL_SKIPPED_HIDDEN:-}" = "fail" ] \
+            && next="$who — fix the failed CI run hidden behind the skipped run, push, re-run pr-ready.sh $PR — waiting on nothing"
         [ "$HELD" = "1" ] && next="coordinator — whatever the ⛔ COORDINATOR HOLD banner's Next line says (a held PR is the coordinator's) — waiting on that banner's trigger"
         write_body "$(printf '<!-- SWARM_DRAFT_REASON: %s sha=%s -->\n> ⏳ **Held (label %s):** %s\n> **Next:** %s\n%s\n%s' \
             "$reason" "$sha" "$lbl" "$text" "$next" "$DRAFT_REASON_CLOSE" "$(body_without_reason)")"
@@ -845,7 +847,7 @@ case "$CHECKS_RC" in
                 echo "$CHECKS_OUT" >&2
                 echo "          Re-trigger CI (gh pr ready $PR --undo && gh pr ready $PR, or push), then re-run pr-ready.sh." >&2
                 if [ "$CI_ALL_SKIPPED_HIDDEN" = "fail" ]; then
-                    echo "          An earlier run on this commit FAILED: fix CI and push (find it via 'gh run list --commit ${SKIP_SHA:0:7}'); do not just post ci-handoff and end." >&2
+                    echo "          An earlier run on this commit FAILED: fix CI and push (find it via 'gh run list --commit $SKIP_SHA'); do not just post ci-handoff and end." >&2
                 else
                     echo "          Workers: post the ci-handoff fyi and end; the coordinator readies once CI is green." >&2
                 fi
