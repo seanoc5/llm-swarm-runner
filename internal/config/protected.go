@@ -47,7 +47,10 @@ func ValidateProtectedPattern(pat string) error {
 	return nil
 }
 
-// MatchProtectedPath reports whether the repo-relative file path matches pat.
+// MatchProtectedPath reports whether the repo-relative file path is protected by pat.
+// A pattern also protects everything below what it matches: "infra" covers "infra"
+// and "infra/**", "ops/*" covers "ops/a" and "ops/a/b" (over-protecting is the safe
+// side, and a folder written without a trailing "/" must not silently do nothing).
 // The pattern must be valid (see ValidateProtectedPattern); an invalid one never matches.
 func MatchProtectedPath(pat, file string) bool {
 	if ValidateProtectedPattern(pat) != nil {
@@ -56,6 +59,8 @@ func MatchProtectedPath(pat, file string) bool {
 	pat = NormalizeRepoPath(pat)
 	if strings.HasSuffix(pat, "/") {
 		pat += "**"
+	} else if !strings.HasSuffix(pat, "/**") && pat != "**" {
+		pat += "/**"
 	}
 	return matchSegments(strings.Split(pat, "/"), strings.Split(NormalizeRepoPath(file), "/"))
 }

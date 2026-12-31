@@ -29,6 +29,14 @@ func TestMatchProtectedPath(t *testing.T) {
 		{"src/*.go", "src/sub/a.go", false},
 		{"infra/", "infra/a.tf", true},
 		{"./infra/**", "infra/a.tf", true},
+		{"infra", "infra", true},
+		{"infra", "infra/main.tf", true},
+		{"infra", "infra/a/b.tf", true},
+		{"infra", "infrastructure/x", false},
+		{"infra", "docs/infra/x", false},
+		{"ops/*", "ops/a", true},
+		{"ops/*", "ops/a/b", true},
+		{"ops/*", "ops", false},
 	}
 	for _, c := range cases {
 		if got := MatchProtectedPath(c.pat, c.file); got != c.want {
