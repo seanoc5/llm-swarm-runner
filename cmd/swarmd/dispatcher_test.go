@@ -278,3 +278,111 @@ func TestCommandExecutor_MergeHoldAndRequeue(t *testing.T) {
 		t.Fatalf("expected merged + reaped + dev deploy, got pr=%+v bridge=%+v", pr, br)
 	}
 }
+
+type namedStubDriver struct {
+	name string
+	fn   func(ctx context.Context, spec driver.RunSpec) driver.RunResult
+}
+
+func (s *namedStubDriver) Name() string { return s.name }
+func (s *namedStubDriver) Run(ctx context.Context, spec driver.RunSpec, _ func(driver.StreamEvent)) driver.RunResult {
+	return s.fn(ctx, spec)
+}
+
+func TestDispatcher_RoutesAgyDriverAndStagesHostOAuth(t *testing.T) {
+	ctx := context.Background()
+	repo := initGitRepo(t)
+	tmp := t.TempDir()
+	fakeHome := filepath.Join(tmp, "home")
+	agyDir := filepath.Join(fakeHome, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(agyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tokFile := filepath.Join(agyDir, "antigravity-oauth-token")
+	jetskiFile := filepath.Join(agyDir, "jetski_state.pbtxt")
+	_ = os.WriteFile(tokFile, []byte("oauth-token-fixture"), 0o600)
+	_ = os.WriteFile(jetskiFile, []byte("jetski-fixture"), 0o600)
+
+	st, err := store.Open(filepath.Join(tmp, "swarm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	rc := &config.RepoConfig{
+		Repo:           "seanoc5/demo-agy",
+		LocalPath:      repo,
+		DefaultBranch:  "main",
+		Driver:         config.DriverAgy,
+		Model:          "gemini-4-neon-high",
+		ResourceWeight: 1.0,
+		MaxWorkers:     1,
+		Sandbox:        config.SandboxConfig{Profile: config.SandboxNoDooD, Image: "llm-swarm-runner:latest", CPUs: 2, Memory: "4g"},
+		Verify:         config.VerifyConfig{Cmd: "true", TimeoutSecs: 10},
+		Queue:          config.QueueConfig{OwnerLabels: []string{"swarmd"}, UnattendedOAuth: true, MaxUnattendedOAuth: 1},
+		Governance:     config.GovernanceConfig{RiskFloor: config.RiskFloorConfig{MaxLines: 300}},
+	}
+	_ = st.UpsertProject(ctx, store.Project{ID: rc.Repo, LocalPath: repo, ConfigSHA: "c1"})
+	iss := store.Issue{ProjectID: rc.Repo, Number: 12, State: "eligible", Title: "Use agy", Labels: []string{"swarmd"}}
+	_ = st.UpsertIssue(ctx, iss)
+
+	claudeCalled := false
+	var gotSpec driver.RunSpec
+	claudeDrv := &namedStubDriver{
+		name: "claude",
+		fn: func(_ context.Context, _ driver.RunSpec) driver.RunResult {
+			claudeCalled = true
+			return driver.RunResult{ExitCode: 1}
+		},
+	}
+	agyDrv := &namedStubDriver{
+		name: "agy",
+		fn: func(_ context.Context, spec driver.RunSpec) driver.RunResult {
+			gotSpec = spec
+			_ = os.MkdirAll(filepath.Join(spec.WorktreePath, ".swarm"), 0o755)
+			resJSON := `{"schema_version":1,"outcome":"blocked","risk_claimed":"low","technical_summary":"done"}`
+			_ = os.WriteFile(filepath.Join(spec.WorktreePath, ".swarm", "result.json"), []byte(resJSON), 0o644)
+			return driver.RunResult{ExitCode: 0, SessionID: "agy-conv-12", TokensIn: 500, TokensOut: 50}
+		},
+	}
+
+	sched := &fsm.Scheduler{
+		Cfg:   config.AdmissionConfig{MaxWeight: 4.0},
+		Probe: func() (fsm.HostMetrics, error) { return fsm.HostMetrics{Load1: 1, MemAvailMB: 32000, NumCPU: 16}, nil },
+	}
+	disp := NewDispatcher(st, sched, claudeDrv, stubToken{}, &stubGHOps{}, filepath.Join(tmp, "wt"), filepath.Join(tmp, "logs"), "prompt")
+	disp.Drivers = map[config.DriverName]driver.Driver{
+		config.DriverClaude: claudeDrv,
+		config.DriverAgy:    agyDrv,
+	}
+	disp.HomeDir = fakeHome
+	disp.APIKey = "sk-ant-should-not-leak"
+	disp.VerifyRunner = func(_ context.Context, _, _ string) (string, error) { return "ok", nil }
+	disp.SkipPush = true
+
+	launched, reason := disp.TryDispatch(ctx, rc, iss, false, map[int]bool{})
+	if !launched {
+		t.Fatalf("expected agy unattended OAuth launch, got reason=%q", reason)
+	}
+	disp.Wait()
+
+	if claudeCalled {
+		t.Fatal("claude driver was called for a driver: agy repo")
+	}
+	if gotSpec.AgyOAuthTokenPath != tokFile {
+		t.Errorf("AgyOAuthTokenPath = %q, want %q", gotSpec.AgyOAuthTokenPath, tokFile)
+	}
+	if gotSpec.AgyJetskiStatePath != jetskiFile {
+		t.Errorf("AgyJetskiStatePath = %q, want %q", gotSpec.AgyJetskiStatePath, jetskiFile)
+	}
+	if gotSpec.AnthropicAPIKey != "" || gotSpec.ClaudeDir != "" || gotSpec.ClaudeStateFile != "" {
+		t.Errorf("Claude credentials leaked into agy RunSpec: %+v", gotSpec)
+	}
+	run, err := st.LatestRunForIssue(ctx, rc.Repo, 12)
+	if err != nil {
+		t.Fatalf("LatestRunForIssue: %v", err)
+	}
+	if run.Driver != "agy" || run.SessionID != "agy-conv-12" {
+		t.Errorf("recorded run = %+v, want driver=agy session=agy-conv-12", run)
+	}
+}

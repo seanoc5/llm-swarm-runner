@@ -141,6 +141,7 @@ func TestBuildDockerRunArgs_EverySetVariableIsReserved(t *testing.T) {
 	spec := extraSpec(t)
 	spec.GitHubToken = "ghs_scoped"
 	spec.AnthropicAPIKey = "sk-test"
+	spec.AgyOAuthTokenPath = "/home/sean/.gemini/antigravity-cli/antigravity-oauth-token"
 	spec.BotLogin = "bot[bot]"
 	args, err := BuildDockerRunArgs(spec)
 	if err != nil {
@@ -169,6 +170,7 @@ func TestBuildDockerRunArgs_EverySetVariableIsReserved(t *testing.T) {
 
 func TestBuildDockerRunArgs_PassEnvRefusesCredentialNames(t *testing.T) {
 	for _, n := range []string{"GH_TOKEN", "GITHUB_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN",
+		"GEMINI_API_KEY", "AGY_USE_API_KEY", "SANDBOX_PROJECT_DIR",
 		"GIT_ASKPASS", "DOCKER_HOST", "SSH_AUTH_SOCK", "LD_PRELOAD", "PATH", "HOME", "path"} {
 		spec := extraSpec(t)
 		spec.PassEnv = []string{n}
@@ -199,5 +201,41 @@ func TestBuildDockerRunArgs_ExtraMountRefusesSwarmdOwnFiles(t *testing.T) {
 	spec.ProtectedPaths = []string{filepath.Join(dir, "swarm.db")}
 	if _, err := BuildDockerRunArgs(spec); err == nil {
 		t.Error("mount containing swarmd's state database must be refused")
+	}
+}
+
+func TestBuildDockerRunArgs_AgyOAuthStaging(t *testing.T) {
+	spec := ContainerSpec{
+		Name:               "swarm-agy-1",
+		Profile:            config.SandboxNoDooD,
+		Image:              "llm-swarm-runner:latest",
+		WorktreePath:       "/mnt/wt/issue-42",
+		AgyBinaryPath:      "/home/sean/.local/bin/agy",
+		AgyOAuthTokenPath:  "/home/sean/.gemini/antigravity-cli/antigravity-oauth-token",
+		AgyJetskiStatePath: "/home/sean/.gemini/antigravity-cli/jetski_state.pbtxt",
+		AgyEntrypointPath:  "/opt/work/llm-swarm-runner/entrypoint.sh",
+		Command:            []string{"agy", "--no-server", "--print", "hi"},
+	}
+	args, err := BuildDockerRunArgs(spec)
+	if err != nil {
+		t.Fatalf("BuildDockerRunArgs failed: %v", err)
+	}
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"type=tmpfs,destination=/home/sandbox/.gemini,tmpfs-mode=1777",
+		"/home/sean/.gemini/antigravity-cli/antigravity-oauth-token:/run/agy-oauth-token:ro",
+		"/home/sean/.gemini/antigravity-cli/jetski_state.pbtxt:/run/agy-jetski-state:ro",
+		"/home/sean/.local/bin/agy:/usr/local/bin/agy:ro",
+		"/opt/work/llm-swarm-runner/entrypoint.sh:/usr/local/bin/entrypoint.sh:ro",
+		"SANDBOX_PROJECT_DIR=/mnt/wt/issue-42",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing expected agy mount/env %q in %s", want, joined)
+		}
+	}
+	for _, forbid := range []string{"GEMINI_API_KEY", "ANTHROPIC_API_KEY", "/home/sandbox/.claude"} {
+		if strings.Contains(joined, forbid) {
+			t.Errorf("unexpected credential %q in agy docker args: %s", forbid, joined)
+		}
 	}
 }

@@ -643,7 +643,7 @@ func ValidateExtraMounts(mounts []ExtraMount, protected []string) []string {
 // credentialDirs are home-relative folders that hold credentials or runtime auth.
 var credentialDirs = []string{
 	".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config/gcloud",
-	".config/gh", ".config/swarm", ".claude", ".npmrc", ".netrc", ".git-credentials",
+	".config/gh", ".config/swarm", ".claude", ".gemini", ".npmrc", ".netrc", ".git-credentials",
 	".local/share/keyrings", ".password-store",
 	".claude.json", ".pgpass", ".config/rclone",
 }

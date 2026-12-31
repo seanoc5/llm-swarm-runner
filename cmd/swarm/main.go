@@ -235,7 +235,11 @@ func cmdResume(ctx context.Context, client *control.Client, args []string) error
 	if info.SessionID == "" {
 		return fmt.Errorf("no session_id recorded for %s#%d", proj, issue)
 	}
-	cmd := exec.CommandContext(ctx, "claude", "--resume", info.SessionID)
+	bin := "claude"
+	if info.Driver == "agy" {
+		bin = "agy"
+	}
+	cmd := exec.CommandContext(ctx, bin, "--resume", info.SessionID)
 	if info.WorktreePath != "" {
 		cmd.Dir = info.WorktreePath
 	}

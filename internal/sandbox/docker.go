@@ -23,10 +23,14 @@ type ContainerSpec struct {
 	WorktreePath    string
 	GitCommonDir    string // main repo .git dir; mounted :ro for lockdown (#504)
 	GitWorktreeDir  string // .git/worktrees/<name>; mounted :rw for commits
-	ClaudeDir       string // host ~/.claude -> /home/sandbox/.claude:rw
-	ClaudeHooksDir  string // host ~/.claude/hooks -> host path :ro (#837)
-	ClaudeStateFile string // per-container isolated .claude.json -> /home/sandbox/.claude.json:rw (#286)
-	NpmGlobalDir    string // host ~/.npm-global -> /home/sandbox/.npm-global:ro (#742, claude binary)
+	ClaudeDir          string // host ~/.claude -> /home/sandbox/.claude:rw
+	ClaudeHooksDir     string // host ~/.claude/hooks -> host path :ro (#837)
+	ClaudeStateFile    string // per-container isolated .claude.json -> /home/sandbox/.claude.json:rw (#286)
+	NpmGlobalDir       string // host ~/.npm-global -> /home/sandbox/.npm-global:ro (#742, claude binary)
+	AgyBinaryPath      string // host `agy` binary -> /usr/local/bin/agy:ro
+	AgyOAuthTokenPath  string // host ~/.gemini/antigravity-cli/antigravity-oauth-token -> /run/agy-oauth-token:ro
+	AgyJetskiStatePath string // optional host ~/.gemini/antigravity-cli/jetski_state.pbtxt -> /run/agy-jetski-state:ro
+	AgyEntrypointPath  string // optional host entrypoint.sh -> /usr/local/bin/entrypoint.sh:ro
 	CPUs            int
 	Memory          string
 	GitHubToken     string // short-lived single-repo App token (never host GH_TOKEN)
@@ -122,6 +126,26 @@ func BuildDockerRunArgs(spec ContainerSpec) ([]string, error) {
 		args = append(args, "-v", spec.NpmGlobalDir+":/home/sandbox/.npm-global:ro")
 	}
 
+	// Antigravity (agy) OAuth runtime & staged token mounts.
+	// The token is mounted read-only at /run/agy-oauth-token and copied by entrypoint.sh
+	// into a fresh per-container /home/sandbox/.gemini tmpfs so parallel workers never
+	// race writing the host token file and never see ~/.gemini/.env (GEMINI_API_KEY).
+	if spec.AgyOAuthTokenPath != "" {
+		args = append(args,
+			"--mount", "type=tmpfs,destination=/home/sandbox/.gemini,tmpfs-mode=1777",
+			"-v", spec.AgyOAuthTokenPath+":/run/agy-oauth-token:ro",
+		)
+		if spec.AgyJetskiStatePath != "" {
+			args = append(args, "-v", spec.AgyJetskiStatePath+":/run/agy-jetski-state:ro")
+		}
+		if spec.AgyBinaryPath != "" {
+			args = append(args, "-v", spec.AgyBinaryPath+":/usr/local/bin/agy:ro")
+		}
+		if spec.AgyEntrypointPath != "" {
+			args = append(args, "-v", spec.AgyEntrypointPath+":/usr/local/bin/entrypoint.sh:ro")
+		}
+	}
+
 	// Operator-declared extra mounts (#1311). Re-checked here as defense in depth so a
 	// caller that skipped config validation still cannot hand out the Docker socket.
 	if errs := config.ValidateExtraMounts(spec.ExtraMounts, spec.ProtectedPaths); len(errs) > 0 {
@@ -156,6 +180,9 @@ func BuildDockerRunArgs(spec ContainerSpec) ([]string, error) {
 			"-e", "GIT_CONFIG_KEY_3=user.email",
 			"-e", "GIT_CONFIG_VALUE_3="+botName+"@users.noreply.github.com",
 		)
+	}
+	if spec.AgyOAuthTokenPath != "" {
+		args = append(args, "-e", "SANDBOX_PROJECT_DIR="+spec.WorktreePath)
 	}
 	if spec.AnthropicAPIKey != "" {
 		args = append(args, "-e", "ANTHROPIC_API_KEY="+spec.AnthropicAPIKey)

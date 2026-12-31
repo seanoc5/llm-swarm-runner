@@ -19,10 +19,15 @@ func BuildUnattendedStatus(authMode string, apiKeySet, dispatch, githubApp bool,
 	any := false
 	for _, rc := range repos {
 		route := "off"
+		isAgy := rc.Driver == config.DriverAgy
 		switch {
 		case !validMode:
 		case authMode == "oauth":
 			route = "subscription (host-wide, no per-repo cap)"
+		case isAgy:
+			if authMode == "hybrid" && rc.Queue.UnattendedOAuth {
+				route = fmt.Sprintf("subscription (cap %d)", rc.Queue.EffectiveMaxUnattendedOAuth())
+			}
 		case apiKeySet:
 			route = "api_key"
 		case authMode == "hybrid" && rc.Queue.UnattendedOAuth:

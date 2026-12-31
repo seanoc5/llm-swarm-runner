@@ -88,6 +88,7 @@ type SyncTrigger func(projectID string) bool
 type RunInspect struct {
 	ProjectID     string `json:"project_id"`
 	IssueNumber   int    `json:"issue_number"`
+	Driver        string `json:"driver,omitempty"`
 	WorktreePath  string `json:"worktree_path"`
 	ContainerID   string `json:"container_id"`
 	SessionID     string `json:"session_id"`
@@ -511,6 +512,7 @@ func (s *Server) lookupRunInfo(ctx context.Context, project string, issueNum int
 		info.ContainerID = iss.ContainerID
 	}
 	if run, err := s.Store.LatestRunForIssue(ctx, projectID, issueNum); err == nil {
+		info.Driver = run.Driver
 		info.SessionID = run.SessionID
 		info.StreamLogPath = run.StreamLogPath
 		info.Status = run.Status

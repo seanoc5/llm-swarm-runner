@@ -38,10 +38,13 @@ type Dispatcher struct {
 	Store              *store.Store
 	Scheduler          *fsm.Scheduler
 	Driver             driver.Driver
+	Drivers            map[config.DriverName]driver.Driver // per-driver registry (claude, agy); falls back to Driver when nil
 	Tokens             ghapp.TokenProvider
 	GitHub             IssueGitHubOps
 	WorktreeRoot       string
 	LogDir             string
+	RunnerRoot         string
+	HomeDir            string // optional override for host home dir (defaults to os.UserHomeDir)
 	PromptTemplate     string
 	BotLogin           string
 	AuthMode           string           // hybrid (default) | api | oauth
@@ -172,6 +175,23 @@ func (d *Dispatcher) DispatchManual(
 	return d.dispatch(ctx, rc, iss, paused, closedIssues, true)
 }
 
+func (d *Dispatcher) driverFor(rc *config.RepoConfig) (driver.Driver, error) {
+	name := config.DriverClaude
+	if rc != nil && rc.Driver != "" {
+		name = rc.Driver
+	}
+	if len(d.Drivers) > 0 {
+		if drv, ok := d.Drivers[name]; ok && drv != nil {
+			return drv, nil
+		}
+		return nil, fmt.Errorf("no driver registered for %q", name)
+	}
+	if d.Driver != nil {
+		return d.Driver, nil
+	}
+	return nil, fmt.Errorf("no driver configured for %q", name)
+}
+
 func (d *Dispatcher) resolveAuthLocked(rc *config.RepoConfig, manual bool) (apiKey string, usesOAuth bool, ok bool, reason string) {
 	mode := d.AuthMode
 	if mode == "" {
@@ -181,15 +201,38 @@ func (d *Dispatcher) resolveAuthLocked(rc *config.RepoConfig, manual bool) (apiK
 	if maxOAuth <= 0 {
 		maxOAuth = 2
 	}
+	isAgy := rc != nil && rc.Driver == config.DriverAgy
 	switch mode {
 	case "oauth":
 		return "", true, true, ""
 	case "api":
+		if isAgy {
+			return "", false, false, "auth_mode_api_disallows_agy_oauth (switch drivers.auth_mode to hybrid or oauth)"
+		}
 		if d.APIKey == "" {
 			return "", false, false, "auth_mode_api_missing_key"
 		}
 		return d.APIKey, false, true, ""
 	case "hybrid":
+		if isAgy {
+			// Antigravity runs strictly on host OAuth subscription (never ANTHROPIC_API_KEY or GEMINI_API_KEY).
+			if manual {
+				if d.activeOAuth < maxOAuth {
+					return "", true, true, ""
+				}
+				return "", false, false, fmt.Sprintf("oauth_concurrency_cap:%d", maxOAuth)
+			}
+			if !rc.Queue.UnattendedOAuth {
+				return "", false, false, "unattended_off_agy_oauth (set queue.unattended_oauth: true for this repo; `swarm run` still works)"
+			}
+			if n := rc.Queue.EffectiveMaxUnattendedOAuth(); d.activeUnattendedOAuth[rc.Repo] >= n {
+				return "", false, false, fmt.Sprintf("unattended_oauth_repo_cap:%d", n)
+			}
+			if d.activeOAuth >= maxOAuth {
+				return "", false, false, fmt.Sprintf("oauth_concurrency_cap:%d", maxOAuth)
+			}
+			return "", true, true, ""
+		}
 		if manual {
 			if d.activeOAuth < maxOAuth {
 				return "", true, true, ""
@@ -385,6 +428,12 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 		}
 	}
 
+	drv, drvErr := d.driverFor(rc)
+	if drvErr != nil {
+		log.Printf("[%s] driver resolution error: %v", key, drvErr)
+		return
+	}
+
 	iss.State = "running"
 	iss.WorktreePath = wtPath
 	iss.BranchName = branch
@@ -396,52 +445,60 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 		ProjectID:     rc.Repo,
 		IssueNumber:   iss.Number,
 		Kind:          "worker",
-		Driver:        d.Driver.Name(),
+		Driver:        drv.Name(),
 		Model:         rc.Model,
 		Status:        "running",
 		StreamLogPath: logPath,
 	}
 	_ = d.Store.InsertRun(ctx, runRow)
 
-	// Prepare host Claude runtime mounts matching llm-swarm-runner:latest (/home/sandbox).
-	homeDir, _ := os.UserHomeDir()
-	claudeDir := filepath.Join(homeDir, ".claude")
-	claudeHooksDir := ""
-	if st, err := os.Stat(filepath.Join(claudeDir, "hooks")); err == nil && st.IsDir() {
-		claudeHooksDir = filepath.Join(claudeDir, "hooks")
+	homeDir := d.HomeDir
+	if homeDir == "" {
+		homeDir, _ = os.UserHomeDir()
 	}
-	npmGlobalDir := ""
-	if st, err := os.Stat(filepath.Join(homeDir, ".npm-global")); err == nil && st.IsDir() {
-		npmGlobalDir = filepath.Join(homeDir, ".npm-global")
-	}
-	claudeStateFile := seedClaudeStateFile(homeDir, containerName)
 
 	prompt := buildWorkerPrompt(d.PromptTemplate, rc.Repo, iss.Title, iss, retryContext(ctx, d.Store, rc.Repo, iss))
-	drvRes := d.Driver.Run(ctx, driver.RunSpec{
-		RunID:           runID,
-		ContainerName:   containerName,
-		WorktreePath:    wtPath,
-		GitCommonDir:    commonDir,
-		GitWorktreeDir:  gitDir,
-		ClaudeDir:       claudeDir,
-		ClaudeHooksDir:  claudeHooksDir,
-		ClaudeStateFile: claudeStateFile,
-		NpmGlobalDir:    npmGlobalDir,
-		SandboxProfile:  rc.Sandbox.Profile,
-		Image:           rc.Sandbox.Image,
-		CPUs:            rc.Sandbox.CPUs,
-		Memory:          rc.Sandbox.Memory,
-		GitHubToken:     tok,
-		BotLogin:        d.BotLogin,
-		AnthropicAPIKey: apiKey,
-		ExtraMounts:     rc.ExtraMounts,
-		ProtectedPaths:  rc.ProtectedPaths,
-		PassEnv:         rc.EnvAllow,
-		Prompt:          prompt,
-		Model:           rc.Model,
-		MaxBudgetUSD:    rc.MaxBudgetUSD,
-		StreamLogPath:   logPath,
-	}, nil)
+	runSpec := driver.RunSpec{
+		RunID:          runID,
+		ContainerName:  containerName,
+		WorktreePath:   wtPath,
+		GitCommonDir:   commonDir,
+		GitWorktreeDir: gitDir,
+		SandboxProfile: rc.Sandbox.Profile,
+		Image:          rc.Sandbox.Image,
+		CPUs:           rc.Sandbox.CPUs,
+		Memory:         rc.Sandbox.Memory,
+		GitHubToken:    tok,
+		BotLogin:       d.BotLogin,
+		ExtraMounts:    rc.ExtraMounts,
+		ProtectedPaths: rc.ProtectedPaths,
+		PassEnv:        rc.EnvAllow,
+		Prompt:         prompt,
+		Model:          rc.Model,
+		MaxBudgetUSD:   rc.MaxBudgetUSD,
+		StreamLogPath:  logPath,
+	}
+	if rc.Driver == config.DriverAgy {
+		runSpec.AgyBinaryPath, runSpec.AgyOAuthTokenPath, runSpec.AgyJetskiStatePath, runSpec.AgyEntrypointPath = resolveAgyHostFiles(homeDir, d.RunnerRoot)
+	} else {
+		// Prepare host Claude runtime mounts matching llm-swarm-runner:latest (/home/sandbox).
+		claudeDir := filepath.Join(homeDir, ".claude")
+		claudeHooksDir := ""
+		if st, err := os.Stat(filepath.Join(claudeDir, "hooks")); err == nil && st.IsDir() {
+			claudeHooksDir = filepath.Join(claudeDir, "hooks")
+		}
+		npmGlobalDir := ""
+		if st, err := os.Stat(filepath.Join(homeDir, ".npm-global")); err == nil && st.IsDir() {
+			npmGlobalDir = filepath.Join(homeDir, ".npm-global")
+		}
+		runSpec.ClaudeDir = claudeDir
+		runSpec.ClaudeHooksDir = claudeHooksDir
+		runSpec.ClaudeStateFile = seedClaudeStateFile(homeDir, containerName)
+		runSpec.NpmGlobalDir = npmGlobalDir
+		runSpec.AnthropicAPIKey = apiKey
+	}
+
+	drvRes := drv.Run(ctx, runSpec, nil)
 
 	// C6: Export any .github/workflows/* edits to operator patch before pushing/verifying.
 	if _, err := verify.ExportWorkflowPatches(ctx, d.Store, rc.Repo, rc.LocalPath, wtPath, rc.DefaultBranch, iss.Number); err != nil {
@@ -687,6 +744,38 @@ func NewCommandExecutor(
 			return fmt.Errorf("unsupported command_type %q", opt.CommandType)
 		}
 	}
+}
+
+func resolveAgyHostFiles(homeDir, runnerRoot string) (binPath, tokenPath, jetskiPath, entrypointPath string) {
+	if p := driver.DefaultAgyOAuthTokenPath(homeDir); driver.HasReadableFile(p) {
+		tokenPath = p
+	}
+	if p := driver.DefaultAgyJetskiStatePath(homeDir); driver.HasReadableFile(p) {
+		jetskiPath = p
+	}
+	if p, err := exec.LookPath("agy"); err == nil {
+		if resolved, err := filepath.EvalSymlinks(p); err == nil {
+			p = resolved
+		}
+		if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+			binPath = p
+		}
+	} else if homeDir != "" {
+		cand := filepath.Join(homeDir, ".local", "bin", "agy")
+		if resolved, err := filepath.EvalSymlinks(cand); err == nil {
+			cand = resolved
+		}
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+			binPath = cand
+		}
+	}
+	if runnerRoot != "" {
+		ep := filepath.Join(runnerRoot, "entrypoint.sh")
+		if st, err := os.Stat(ep); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+			entrypointPath = ep
+		}
+	}
+	return binPath, tokenPath, jetskiPath, entrypointPath
 }
 
 func seedClaudeStateFile(homeDir, containerName string) string {

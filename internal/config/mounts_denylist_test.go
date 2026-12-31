@@ -182,6 +182,19 @@ func TestValidateExtraMounts_SymlinkToForbidden(t *testing.T) {
 	}
 }
 
+func TestForbiddenMount_GeminiCredentials(t *testing.T) {
+	home := "/home/tester"
+	for _, p := range []string{
+		filepath.Join(home, ".gemini"),
+		filepath.Join(home, ".gemini", ".env"),
+		filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"),
+	} {
+		if reason := forbiddenMount(p, home, nil); reason == "" {
+			t.Errorf("mount %s should be refused as a home credential folder", p)
+		}
+	}
+}
+
 // Ordinary data folders keep working.
 func TestValidateExtraMounts_OrdinaryFoldersAccepted(t *testing.T) {
 	paths := []string{t.TempDir()}
