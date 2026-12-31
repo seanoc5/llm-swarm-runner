@@ -122,7 +122,14 @@ FAKE_GH="$TEST_DIR/bin/gh"
 cat > "$FAKE_GH" <<EOF
 #!/usr/bin/env bash
 if [ "\$1" = "pr" ] && [ "\$2" = "list" ]; then
-    cat "$GH_PR_LIST_FILE"
+    # issue #1209: the open-PR snapshot (JSON, asks for statusCheckRollup) is built
+    # from the OPEN rows; the per-branch --head lookup (--jq TSV) is every non-OPEN row.
+    case " \$* " in
+        *statusCheckRollup*)
+            jq -Rn '[inputs | split("\t") | select(.[1] == "OPEN") | {number: (.[2] | tonumber), headRefName: .[0], isDraft: ((.[4] // "false") == "true"),
+                createdAt: (.[3] // ""), updatedAt: "", headRefOid: "", body: "", statusCheckRollup: [], mergeable: "", baseRefName: ""}]' "$GH_PR_LIST_FILE" ;;
+        *) awk -F'\t' '\$2 != "OPEN"' "$GH_PR_LIST_FILE" ;;
+    esac
     exit 0
 fi
 if [ "\$1" = "pr" ] && [ "\$2" = "view" ]; then

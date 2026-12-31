@@ -288,13 +288,38 @@ GH_PR_COMMENTS_FILE="$TEST_DIR/gh-pr-comments.json"
 echo '{"comments":[]}' > "$GH_PR_COMMENTS_FILE"
 : > "$GH_PR_LIST_FILE"
 : > "$GH_PR_RISK_FILE"
+# issue #1209: the watcher reads ONE open-PR snapshot (JSON, --json ...statusCheckRollup...)
+# plus, only when a live worktree has no open PR, a per-branch `--head` lookup (--jq TSV). Both are
+# rebuilt here from the TSV fixtures above so each test keeps writing the old shapes.
+SNAP_SH="$TEST_DIR/snap.sh"
+cat > "$SNAP_SH" <<'SNAPEOF'
+#!/usr/bin/env bash
+LIST="$1"; RISK="$2"
+jq -n --rawfile list "$LIST" --rawfile risk "$RISK" '
+  def rows($t): $t | split("\n") | map(select(length > 0) | split("\t"));
+  def roll($ci): if $ci == "pass" then [{"__typename":"CheckRun","workflowName":"CI","name":"Fast","status":"COMPLETED","conclusion":"SUCCESS","completedAt":"2026-01-01T00:00:00Z"}]
+    elif $ci == "fail" then [{"__typename":"CheckRun","workflowName":"CI","name":"Fast","status":"COMPLETED","conclusion":"FAILURE","completedAt":"2026-01-01T00:00:00Z"}]
+    elif $ci == "pending" then [{"__typename":"CheckRun","workflowName":"CI","name":"Fast","status":"IN_PROGRESS","conclusion":null,"startedAt":"2026-01-01T00:00:00Z"}]
+    else [] end;
+  rows($list) as $L | rows($risk) as $R
+  | [ $R[] as $r | ($L | map(select(.[2] == $r[0])) | first // null) as $l
+      | select($l == null or $l[1] == "OPEN")
+      | {number: ($r[0] | tonumber), headRefName: ($l[0] // ""), isDraft: (($l[4] // "false") == "true"),
+         createdAt: ($l[3] // ""), updatedAt: "",
+         body: ((if ($r[1] // "-") == "hold" then "> ⛔ **COORDINATOR HOLD** x\n" else "" end) + ($r[2] // "")),
+         statusCheckRollup: roll($r[3] // "none"), mergeable: ($r[4] // ""), headRefOid: ($r[5] // ""), baseRefName: ($r[6] // "")} ]
+    + [ $L[] | select(.[1] == "OPEN") | select(. as $l | ($R | map(.[0]) | index($l[2])) == null)
+        | {number: (.[2] | tonumber), headRefName: .[0], isDraft: (.[4] == "true"), createdAt: .[3], updatedAt: "",
+           body: "", statusCheckRollup: [], mergeable: "", headRefOid: "", baseRefName: ""} ]'
+SNAPEOF
+chmod +x "$SNAP_SH"
 FAKE_GH="$TEST_DIR/bin/gh"
 cat > "$FAKE_GH" <<EOF
 #!/usr/bin/env bash
 if [ "\$1" = "pr" ] && [ "\$2" = "list" ]; then
     case " \$* " in
-        *" number,body,statusCheckRollup"*) cat "$GH_PR_RISK_FILE" ;;
-        *)                 cat "$GH_PR_LIST_FILE" ;;
+        *statusCheckRollup*) "$SNAP_SH" "$GH_PR_LIST_FILE" "$GH_PR_RISK_FILE" ;;
+        *)                   awk -F'\t' '\$2 != "OPEN"' "$GH_PR_LIST_FILE" ;;
     esac
     exit 0
 fi
