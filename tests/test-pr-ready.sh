@@ -511,8 +511,27 @@ grep -q 'CI FAILED.*earlier real run failed' "$EDITED_BODY" || red "expected bod
 grep -q 'no test has run' "$EDITED_BODY" && red "hold text must not claim no test has run: $(cat "$EDITED_BODY")"
 grep -q 'Next:.*fix the failed CI run' "$EDITED_BODY" || red "expected worker-addressed Next line: $(cat "$EDITED_BODY")"
 grep -q 'FAILED: fix CI' "$TEST_DIR/out.log" || red "expected stderr to tell the worker to fix CI: $(cat "$TEST_DIR/out.log")"
+grep -q 'Re-trigger CI' "$TEST_DIR/out.log" && red "hidden failure must not also print the re-trigger hint: $(cat "$TEST_DIR/out.log")"
 head -1 "$EDITED_BODY" | grep -qx '<!-- SWARM_DRAFT_REASON: ci-pending sha=deadbeef -->' || red "expected ci-pending reason word: $(cat "$EDITED_BODY")"
 green "a single failed workflow hidden by an all-skipped run holds and says CI failed"
+
+# a hidden cancelled / timed_out run needs a re-run, not a CI fix (issue #1330 review)
+for H_CONC in cancelled timed_out; do
+printf '<!-- BLIND_MERGE_RISK: low -->\nsome change\n' > "$BODY_FILE"
+make_fake_review 0
+GH_CHECKS_STDOUT='[{"name":"lint","bucket":"skipping","link":"u"},{"name":"test","bucket":"skipping","link":"u"}]'
+GH_RUNLIST_JSON='[{"status":"completed","conclusion":"'"$H_CONC"'","workflowName":"CI","createdAt":"2026-10-06T05:00:00Z"},{"status":"completed","conclusion":"skipped","workflowName":"CI","createdAt":"2026-10-06T05:10:00Z"}]'
+rc=0; run_pr_ready || rc=$?
+GH_CHECKS_STDOUT=""; GH_RUNLIST_JSON="[]"
+[ "$rc" -eq 4 ] || red "hidden $H_CONC should hold (exit 4), got $rc: $(cat "$TEST_DIR/out.log")"
+gh_ready_called && red "gh pr ready must NOT run when a hidden run was $H_CONC"
+grep -q 'cancelled or timed out.*needs a re-run' "$EDITED_BODY" || red "expected re-run text for $H_CONC: $(cat "$EDITED_BODY")"
+grep -q 'CI FAILED' "$EDITED_BODY" && red "hidden $H_CONC must not say CI FAILED: $(cat "$EDITED_BODY")"
+grep -q 'gh run rerun' "$TEST_DIR/out.log" || red "expected re-run advice on stderr for $H_CONC: $(cat "$TEST_DIR/out.log")"
+grep -q 'fix CI and push\|Re-trigger CI' "$TEST_DIR/out.log" && red "hidden $H_CONC must not print fix/re-trigger advice: $(cat "$TEST_DIR/out.log")"
+gh_label_added 'swarm-hold:ci' || red "expected the swarm-hold:ci label for $H_CONC"
+green "hidden $H_CONC holds with re-run advice, not fix-CI advice"
+done
 
 # lookup failure holds
 printf '<!-- BLIND_MERGE_RISK: low -->\nsome change\n' > "$BODY_FILE"
