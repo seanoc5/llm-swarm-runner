@@ -15,7 +15,7 @@ T="$(mktemp -d -t runner-health-sweep-XXXXXX)"; trap 'rm -rf "$T"' EXIT
 P="$T/proj"; mkdir -p "$P/.swarm"
 git -C "$P" init -q; git -C "$P" remote add origin https://github.com/o/repo.git
 
-eval "$(sed -n '/^runner_health_sweep_pass() {/,/^}/p; /^runner_offline_ring_pass() {/,/^}/p; /^coord_inbox_write() {/,/^}/p; /^log_event() {/,/^}/p' "$WATCH")"
+eval "$(sed -n '/^runner_health_sweep_pass() {/,/^}/p; /^runner_offline_ring_pass() {/,/^}/p; /^coord_meta() {/,/^}/p; /^coord_inbox_write() {/,/^}/p; /^log_event() {/,/^}/p' "$WATCH")"
 declare -A RUNNER_HEALTH_LOGGED=()
 PROJECT_DIR="$P"; DRY_RUN=0
 COORD_INBOX_DIR="$P/.swarm/coord-inbox"; COORD_INBOX_PROCESSED_DIR="$COORD_INBOX_DIR/processed"

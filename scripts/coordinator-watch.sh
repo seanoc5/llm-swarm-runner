@@ -6833,7 +6833,9 @@ sibling_back_note() {
     fi
     body="$(printf 'The coordinator-watch.sh watcher for sibling project %s is running again (%s). The earlier watcher_dead report for it no longer applies (issue #1143).\n%s' \
         "$dir" "$why" "$(sibling_fields_line "$dir")")"
-    if coord_inbox_write watcher_back "$body"; then
+    # issue #1254: the note cites other issues (#756, #1143); an explicit sidecar with the
+    # project and no issue keeps cminder-events.sh from regexing one of them into the event.
+    if coord_inbox_write watcher_back "$body" "$(coord_meta project="$(basename "$dir")")"; then
         log_event watch.sibling_watcher_back "dir=$dir why=$why"
     else
         echo "[$(date +%T)] WARN: failed to write coord-inbox watcher_back entry for $dir" >&2
@@ -6895,7 +6897,8 @@ watcher_sibling_sweep_pass() {
         fi
         body="$(printf 'The coordinator-watch.sh watcher for sibling project %s is not running, and that project started a worker at %s. While it is down nothing there delivers outcomes, outbox messages or ready sweeps, and its coordinator may not know (issue #756; a dead watcher is otherwise silent).\n\nIf it was stopped on purpose, silence this with `%s --pause %s`. Otherwise restart it: `cd %s && NON_INTERACTIVE=1 %s/llm-start.sh`. Tell the operator rather than restarting another swarm yourself.\n%s' \
             "$dir" "$last" "$WATCHER_CHECK" "$dir" "$dir" "$LLM_SWARM_DIR" "$(sibling_fields_line "$dir")")"
-        if coord_inbox_write watcher_dead "$body"; then
+        # issue #1254: project-only sidecar, so the cited #756 never becomes the event's issue.
+        if coord_inbox_write watcher_dead "$body" "$(coord_meta project="$(basename "$dir")")"; then
             log_event watch.sibling_watcher_dead "dir=$dir last_worker_start=$last"
             log_event coord.inbox.write "trigger=watcher_dead dir=$dir"
             # coord_inbox_write drops a self-marker, so nothing rings for this note. Queue a ring for
@@ -7001,7 +7004,8 @@ runner_health_sweep_pass() {
                 echo "[DRY] would write coord-inbox runner_offline entry for $repo $runner"
                 continue
             fi
-            if coord_inbox_write runner_offline "$(printf 'CI runner %s for %s is offline while a job is queued (issue #899; an offline runner is otherwise silent).\n\n%s\n\nThe restart needs sudo, so tell the operator with the exact command; do not run it yourself. One note per outage: it repeats only after the runner has been healthy again.\n' "$runner" "$repo" "$msg")"; then
+            if coord_inbox_write runner_offline "$(printf 'CI runner %s for %s is offline while a job is queued (issue #899; an offline runner is otherwise silent).\n\n%s\n\nThe restart needs sudo, so tell the operator with the exact command; do not run it yourself. One note per outage: it repeats only after the runner has been healthy again.\n' "$runner" "$repo" "$msg")" \
+                "$(coord_meta project="$(basename "$PROJECT_DIR")")"; then   # issue #1254: no issue (the cited #899 is not the subject)
                 log_event watch.runner_offline "repo=$repo runner=$runner msg=\"$msg\""
                 log_event coord.inbox.write "trigger=runner_offline repo=$repo runner=$runner"
                 mkdir -p "$RUNNER_OFFLINE_RING_DIR" 2>/dev/null && : > "$RUNNER_OFFLINE_RING_DIR/${repo//\//-}.$runner" 2>/dev/null || true
