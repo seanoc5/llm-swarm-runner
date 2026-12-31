@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	"github.com/seanoc5/llm-swarm-runner/internal/fsm"
 	"github.com/seanoc5/llm-swarm-runner/internal/ghapp"
 	"github.com/seanoc5/llm-swarm-runner/internal/result"
+	"github.com/seanoc5/llm-swarm-runner/internal/safegit"
 	"github.com/seanoc5/llm-swarm-runner/internal/sandbox"
 	"github.com/seanoc5/llm-swarm-runner/internal/store"
 	"github.com/seanoc5/llm-swarm-runner/internal/ulid"
@@ -55,6 +55,9 @@ type Dispatcher struct {
 	// aborts the launch (issue #1310). Manual runs ask it before admission so the caller
 	// hears the refusal; background launches ask it once per real launch, in the worker.
 	ConfirmOpen func(ctx context.Context, rc *config.RepoConfig, iss store.Issue) (bool, error)
+	// PushURL builds the remote to push to; nil means GitHub over https with the token.
+	// Tests point it at a local bare repository.
+	PushURL func(repo, token string) string
 
 	mu           sync.Mutex
 	activeWeight float64
@@ -368,12 +371,19 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 			log.Printf("[%s] worktree error: %v", key, err)
 			return
 		}
-	} else if cur, err := exec.CommandContext(ctx, "git", "-C", wtPath, "branch", "--show-current").Output(); err == nil {
-		if b := strings.TrimSpace(string(cur)); b != "" {
-			branch = b
-		}
 	}
-	commonDir, gitDir, _ := sandbox.ResolveGitDirs(ctx, wtPath)
+	// Resolve the git folders once, before any worker runs (#1332). Every host-side git
+	// call on this worktree afterwards uses these, never the worktree's own .git file,
+	// which the worker can rewrite.
+	tree, err := safegit.Pin(wtPath, rc.LocalPath, rc.DefaultBranch)
+	if err != nil {
+		log.Printf("[%s] worker not started: %v", key, err)
+		return
+	}
+	if b := tree.CurrentBranch(ctx); b != "" {
+		branch = b
+	}
+	commonDir, gitDir := tree.CommonDir, tree.GitDir
 
 	var tok string
 	if d.Tokens != nil {
@@ -443,9 +453,31 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 		StreamLogPath:   logPath,
 	}, nil)
 
+	// After the run, host git never reads the worker's working folder, index or config
+	// (#1332). It works on committed objects in a scratch repository swarmd owns, using
+	// SHAs only. If the worker rewrote the pointers that say where git lives, or HEAD is
+	// unreadable, the result is refused.
+	sc, scErr := tree.NewScratch(ctx)
+	if scErr != nil {
+		log.Printf("[%s] result refused: %v", key, scErr)
+		recordWorktreeTampered(ctx, d.Store, rc.Repo, iss.Number, scErr.Error())
+		runRow.Status = "failed"
+		runRow.ExitCode = drvRes.ExitCode
+		iss.State = "blocked"
+		iss.RetryCount++
+		_ = d.Store.FinishRun(ctx, runRow)
+		_ = d.Store.UpsertIssue(ctx, iss)
+		return
+	}
+	defer sc.Close()
+
 	// C6: Export any .github/workflows/* edits to operator patch before pushing/verifying.
-	if _, err := verify.ExportWorkflowPatches(ctx, d.Store, rc.Repo, rc.LocalPath, wtPath, rc.DefaultBranch, iss.Number); err != nil {
+	// pushSHA is the commit to push and to judge: the worker's HEAD minus those edits.
+	pushSHA := sc.Head
+	if wf, err := verify.ExportWorkflowPatches(ctx, d.Store, rc.Repo, rc.LocalPath, tree, sc, iss.Number); err != nil {
 		log.Printf("[%s] workflow patch export error: %v", key, err)
+	} else if wf != nil && wf.PushSHA != "" {
+		pushSHA = wf.PushSHA
 	}
 
 	// Run deterministic verify.cmd with bounded retry.
@@ -493,7 +525,7 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 	runRow.HeadSHA = workerRes.HeadSHA
 
 	// C3: Compute authoritative deterministic risk_effective from the actual git diff.
-	riskEval, riskErr := verify.EvaluateRiskFloor(ctx, wtPath, rc.DefaultBranch, workerRes.RiskClaimed, rc.Governance.RiskFloor.MaxLines)
+	riskEval, riskErr := verify.EvaluateRiskFloor(ctx, sc, pushSHA, workerRes.RiskClaimed, rc.Governance.RiskFloor.MaxLines)
 	effectiveRisk := string(workerRes.RiskClaimed)
 	var riskReasons []string
 	if riskErr == nil && riskEval != nil {
@@ -502,27 +534,34 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 	}
 
 	// Auto-push committed branch & open GitHub PR + post SWARM_FACTS_V1 comment (ADR 0010 v1.2).
-	headSHA := workerRes.HeadSHA
-	if shaOut, err := exec.CommandContext(ctx, "git", "-C", wtPath, "rev-parse", "HEAD").Output(); err == nil {
-		if s := strings.TrimSpace(string(shaOut)); s != "" {
-			headSHA = s
-		}
-	}
-	aheadOut, _ := exec.CommandContext(ctx, "git", "-C", wtPath, "rev-list", "--count", rc.DefaultBranch+"..HEAD").Output()
-	commitsAhead, _ := strconv.Atoi(strings.TrimSpace(string(aheadOut)))
+	headSHA := pushSHA
+	commitsAhead, _ := sc.CommitsAhead(ctx, pushSHA)
 
 	parts := strings.SplitN(rc.Repo, "/", 2)
 	if workerRes.Outcome == result.OutcomePRReady && workerRes.PRNumber == 0 && commitsAhead > 0 && len(parts) == 2 && d.GitHub != nil {
 		pushOK := true
 		if !d.SkipPush && tok != "" {
 			pushURL := fmt.Sprintf("https://x-access-token:%s@github.com/%s.git", tok, rc.Repo)
-			cmd := exec.CommandContext(ctx, "git", "-C", wtPath, "push", "-u", pushURL, "HEAD:refs/heads/"+branch)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				pushOK = false
-				// Never log pushURL/token.
-				safeOut := strings.ReplaceAll(string(out), tok, "<redacted>")
-				log.Printf("[%s] git push failed: %v: %s", key, err, strings.TrimSpace(safeOut))
+			if d.PushURL != nil {
+				pushURL = d.PushURL(rc.Repo, tok)
 			}
+			if out, err := sc.Push(ctx, pushURL, pushSHA, branch); err != nil {
+				pushOK = false
+				// Never log or store pushURL/token.
+				safeOut := redactSecrets(string(out), pushURL, tok)
+				log.Printf("[%s] git push failed: %v: %s", key, err, strings.TrimSpace(safeOut))
+				recordPushFailed(ctx, d.Store, rc.Repo, iss.Number, branch, safeOut)
+			}
+		}
+		if !pushOK {
+			// A rejected push must not look like success: the new work is not on GitHub.
+			// Leave the issue blocked, like any other failed run, so the operator sees it.
+			runRow.Status = "failed"
+			iss.State = "blocked"
+			iss.RetryCount++
+			_ = d.Store.FinishRun(ctx, runRow)
+			_ = d.Store.UpsertIssue(ctx, iss)
+			return
 		}
 		if pushOK {
 			prTitle := fmt.Sprintf("%s (#%d)", iss.Title, iss.Number)

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -226,6 +227,178 @@ func TestDispatcher_EndToEndWorkerLifecycle(t *testing.T) {
 	}
 }
 
+// #1332: a worker that rewrites the worktree's .git file gets its result refused:
+// no push, no PR, the issue is blocked, and a visible event says why.
+func TestDispatcher_RefusesResultWhenWorkerRepointsDotGit(t *testing.T) {
+	assertDispatcherRefuses(t, ".git file", func(t *testing.T, repo, wt string) {
+		// Point the worktree at a git folder the "worker" made.
+		forged := filepath.Join(t.TempDir(), "forged.git")
+		if out, err := exec.Command("git", "clone", "-q", "--bare", repo, forged).CombinedOutput(); err != nil {
+			t.Errorf("clone forged: %v: %s", err, out)
+		}
+		_ = os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: "+forged+"\n"), 0o644)
+	})
+}
+
+// #1332: a worker that commits a nested repository (a gitlink whose own config and
+// attributes run a program) and leaves another one untracked is not refused: its
+// commits are data. The whole host-side path runs and no program from the nested
+// repositories runs.
+func TestDispatcher_NestedRepoRunsNothingAndResultIsAccepted(t *testing.T) {
+	markers := t.TempDir()
+	st, gh, _ := runWorkerWith(t, func(t *testing.T, _, wt string) {
+		clean := filepath.Join(markers, "..", filepath.Base(markers)+"-clean.sh")
+		_ = os.WriteFile(clean, []byte("#!/bin/sh\ntouch '"+filepath.Join(markers, "nested-filter")+"'\ncat\n"), 0o755)
+		mk := func(rel string) string {
+			sub := filepath.Join(wt, rel)
+			_ = os.MkdirAll(sub, 0o755)
+			_ = os.WriteFile(filepath.Join(sub, "f.txt"), []byte("x\n"), 0o644)
+			for _, args := range [][]string{
+				{"init", "-q", "-b", "main"},
+				{"add", "f.txt"},
+				{"-c", "user.name=t", "-c", "user.email=t@x", "commit", "-q", "-m", "sub"},
+				{"config", "filter.y.clean", clean},
+			} {
+				if out, err := exec.Command("git", append([]string{"-C", sub}, args...)...).CombinedOutput(); err != nil {
+					t.Errorf("git %v: %v: %s", args, err, out)
+				}
+			}
+			_ = os.WriteFile(filepath.Join(sub, ".git", "info", "attributes"), []byte("* filter=y\n"), 0o644)
+			return sub
+		}
+		mk("committed")
+		mk("untracked")
+		_ = os.WriteFile(filepath.Join(wt, ".gitmodules"),
+			[]byte("[submodule \"committed\"]\n\tpath = committed\n\turl = ./committed\n\tignore = none\n"), 0o644)
+		cmd := exec.Command("git", "-C", wt, "add", ".gitmodules", "committed")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("git add gitlink: %v: %s", err, out)
+		}
+		// Let the worker's own commit run its programs now, then start counting.
+		cmd = exec.Command("git", "-C", wt, "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-qm", "gitlink")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("git commit gitlink: %v: %s", err, out)
+		}
+		for _, m := range dirNames(markers) {
+			_ = os.Remove(filepath.Join(markers, m))
+		}
+		later := time.Now().Add(time.Hour)
+		for _, rel := range []string{"committed", "untracked"} {
+			_ = os.Chtimes(filepath.Join(wt, rel, "f.txt"), later, later)
+		}
+	})
+	if got := dirNames(markers); len(got) != 0 {
+		t.Fatalf("host-side git ran a program from a nested repository: %v", got)
+	}
+	gotIss, _ := st.GetIssue(context.Background(), "seanoc5/publicdocs-harvest-py", 11)
+	if gotIss.State != "pr_open" {
+		t.Fatalf("issue state = %q, want pr_open: a gitlink in a commit is data, not a refusal", gotIss.State)
+	}
+	if len(gh.createdPRs) != 1 {
+		t.Fatalf("expected one PR for the worker's commit, got %v", gh.createdPRs)
+	}
+}
+
+func dirNames(dir string) []string {
+	ents, _ := os.ReadDir(dir)
+	var names []string
+	for _, e := range ents {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+// assertDispatcherRefuses runs a worker that calls tamper on its worktree and
+// checks the result is refused: issue blocked, no PR, and a worktree.tampered
+// event whose payload contains wantInEvent.
+func assertDispatcherRefuses(t *testing.T, wantInEvent string, tamper func(t *testing.T, repo, wt string)) {
+	t.Helper()
+	st, gh, rc := runWorkerWith(t, tamper)
+	ctx := context.Background()
+	gotIss, _ := st.GetIssue(ctx, rc.Repo, 11)
+	if gotIss.State != "blocked" {
+		t.Fatalf("issue state = %q, want blocked", gotIss.State)
+	}
+	if len(gh.createdPRs) != 0 {
+		t.Fatalf("a PR was opened for a tampered worktree: %v", gh.createdPRs)
+	}
+	ev, err := st.LatestIssueEvent(ctx, rc.Repo, eventTampered, 11)
+	if err != nil || ev == nil || !strings.Contains(ev.PayloadJSON, wantInEvent) {
+		t.Fatalf("expected a worktree.tampered event naming %q, got (%+v, %v)", wantInEvent, ev, err)
+	}
+}
+
+// runWorkerWith runs one dispatched worker whose run commits a change to main.py,
+// writes a result, and then calls tamper on its worktree.
+func runWorkerWith(t *testing.T, tamper func(t *testing.T, repo, wt string)) (*store.Store, *stubGHOps, *config.RepoConfig) {
+	t.Helper()
+	return runWorkerWithDispatcher(t, tamper, nil)
+}
+
+// runWorkerWithDispatcher is runWorkerWith with a hook to adjust the dispatcher
+// (for example to turn the push back on) before the worker starts.
+func runWorkerWithDispatcher(t *testing.T, tamper func(t *testing.T, repo, wt string), configure func(*Dispatcher)) (*store.Store, *stubGHOps, *config.RepoConfig) {
+	t.Helper()
+	ctx := context.Background()
+	repo := initGitRepo(t)
+	tmp := t.TempDir()
+
+	st, err := store.Open(filepath.Join(tmp, "swarm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	rc := &config.RepoConfig{
+		Repo:          "seanoc5/publicdocs-harvest-py",
+		LocalPath:     repo,
+		DefaultBranch: "main",
+		Driver:        config.DriverClaude,
+		MaxWorkers:    2,
+		Sandbox:       config.SandboxConfig{Profile: config.SandboxNoDooD, Image: "img", CPUs: 2, Memory: "4g"},
+		Verify:        config.VerifyConfig{Cmd: "pytest", TimeoutSecs: 10},
+		Queue:         config.QueueConfig{OwnerLabels: []string{"sean"}, FollowupDailyCap: 5},
+		Governance:    config.GovernanceConfig{RiskFloor: config.RiskFloorConfig{MaxLines: 300}},
+	}
+	_ = st.UpsertProject(ctx, store.Project{ID: rc.Repo, LocalPath: repo, ConfigSHA: "c1"})
+	iss := store.Issue{ProjectID: rc.Repo, Number: 11, State: "eligible", Title: "Fix parser", Labels: []string{"sean"}}
+	_ = st.UpsertIssue(ctx, iss)
+
+	gh := &stubGHOps{}
+	drv := &stubDriver{
+		fn: func(_ context.Context, spec driver.RunSpec) driver.RunResult {
+			_ = os.MkdirAll(filepath.Join(spec.WorktreePath, ".swarm"), 0o755)
+			resJSON := `{"schema_version": 1, "outcome": "pr_ready", "pr_number": 0, "head_sha": "x",
+				"risk_claimed": "low", "risk_justification": "j", "technical_summary": "s",
+				"verification": {"commands_run": ["pytest"], "passed": true}}`
+			_ = os.WriteFile(filepath.Join(spec.WorktreePath, ".swarm", "result.json"), []byte(resJSON), 0o644)
+			_ = os.WriteFile(filepath.Join(spec.WorktreePath, "main.py"), []byte("x = 2\n"), 0o644)
+			cmd := exec.Command("git", "-C", spec.WorktreePath, "-c", "user.name=bot", "-c", "user.email=bot@example.com", "commit", "-qam", "fix parser")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Errorf("worker commit: %v: %s", err, out)
+			}
+			tamper(t, repo, spec.WorktreePath)
+			return driver.RunResult{ExitCode: 0, SessionID: "sess-11"}
+		},
+	}
+	sched := &fsm.Scheduler{
+		Cfg:   config.AdmissionConfig{MaxWeight: 4.0},
+		Probe: func() (fsm.HostMetrics, error) { return fsm.HostMetrics{Load1: 1, MemAvailMB: 32000, NumCPU: 16}, nil },
+	}
+	disp := NewDispatcher(st, sched, drv, stubToken{}, gh, filepath.Join(tmp, "wt"), filepath.Join(tmp, "logs"), "prompt")
+	disp.VerifyRunner = func(_ context.Context, _, _ string) (string, error) { return "ok", nil }
+	disp.SkipPush = true
+	if configure != nil {
+		configure(disp)
+	}
+
+	if launched, reason := disp.DispatchManual(ctx, rc, iss, false, map[int]bool{}); !launched {
+		t.Fatalf("expected manual worker launched, got reason=%q", reason)
+	}
+	disp.Wait()
+
+	return st, gh, rc
+}
+
 func TestCommandExecutor_MergeHoldAndRequeue(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(filepath.Join(t.TempDir(), "swarm.db"))
@@ -276,5 +449,61 @@ func TestCommandExecutor_MergeHoldAndRequeue(t *testing.T) {
 	pr, _ = st.GetPullRequest(ctx, proj, 30)
 	if pr.FSMState != "merged" || len(br.mergedPRs) != 1 || len(br.reaped) != 1 || len(br.deployed) != 1 {
 		t.Fatalf("expected merged + reaped + dev deploy, got pr=%+v bridge=%+v", pr, br)
+	}
+}
+
+// #1332: a rejected push must not look like success. The issue stays blocked (the
+// state other failed runs use), no PR is opened, and a push.failed event says why
+// without the token or the push URL.
+func TestDispatcher_FailedPushBlocksIssueAndRecordsEvent(t *testing.T) {
+	ctx := context.Background()
+	missing := filepath.Join(t.TempDir(), "no-such-remote.git")
+	st, gh, rc := runWorkerWithDispatcher(t, func(*testing.T, string, string) {}, func(d *Dispatcher) {
+		d.SkipPush = false
+		// The token is embedded on purpose: git's error text echoes the URL.
+		d.PushURL = func(_, tok string) string { return missing + "-" + tok }
+	})
+
+	iss, err := st.GetIssue(ctx, rc.Repo, 11)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if iss.State != "blocked" {
+		t.Fatalf("issue state = %q after a failed push, want blocked", iss.State)
+	}
+	if iss.RetryCount != 1 {
+		t.Fatalf("retry count = %d, want 1", iss.RetryCount)
+	}
+	if len(gh.createdPRs) != 0 {
+		t.Fatalf("no PR may open after a failed push, got %v", gh.createdPRs)
+	}
+	ev, err := st.LatestIssueEvent(ctx, rc.Repo, eventPushFailed, 11)
+	if err != nil || ev == nil {
+		t.Fatalf("expected a %s event, got (%v, %v)", eventPushFailed, ev, err)
+	}
+	if strings.Contains(ev.PayloadJSON, "ghs_test") || strings.Contains(ev.PayloadJSON, missing) {
+		t.Fatalf("event leaks the token or push URL: %s", ev.PayloadJSON)
+	}
+	if !strings.Contains(ev.PayloadJSON, "not on GitHub") {
+		t.Fatalf("event lacks the reason: %s", ev.PayloadJSON)
+	}
+}
+
+func TestRecordPushFailed_NonFastForwardNamesRetryCause(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "swarm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	recordPushFailed(ctx, st, "o/r", 5, "fix/issue-5-abc", " ! [rejected] x -> fix/issue-5-abc (non-fast-forward)")
+	ev, err := st.LatestIssueEvent(ctx, "o/r", eventPushFailed, 5)
+	if err != nil || ev == nil {
+		t.Fatalf("event missing: %v", err)
+	}
+	for _, want := range []string{"workflows", "does not force-push"} {
+		if !strings.Contains(ev.PayloadJSON, want) {
+			t.Fatalf("event lacks %q: %s", want, ev.PayloadJSON)
+		}
 	}
 }
