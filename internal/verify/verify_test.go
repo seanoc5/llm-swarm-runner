@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/seanoc5/llm-swarm-runner/internal/result"
+	"github.com/seanoc5/llm-swarm-runner/internal/safegit"
 	"github.com/seanoc5/llm-swarm-runner/internal/store"
 )
 
@@ -73,7 +74,11 @@ func TestExportWorkflowPatches_ExportsAndStripsWorkflowFiles(t *testing.T) {
 	defer st.Close()
 	_ = st.UpsertProject(ctx, store.Project{ID: "seanoc5/demo", LocalPath: repo, ConfigSHA: "sha1"})
 
-	res, err := ExportWorkflowPatches(ctx, st, "seanoc5/demo", repo, repo, "main", 42)
+	tree, err := safegit.Pin(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := ExportWorkflowPatches(ctx, st, "seanoc5/demo", repo, tree, "main", 42)
 	if err != nil {
 		t.Fatalf("ExportWorkflowPatches: %v", err)
 	}
@@ -152,7 +157,11 @@ func TestEvaluateRiskFloor_BumpsMigrationAndLargeDiff(t *testing.T) {
 	gitRun("add", ".")
 	gitRun("commit", "-m", "add migration")
 
-	eval, err := EvaluateRiskFloor(context.Background(), repo, "main", result.RiskLow, 300)
+	tree, err := safegit.Pin(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eval, err := EvaluateRiskFloor(context.Background(), tree, "main", result.RiskLow, 300)
 	if err != nil {
 		t.Fatalf("EvaluateRiskFloor: %v", err)
 	}

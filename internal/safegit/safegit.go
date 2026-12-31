@@ -13,9 +13,14 @@
 // Every host-side git call on a worker-writable repository must go through
 // Command; do not call exec.Command("git", ...) directly there.
 //
-// Not covered: filter.*.clean/smudge and diff.*.textconv drivers are named per
-// repository and cannot be blanket-disabled by a fixed -c list. The container
-// mounts config read-only (internal/sandbox) so a worker cannot define them.
+// Not covered by -c: filter.*.clean/smudge and diff.*.textconv drivers are named
+// per repository and cannot be blanket-disabled by a fixed -c list. Two layers
+// keep a worker from defining them where host git reads:
+//  1. the container mounts the shared config, config.worktree and the worktree's
+//     pointer files (.git, commondir, gitdir) read-only (internal/sandbox);
+//  2. after the worker runs, host calls use a Tree (see tree.go): git folders
+//     pinned before the worker started, never the worktree's own .git file, so
+//     even a repointed .git cannot make git read a worker-made config.
 package safegit
 
 import (
@@ -34,8 +39,14 @@ var overrides = []string{
 	"tag.gpgsign=false",
 }
 
-// strippedEnv are environment variables that make git run a program.
-var strippedEnv = []string{"GIT_EXTERNAL_DIFF"}
+// strippedEnv are environment variables that make git run a program, or that
+// relocate the repository it reads (a Tree sets its own pinned values).
+var strippedEnv = []string{
+	"GIT_EXTERNAL_DIFF",
+	"GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+	"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+	"GIT_NAMESPACE", "GIT_PREFIX",
+}
 
 // Args returns args with the safety overrides prepended. Put any `-C dir`
 // inside args as usual; `-c` and `-C` may appear in either order.

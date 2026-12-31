@@ -35,11 +35,11 @@ func ExportWorkflowPatches(
 	st *store.Store,
 	projectID string,
 	repoRoot string,
-	worktreePath string,
+	tree *safegit.Tree,
 	baseRef string,
 	issueNumber int,
 ) (*WorkflowPatchResult, error) {
-	files, err := detectWorkflowFiles(ctx, worktreePath, baseRef)
+	files, err := detectWorkflowFiles(ctx, tree, baseRef)
 	if err != nil {
 		return nil, err
 	}
@@ -49,12 +49,12 @@ func ExportWorkflowPatches(
 
 	// Stage any untracked workflow files temporarily with intent-to-add so `git diff` captures them.
 	for _, f := range files {
-		_ = safegit.Command(ctx, "-C", worktreePath, "add", "-N", "--", f).Run()
+		_ = tree.Command(ctx, "add", "-N", "--", f).Run()
 	}
 
-	diffArgs := []string{"-C", worktreePath, "diff", "--no-ext-diff", baseRef, "--"}
+	diffArgs := []string{"diff", "--no-ext-diff", baseRef, "--"}
 	diffArgs = append(diffArgs, files...)
-	patchBytes, err := safegit.Command(ctx, diffArgs...).Output()
+	patchBytes, err := tree.Command(ctx, diffArgs...).Output()
 	if err != nil {
 		return nil, fmt.Errorf("verify: export workflow diff: %w", err)
 	}
@@ -74,20 +74,20 @@ func ExportWorkflowPatches(
 	// Restore workflow paths in the worktree to baseRef so pushes never touch .github/workflows/.
 	for _, f := range files {
 		// Check if file existed in baseRef.
-		if err := safegit.Command(ctx, "-C", worktreePath, "cat-file", "-e", baseRef+":"+f).Run(); err == nil {
-			_ = safegit.Command(ctx, "-C", worktreePath, "checkout", baseRef, "--", f).Run()
+		if err := tree.Command(ctx, "cat-file", "-e", baseRef+":"+f).Run(); err == nil {
+			_ = tree.Command(ctx, "checkout", baseRef, "--", f).Run()
 		} else {
-			_ = safegit.Command(ctx, "-C", worktreePath, "rm", "-f", "--ignore-unmatch", "--", f).Run()
-			_ = os.Remove(filepath.Join(worktreePath, f))
+			_ = tree.Command(ctx, "rm", "-f", "--ignore-unmatch", "--", f).Run()
+			_ = os.Remove(filepath.Join(tree.Path, f))
 		}
 	}
 
 	// If workflow edits were already committed on the branch relative to baseRef, commit the revert
 	// cleanly so the branch HEAD contains zero diff against baseRef under .github/workflows/.
-	statusOut, _ := safegit.Command(ctx, "-C", worktreePath, "status", "--porcelain", "--", ".github/workflows").Output()
+	statusOut, _ := tree.Command(ctx, "status", "--porcelain", "--", ".github/workflows").Output()
 	if strings.TrimSpace(string(statusOut)) != "" {
-		_ = safegit.Command(ctx, "-C", worktreePath, "add", "-A", "--", ".github/workflows").Run()
-		_ = safegit.Command(ctx, "-C", worktreePath, "commit", "-m",
+		_ = tree.Command(ctx, "add", "-A", "--", ".github/workflows").Run()
+		_ = tree.Command(ctx, "commit", "-m",
 			fmt.Sprintf("swarmd: defer .github/workflows edits for #%d to operator patch", issueNumber)).Run()
 	}
 
@@ -126,7 +126,7 @@ func ExportWorkflowPatches(
 	return res, nil
 }
 
-func detectWorkflowFiles(ctx context.Context, worktreePath, baseRef string) ([]string, error) {
+func detectWorkflowFiles(ctx context.Context, tree *safegit.Tree, baseRef string) ([]string, error) {
 	seen := make(map[string]struct{})
 	addLines := func(raw []byte) {
 		for _, line := range strings.Split(string(raw), "\n") {
@@ -142,15 +142,15 @@ func detectWorkflowFiles(ctx context.Context, worktreePath, baseRef string) ([]s
 	}
 
 	// 1. Committed changes relative to baseRef.
-	if out, err := safegit.Command(ctx, "-C", worktreePath, "diff", "--name-only", baseRef+"...HEAD").Output(); err == nil {
+	if out, err := tree.Command(ctx, "diff", "--name-only", baseRef+"...HEAD").Output(); err == nil {
 		addLines(out)
 	}
 	// 2. Staged + unstaged tracked changes.
-	if out, err := safegit.Command(ctx, "-C", worktreePath, "diff", "--name-only", "HEAD").Output(); err == nil {
+	if out, err := tree.Command(ctx, "diff", "--name-only", "HEAD").Output(); err == nil {
 		addLines(out)
 	}
 	// 3. Untracked files under .github/workflows/.
-	if out, err := safegit.Command(ctx, "-C", worktreePath, "ls-files", "--others", "--exclude-standard", ".github/workflows").Output(); err == nil {
+	if out, err := tree.Command(ctx, "ls-files", "--others", "--exclude-standard", ".github/workflows").Output(); err == nil {
 		addLines(out)
 	}
 

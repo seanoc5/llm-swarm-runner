@@ -245,3 +245,106 @@ func TestMissingConfigWorktreeNotMounted(t *testing.T) {
 		}
 	}
 }
+
+// pointerFixture lays out a linked worktree's pointer files on disk: the worktree's
+// .git file, and the admin folder's commondir, gitdir and (optionally) config.
+func pointerFixture(t *testing.T, worktreeConfigExt bool) (wt, common, admin string) {
+	t.Helper()
+	root := t.TempDir()
+	wt = filepath.Join(root, "wt")
+	common = filepath.Join(root, "repo", ".git")
+	admin = filepath.Join(common, "worktrees", "wt")
+	for _, d := range []string{wt, admin} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := "[core]\n\tbare = false\n"
+	if worktreeConfigExt {
+		cfg += "[extensions]\n\tworktreeConfig = true\n"
+	}
+	put := func(path, body string) {
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(filepath.Join(wt, ".git"), "gitdir: "+admin+"\n")
+	put(filepath.Join(admin, "commondir"), "../..\n")
+	put(filepath.Join(admin, "gitdir"), filepath.Join(wt, ".git")+"\n")
+	put(filepath.Join(common, "config"), cfg)
+	return wt, common, admin
+}
+
+// #1332: the files that say where git lives are read-only in the container, in
+// every profile, and are mounted after the read-write parents that contain them
+// (a later, deeper mount wins over its parent).
+func TestGitPointerFilesMountedReadOnlyAfterParents(t *testing.T) {
+	wt, common, admin := pointerFixture(t, false)
+	for _, p := range []config.SandboxProfile{config.SandboxStandard, config.SandboxNoDooD, config.SandboxNoNet} {
+		args, err := BuildDockerRunArgs(ContainerSpec{
+			Profile: p, Image: "img", WorktreePath: wt,
+			GitCommonDir: common, GitWorktreeDir: admin, Command: []string{"true"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		idx := func(mount string) int { return slices.Index(args, mount) }
+		wtRW, adminRW, commonRW := idx(wt+":"+wt+":rw"), idx(admin+":"+admin+":rw"), idx(common+":"+common+":rw")
+		parents := map[string]int{}
+		parents[filepath.Join(wt, ".git")] = wtRW
+		parents[filepath.Join(admin, "commondir")] = adminRW
+		parents[filepath.Join(admin, "gitdir")] = adminRW
+		parents[filepath.Join(common, "config")] = commonRW
+		for f, parent := range parents {
+			ro := idx(f + ":" + f + ":ro")
+			if ro < 0 {
+				t.Errorf("%s: %s not mounted :ro; args=%v", p, f, args)
+				continue
+			}
+			if parent < 0 || ro < parent {
+				t.Errorf("%s: %s :ro mount (arg %d) must come after its :rw parent (arg %d)", p, f, ro, parent)
+			}
+		}
+	}
+}
+
+// With extensions.worktreeConfig on and no config.worktree yet, an empty one is
+// created and mounted read-only, so the worker cannot create it later.
+func TestMissingConfigWorktreeCreatedWhenExtensionOn(t *testing.T) {
+	wt, common, admin := pointerFixture(t, true)
+	args, err := BuildDockerRunArgs(ContainerSpec{
+		Profile: config.SandboxNoNet, Image: "img", WorktreePath: wt,
+		GitCommonDir: common, GitWorktreeDir: admin, Command: []string{"true"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(admin, "config.worktree")
+	st, err := os.Stat(cfg)
+	if err != nil || st.Size() != 0 {
+		t.Fatalf("config.worktree not created empty: %v (stat %v)", err, st)
+	}
+	if !slices.Contains(args, cfg+":"+cfg+":ro") {
+		t.Errorf("config.worktree not mounted :ro; args=%v", args)
+	}
+}
+
+// With the extension off, nothing is created: git would not read the file anyway.
+func TestMissingConfigWorktreeNotCreatedWhenExtensionOff(t *testing.T) {
+	wt, common, admin := pointerFixture(t, false)
+	args, err := BuildDockerRunArgs(ContainerSpec{
+		Profile: config.SandboxNoNet, Image: "img", WorktreePath: wt,
+		GitCommonDir: common, GitWorktreeDir: admin, Command: []string{"true"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(admin, "config.worktree")); !os.IsNotExist(err) {
+		t.Errorf("config.worktree should not exist: %v", err)
+	}
+	for _, a := range args {
+		if strings.Contains(a, "config.worktree") {
+			t.Errorf("unexpected config.worktree mount: %v", a)
+		}
+	}
+}

@@ -13,6 +13,7 @@ const (
 	eventIssueRequeued = "issue.requeued"
 	eventVerifyFailed  = "verify.failed"
 	eventVerifyPassed  = "verify.passed"
+	eventTampered      = "worktree.tampered"
 
 	// maxFailureChars bounds the verify output carried into a prompt (tail is kept).
 	maxFailureChars = 4000
@@ -30,6 +31,13 @@ func trimTail(s string, max int) string {
 func recordVerifyFailure(ctx context.Context, st *store.Store, project string, issue, attempts int, output string) {
 	payload, _ := json.Marshal(map[string]any{"issue": issue, "attempts": attempts, "output": trimTail(output, maxFailureChars)})
 	_ = st.AppendEvent(ctx, project, eventVerifyFailed, string(payload))
+}
+
+// recordWorktreeTampered leaves a visible reason when a worker's result is refused
+// because it rewrote the pointers that say where git lives (#1332).
+func recordWorktreeTampered(ctx context.Context, st *store.Store, project string, issue int, reason string) {
+	payload, _ := json.Marshal(map[string]any{"issue": issue, "reason": reason})
+	_ = st.AppendEvent(ctx, project, eventTampered, string(payload))
 }
 
 // recordVerifyPass marks the failure history as resolved: a later attempt passed

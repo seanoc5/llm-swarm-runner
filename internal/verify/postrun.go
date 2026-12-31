@@ -99,7 +99,7 @@ var (
 // the actual git diff against baseRef (never trusting worker prose alone, ADR 0010 / C3).
 func EvaluateRiskFloor(
 	ctx context.Context,
-	worktreePath string,
+	tree *safegit.Tree,
 	baseRef string,
 	claimed result.RiskLevel,
 	maxLowLines int,
@@ -111,7 +111,7 @@ func EvaluateRiskFloor(
 		claimed = result.RiskLow
 	}
 
-	out, err := safegit.Command(ctx, "-C", worktreePath, "diff", "--numstat", baseRef+"...HEAD").Output()
+	out, err := tree.Command(ctx, "diff", "--numstat", baseRef+"...HEAD").Output()
 	if err != nil {
 		return nil, fmt.Errorf("verify: git diff --numstat: %w", err)
 	}

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -223,6 +224,77 @@ func TestDispatcher_EndToEndWorkerLifecycle(t *testing.T) {
 	}
 	if len(gh.createdTitles) != 1 || gh.createdTitles[0] != "Add extra edge test" {
 		t.Fatalf("expected followup issue filed, got %v", gh.createdTitles)
+	}
+}
+
+// #1332: a worker that rewrites the worktree's .git file gets its result refused:
+// no push, no PR, the issue is blocked, and a visible event says why.
+func TestDispatcher_RefusesResultWhenWorkerRepointsDotGit(t *testing.T) {
+	ctx := context.Background()
+	repo := initGitRepo(t)
+	tmp := t.TempDir()
+
+	st, err := store.Open(filepath.Join(tmp, "swarm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	rc := &config.RepoConfig{
+		Repo:          "seanoc5/publicdocs-harvest-py",
+		LocalPath:     repo,
+		DefaultBranch: "main",
+		Driver:        config.DriverClaude,
+		MaxWorkers:    2,
+		Sandbox:       config.SandboxConfig{Profile: config.SandboxNoDooD, Image: "img", CPUs: 2, Memory: "4g"},
+		Verify:        config.VerifyConfig{Cmd: "pytest", TimeoutSecs: 10},
+		Queue:         config.QueueConfig{OwnerLabels: []string{"sean"}, FollowupDailyCap: 5},
+		Governance:    config.GovernanceConfig{RiskFloor: config.RiskFloorConfig{MaxLines: 300}},
+	}
+	_ = st.UpsertProject(ctx, store.Project{ID: rc.Repo, LocalPath: repo, ConfigSHA: "c1"})
+	iss := store.Issue{ProjectID: rc.Repo, Number: 11, State: "eligible", Title: "Fix parser", Labels: []string{"sean"}}
+	_ = st.UpsertIssue(ctx, iss)
+
+	gh := &stubGHOps{}
+	drv := &stubDriver{
+		fn: func(_ context.Context, spec driver.RunSpec) driver.RunResult {
+			_ = os.MkdirAll(filepath.Join(spec.WorktreePath, ".swarm"), 0o755)
+			resJSON := `{"schema_version": 1, "outcome": "pr_ready", "pr_number": 0, "head_sha": "x",
+				"risk_claimed": "low", "risk_justification": "j", "technical_summary": "s",
+				"verification": {"commands_run": ["pytest"], "passed": true}}`
+			_ = os.WriteFile(filepath.Join(spec.WorktreePath, ".swarm", "result.json"), []byte(resJSON), 0o644)
+			// Point the worktree at a git folder the "worker" made.
+			forged := filepath.Join(t.TempDir(), "forged.git")
+			if out, err := exec.Command("git", "clone", "-q", "--bare", repo, forged).CombinedOutput(); err != nil {
+				t.Errorf("clone forged: %v: %s", err, out)
+			}
+			_ = os.WriteFile(filepath.Join(spec.WorktreePath, ".git"), []byte("gitdir: "+forged+"\n"), 0o644)
+			return driver.RunResult{ExitCode: 0, SessionID: "sess-11"}
+		},
+	}
+	sched := &fsm.Scheduler{
+		Cfg:   config.AdmissionConfig{MaxWeight: 4.0},
+		Probe: func() (fsm.HostMetrics, error) { return fsm.HostMetrics{Load1: 1, MemAvailMB: 32000, NumCPU: 16}, nil },
+	}
+	disp := NewDispatcher(st, sched, drv, stubToken{}, gh, filepath.Join(tmp, "wt"), filepath.Join(tmp, "logs"), "prompt")
+	disp.VerifyRunner = func(_ context.Context, _, _ string) (string, error) { return "ok", nil }
+	disp.SkipPush = true
+
+	if launched, reason := disp.DispatchManual(ctx, rc, iss, false, map[int]bool{}); !launched {
+		t.Fatalf("expected manual worker launched, got reason=%q", reason)
+	}
+	disp.Wait()
+
+	gotIss, _ := st.GetIssue(ctx, rc.Repo, 11)
+	if gotIss.State != "blocked" {
+		t.Fatalf("issue state = %q, want blocked", gotIss.State)
+	}
+	if len(gh.createdPRs) != 0 {
+		t.Fatalf("a PR was opened for a tampered worktree: %v", gh.createdPRs)
+	}
+	ev, err := st.LatestIssueEvent(ctx, rc.Repo, eventTampered, 11)
+	if err != nil || ev == nil || !strings.Contains(ev.PayloadJSON, ".git file") {
+		t.Fatalf("expected a worktree.tampered event naming the .git file, got (%+v, %v)", ev, err)
 	}
 }
 

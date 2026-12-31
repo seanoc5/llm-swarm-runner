@@ -368,12 +368,21 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 			log.Printf("[%s] worktree error: %v", key, err)
 			return
 		}
-	} else if cur, err := safegit.Command(ctx, "-C", wtPath, "branch", "--show-current").Output(); err == nil {
+	}
+	// Resolve the git folders once, before any worker runs (#1332). Every host-side git
+	// call on this worktree afterwards uses these, never the worktree's own .git file,
+	// which the worker can rewrite.
+	tree, err := safegit.Pin(wtPath)
+	if err != nil {
+		log.Printf("[%s] worker not started: %v", key, err)
+		return
+	}
+	if cur, err := tree.Command(ctx, "branch", "--show-current").Output(); err == nil {
 		if b := strings.TrimSpace(string(cur)); b != "" {
 			branch = b
 		}
 	}
-	commonDir, gitDir, _ := sandbox.ResolveGitDirs(ctx, wtPath)
+	commonDir, gitDir := tree.CommonDir, tree.GitDir
 
 	var tok string
 	if d.Tokens != nil {
@@ -443,8 +452,22 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 		StreamLogPath:   logPath,
 	}, nil)
 
+	// The worker may have rewritten the pointers that say where git lives (#1332).
+	// If so, host git must not touch this worktree and the result is refused.
+	if err := tree.Check(); err != nil {
+		log.Printf("[%s] result refused: %v", key, err)
+		recordWorktreeTampered(ctx, d.Store, rc.Repo, iss.Number, err.Error())
+		runRow.Status = "failed"
+		runRow.ExitCode = drvRes.ExitCode
+		iss.State = "blocked"
+		iss.RetryCount++
+		_ = d.Store.FinishRun(ctx, runRow)
+		_ = d.Store.UpsertIssue(ctx, iss)
+		return
+	}
+
 	// C6: Export any .github/workflows/* edits to operator patch before pushing/verifying.
-	if _, err := verify.ExportWorkflowPatches(ctx, d.Store, rc.Repo, rc.LocalPath, wtPath, rc.DefaultBranch, iss.Number); err != nil {
+	if _, err := verify.ExportWorkflowPatches(ctx, d.Store, rc.Repo, rc.LocalPath, tree, rc.DefaultBranch, iss.Number); err != nil {
 		log.Printf("[%s] workflow patch export error: %v", key, err)
 	}
 
@@ -493,7 +516,7 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 	runRow.HeadSHA = workerRes.HeadSHA
 
 	// C3: Compute authoritative deterministic risk_effective from the actual git diff.
-	riskEval, riskErr := verify.EvaluateRiskFloor(ctx, wtPath, rc.DefaultBranch, workerRes.RiskClaimed, rc.Governance.RiskFloor.MaxLines)
+	riskEval, riskErr := verify.EvaluateRiskFloor(ctx, tree, rc.DefaultBranch, workerRes.RiskClaimed, rc.Governance.RiskFloor.MaxLines)
 	effectiveRisk := string(workerRes.RiskClaimed)
 	var riskReasons []string
 	if riskErr == nil && riskEval != nil {
@@ -503,12 +526,12 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 
 	// Auto-push committed branch & open GitHub PR + post SWARM_FACTS_V1 comment (ADR 0010 v1.2).
 	headSHA := workerRes.HeadSHA
-	if shaOut, err := safegit.Command(ctx, "-C", wtPath, "rev-parse", "HEAD").Output(); err == nil {
+	if shaOut, err := tree.Command(ctx, "rev-parse", "HEAD").Output(); err == nil {
 		if s := strings.TrimSpace(string(shaOut)); s != "" {
 			headSHA = s
 		}
 	}
-	aheadOut, _ := safegit.Command(ctx, "-C", wtPath, "rev-list", "--count", rc.DefaultBranch+"..HEAD").Output()
+	aheadOut, _ := tree.Command(ctx, "rev-list", "--count", rc.DefaultBranch+"..HEAD").Output()
 	commitsAhead, _ := strconv.Atoi(strings.TrimSpace(string(aheadOut)))
 
 	parts := strings.SplitN(rc.Repo, "/", 2)
@@ -516,7 +539,7 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 		pushOK := true
 		if !d.SkipPush && tok != "" {
 			pushURL := fmt.Sprintf("https://x-access-token:%s@github.com/%s.git", tok, rc.Repo)
-			cmd := safegit.Command(ctx, "-C", wtPath, "push", "-u", pushURL, "HEAD:refs/heads/"+branch)
+			cmd := tree.Command(ctx, "push", "-u", pushURL, "HEAD:refs/heads/"+branch)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				pushOK = false
 				// Never log pushURL/token.
