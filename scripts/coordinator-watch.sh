@@ -570,8 +570,9 @@
 #                           which runs the usual caps and host admission —
 #                           a cap refusal (issue #664; except spawn_stagger/host_load, #758) is not retried every tick: it
 #                           waits until the iss-* window set changes or
-#                           WATCH_WAKE_BACKOFF_SECS=300 passes. Other
-#                           failures write one coord-inbox note per issue.
+#                           WATCH_WAKE_BACKOFF_SECS=300 passes. Exit 6 (slow start, issue #1304)
+#                           waits WATCH_WAKE_SLOW_GRACE_SECS=600 for the brief to be
+#                           claimed. Other failures write one coord-inbox note per issue.
 #                           0 disables both passes.
 #   COORD_WAKE_RETRY_SECS=15
 #                           (issue #422, #366 part B) llm-start.sh's
@@ -2060,6 +2061,12 @@
 #                           suppression above lapses this long after the last note, so
 #                           an idle swarm with open issues is asked again instead of
 #                           staying silent until the next outside event. 0=off.
+#                           (#1306) The retest backs off while the set stays unchanged:
+#                           1 h, 2 h, 4 h, then REPEAT_SECS (6 h) apart, step kept in
+#                           .swarm/idle-capacity-step.last. It returns to 1 h on a new
+#                           issue or night-ok label, a worker start, or a merge since the
+#                           last note (worker.start / merge.done / oob_merge.detected in
+#                           events.log; no gh call). A missing or damaged step file is step 0.
 #   WATCH_APPROVAL_REMIND=1 (#1046 B) An open "Pending your approval:" question is
 #                           re-pinged to the OPERATOR (not as a coordinator wake) at
 #                           approval ages WAKE_SECS x1, x2, x4, x8 (45 min, 1.5 h, 3 h,
@@ -2231,7 +2238,7 @@ CONFIG  (precedence: shell env > <project>/.swarm/.env > <sandbox>/.env.example)
     WATCH_DISPATCH_PAUSE_WAKE 1   coord-inbox note + doorbell when the nightly dispatch-paused marker lifts (0=off)
     WATCH_IDLE_CAPACITY_WAKE_SECS 2700  at most one idle-capacity note per interval while slots are free and issues are dispatchable (0=off); see header comment
     WATCH_IDLE_CAPACITY_CHECK_SECS 600  minimum gap between available-issues.sh queries for the above
-    WATCH_IDLE_CAPACITY_REPEAT_SECS 21600  no repeat idle-capacity note for an unchanged issue set within this window
+    WATCH_IDLE_CAPACITY_REPEAT_SECS 21600  no repeat idle-capacity note for an unchanged issue set within this window; also the cap for the zero-worker retest, which doubles per unchanged repeat (#1306)
     WATCH_IDLE_CAPACITY_RETEST_SECS 3600  with zero live workers, note again after this long even if the issue set is unchanged (#1156; 0=off)
     WATCH_DISPATCH_RETRY_TTL_SECS 1200  a spawn_stagger/host_load refusal queued by provision-worker.sh is retried this long, then dropped (#1156; 0=off)
     WATCH_DISPATCH_RETRY_GH_TTL_SECS 5400  same, but once the latest retry found GitHub unreachable or its API limit used up (gh_unavailable, #1323); the limit resets hourly, so this outlasts it; counted from first queue; 0=use the TTL above
@@ -3886,6 +3893,7 @@ HOST_STATE_DIR="${HOST_STATE_DIR:-${TMPDIR:-/tmp}/llm-swarm-host-$(id -u)}"
 DISPATCH_PAUSE_FILE="$HOST_STATE_DIR/dispatch-paused"
 IDLE_CAPACITY_WAKE_FILE="$PROJECT_DIR/.swarm/idle-capacity-wake.last"
 IDLE_CAPACITY_SET_FILE="$PROJECT_DIR/.swarm/idle-capacity-set.last"
+IDLE_CAPACITY_STEP_FILE="$PROJECT_DIR/.swarm/idle-capacity-step.last"   # #1306 retest back-off step
 IDLE_CAPACITY_OUTCOME_FILE="$PROJECT_DIR/.swarm/idle-capacity-outcome.pending"
 # issue #1046 B: approval_reminder_pass state ("<episode start epoch> <reminders sent>") and log.
 APPROVAL_REMIND_STATE_FILE="$PROJECT_DIR/.swarm/approval-remind.state"
@@ -7194,6 +7202,70 @@ sideline_idle_pass() {
 # waits (spawn_stagger, host_load; issue #758) are not backed off at all. SIDELINE_WAKE_REFUSED[issue]="<epoch> <window signature>".
 declare -A SIDELINE_WAKE_FAIL_LOGGED=()
 declare -A SIDELINE_WAKE_REFUSED=()
+# issue #1304: provision-worker.sh --wake exit 6 = slow start (pane alive,
+# container not up yet; busy host). Not a failure: SIDELINE_WAKE_SLOW[issue]=
+# "<epoch>\t<worktree>\t<brief path>" (tab-separated, paths may hold spaces)
+# defers the verdict to sideline_wake_slow_check; the wake's output is kept in
+# SIDELINE_WAKE_SLOW_OUT[issue] for the note.
+declare -A SIDELINE_WAKE_SLOW=()
+declare -A SIDELINE_WAKE_SLOW_OUT=()
+sideline_wake_write_failed() {
+    local issue="$1" wt_dir="$2" why="$3" out="$4" where="${5:-inbox}" tail_block="" body
+    SIDELINE_WAKE_FAIL_LOGGED[$issue]=1
+    [ -z "$out" ] || tail_block="$(printf ' Last output:\n\n```\n%s\n```\n' "$(printf '%s\n' "$out" | tail -15)")"
+    if [ "$where" = processing ]; then
+        # #1304: the brief was claimed, then the pane died; --wake only reads inbox/.
+        body="$(printf 'Sidelined issue #%s: its worker claimed the brief, then the pane died (%s). The brief is in %s/.swarm/tasks/processing/, not inbox/, so `provision-worker.sh --wake` will not pick it up; requeue it by hand.%s\n' \
+            "$issue" "$why" "$wt_dir" "$tail_block")"
+    else
+        body="$(printf 'Waking sidelined issue #%s failed (%s). Its queued brief is still in %s/.swarm/tasks/inbox/.%s\nRetry by hand: `provision-worker.sh --wake %s`.\n' \
+            "$issue" "$why" "$wt_dir" "$tail_block" "$issue")"
+    fi
+    coord_inbox_write sidelined_wake_failed "$body" \
+        && log_event coord.inbox.write "trigger=sidelined_wake_failed issue=$issue"
+}
+# sideline_wake_slow_check: settle each deferred slow start. The brief that
+# triggered the wake having left inbox/ = claimed (another queued brief does
+# not matter). Claimed + live window = the worker is up: drop the sidelined
+# marker that provision-worker.sh's early exit 6 never removed and clear the
+# failure dedup (a note may predate the claim). Claimed + dead window: the
+# brief in processing/ is stranded, one note; in done/ the worker finished.
+# Pane dead, or the brief unclaimed after WATCH_WAKE_SLOW_GRACE_SECS (default
+# 600) = one note per failure streak (SIDELINE_WAKE_FAIL_LOGGED guards it);
+# the marker stays so the wake retries. After grace expiry the entry stays
+# tracked so a late claim still clears the marker.
+sideline_wake_slow_check() {
+    local issue entry started rest wt_dir brief out
+    for issue in "${!SIDELINE_WAKE_SLOW[@]}"; do
+        entry="${SIDELINE_WAKE_SLOW[$issue]}"
+        started="${entry%%$'\t'*}"; rest="${entry#*$'\t'}"
+        wt_dir="${rest%%$'\t'*}"; brief="${rest#*$'\t'}"
+        out="${SIDELINE_WAKE_SLOW_OUT[$issue]:-}"
+        if [ ! -e "$brief" ]; then
+            unset "SIDELINE_WAKE_SLOW[$issue]" "SIDELINE_WAKE_SLOW_OUT[$issue]"
+            if has_live_window_draining_brief "$issue"; then
+                rm -f "$wt_dir/.swarm/sidelined"
+                unset "SIDELINE_WAKE_FAIL_LOGGED[$issue]"
+                log_event watch.wake.slow_ok "issue=$issue secs=$(( $(date +%s) - started ))"
+            elif [ -e "$wt_dir/.swarm/tasks/processing/$(basename "$brief")" ]; then
+                log_event watch.wake.error "issue=$issue rc=6 reason=pane_dead_after_claim"
+                [ -n "${SIDELINE_WAKE_FAIL_LOGGED[$issue]:-}" ] \
+                    || sideline_wake_write_failed "$issue" "$wt_dir" "provision-worker.sh --wake exit 6, then the worker claimed the brief and the pane died" "$out" processing
+            else
+                log_event watch.wake.slow_ok "issue=$issue secs=$(( $(date +%s) - started )) finished=1"
+            fi
+        elif ! has_live_window_draining_brief "$issue"; then
+            unset "SIDELINE_WAKE_SLOW[$issue]" "SIDELINE_WAKE_SLOW_OUT[$issue]"
+            log_event watch.wake.error "issue=$issue rc=6 reason=pane_dead"
+            [ -n "${SIDELINE_WAKE_FAIL_LOGGED[$issue]:-}" ] \
+                || sideline_wake_write_failed "$issue" "$wt_dir" "provision-worker.sh --wake exit 6, then the worker pane died before claiming the brief" "$out"
+        elif [ -z "${SIDELINE_WAKE_FAIL_LOGGED[$issue]:-}" ] \
+             && [ $(( $(date +%s) - started )) -ge "${WATCH_WAKE_SLOW_GRACE_SECS:-600}" ]; then
+            log_event watch.wake.error "issue=$issue rc=6 reason=grace_expired"
+            sideline_wake_write_failed "$issue" "$wt_dir" "provision-worker.sh --wake exit 6, brief still unclaimed after ${WATCH_WAKE_SLOW_GRACE_SECS:-600}s" "$out"
+        fi
+    done
+}
 sideline_wake_windows_sig() {
     tmux list-windows -t "$SESSION_NAME" -F '#{window_name}' 2>/dev/null \
         | grep '^iss-' | sort | tr '\n' ',' || true
@@ -7202,6 +7274,7 @@ sideline_wake_pass() {
     local wt_dir issue out rc refused_at sig
     local -A seen=()
     sig="$(sideline_wake_windows_sig)"
+    sideline_wake_slow_check
     while IFS= read -r wt_dir; do
         [ -n "$wt_dir" ] || continue
         [ -e "$wt_dir/.swarm/sidelined" ] || continue
@@ -7242,13 +7315,16 @@ sideline_wake_pass() {
                         unset "SIDELINE_WAKE_REFUSED[$issue]" 2>/dev/null || true ;;
                     *) SIDELINE_WAKE_REFUSED[$issue]="$(date +%s) $sig" ;;
                 esac ;;
+            6)
+                # #1304: slow start, not a failure; settled by sideline_wake_slow_check.
+                # Track even after a note (no second note: the dedup guards it) so a later claim clears the marker.
+                SIDELINE_WAKE_SLOW[$issue]="$(date +%s)"$'\t'"$wt_dir"$'\t'"$(worker_inbox_brief "$wt_dir")"
+                SIDELINE_WAKE_SLOW_OUT[$issue]="$out"
+                log_event watch.wake.slow "issue=$issue rc=6" ;;
             *)
                 [ -n "${SIDELINE_WAKE_FAIL_LOGGED[$issue]:-}" ] && continue
-                SIDELINE_WAKE_FAIL_LOGGED[$issue]=1
                 log_event watch.wake.error "issue=$issue rc=$rc"
-                coord_inbox_write sidelined_wake_failed "$(printf 'Waking sidelined issue #%s failed (provision-worker.sh --wake exit %s). Its queued brief is still in %s/.swarm/tasks/inbox/. Last output:\n\n```\n%s\n```\n\nRetry by hand: `provision-worker.sh --wake %s`.\n' \
-                    "$issue" "$rc" "$wt_dir" "$(printf '%s\n' "$out" | tail -15)" "$issue")" \
-                    && log_event coord.inbox.write "trigger=sidelined_wake_failed issue=$issue"
+                sideline_wake_write_failed "$issue" "$wt_dir" "provision-worker.sh --wake exit $rc" "$out"
                 ;;
         esac
     done < <(own_worktree_dirs_for_scan "$PROJECT_DIR")
@@ -13986,13 +14062,28 @@ idle_capacity_outcome_pass() {
 # less than the interval — an unanswered question past that age no longer
 # holds the swarm idle.
 LAST_IDLE_CAPACITY_CHECK=0
+
+# idle_capacity_reset_signal <since-epoch> (issue #1306)
+# True if events.log shows a worker start, a swarm merge or an out-of-band merge at/after
+# <since>: work that can free held issues, so the zero-worker retest goes back to 1 h.
+# Local file only, no gh call.
+idle_capacity_reset_signal() {
+    local since_iso
+    [ -f "${EVENTS_LOG:-}" ] || return 1
+    since_iso="$(date -u -d "@$1" +'%Y-%m-%dT%H:%M:%SZ' 2>/dev/null)" || return 1
+    awk -v since="$since_iso" '
+        $1 >= since && ($2 == "worker.start" || $2 == "merge.done" || $2 == "oob_merge.detected") { found=1; exit }
+        END { exit !found }
+    ' "$EVENTS_LOG"
+}
+
 idle_capacity_wake_pass() {
     [ "$WATCH_IDLE_CAPACITY_WAKE_SECS" -gt 0 ] || return 0
     idle_capacity_outcome_pass || true
     [ -e "$SWARM_PARKED_FILE" ] && return 0
     dispatch_pause_active && return 0
 
-    local now last slots age counts ready night_ok set_hash set_nums seen_hash seen_ts seen_nums retest
+    local now last slots age counts ready night_ok set_hash set_nums seen_hash seen_ts seen_nums retest step=0 eff_step interval unchanged=0
     now=$(date +%s)
     last="$(cat "$IDLE_CAPACITY_WAKE_FILE" 2>/dev/null)" || last=0
     [[ "$last" =~ ^[0-9]+$ ]] || last=0
@@ -14029,11 +14120,24 @@ idle_capacity_wake_pass() {
     # #1156: zero live workers for RETEST_SECS since the last note is not "unchanged,
     # nothing to do": a run that read a stale hold or found "0 dispatchable" must be
     # asked again, or the swarm stays silent until the next outside event (3.5 h).
+    # #1306: while the set stays unchanged the retest backs off 1 h, 2 h, 4 h, then
+    # REPEAT_SECS (step kept on disk so a restart keeps it). A worker start or a merge since
+    # the last note (events.log, no gh call) drops back to step 0. A new issue resets it below.
+    [ -r "$IDLE_CAPACITY_STEP_FILE" ] && read -r step < "$IDLE_CAPACITY_STEP_FILE"
+    [[ "$step" =~ ^[0-9]+$ ]] && [ "$step" -le 16 ] || step=0
     retest=0
     if [ "$WATCH_IDLE_CAPACITY_RETEST_SECS" -gt 0 ] && [ $((now - seen_ts)) -ge "$WATCH_IDLE_CAPACITY_RETEST_SECS" ] \
         && [ "$(tmux list-windows -t "$SESSION_NAME" -F '#{window_name}' 2>/dev/null | grep -c '^iss-' || true)" -eq 0 ]; then
-        retest=1
-        log_event capacity.idle_check "slots=$slots ready=$ready reason=idle_retest"
+        eff_step=$step
+        idle_capacity_reset_signal "$seen_ts" && { eff_step=0; unchanged=-1; }
+        interval=$((WATCH_IDLE_CAPACITY_RETEST_SECS << eff_step))
+        [ "$interval" -gt "$WATCH_IDLE_CAPACITY_REPEAT_SECS" ] && interval=$WATCH_IDLE_CAPACITY_REPEAT_SECS
+        [ "$interval" -ge "$WATCH_IDLE_CAPACITY_RETEST_SECS" ] || interval=$WATCH_IDLE_CAPACITY_RETEST_SECS
+        if [ $((now - seen_ts)) -ge "$interval" ]; then
+            retest=1
+            step=$eff_step
+            log_event capacity.idle_check "slots=$slots ready=$ready reason=idle_retest step=$step"
+        fi
     fi
     if [ "$retest" -eq 0 ] && [ -n "$set_hash" ] && [ $((now - seen_ts)) -lt "$WATCH_IDLE_CAPACITY_REPEAT_SECS" ] \
         && { [ "$set_hash" = "$seen_hash" ] || { [ -n "$seen_nums" ] && ! idle_set_has_new "$set_nums" "$seen_nums"; }; }; then
@@ -14041,6 +14145,11 @@ idle_capacity_wake_pass() {
         log_event capacity.idle_check "slots=$slots ready=$ready reason=unchanged_set"
         return 0
     fi
+    # Back-off only counts repeats of an unchanged set; a new issue or night-ok label restarts at 0.
+    if [ -n "$seen_hash" ] && { [ "$set_hash" = "$seen_hash" ] || { [ -n "$seen_nums" ] && ! idle_set_has_new "$set_nums" "$seen_nums"; }; }; then
+        [ "$unchanged" -eq -1 ] || unchanged=1
+    fi
+    [ "$unchanged" -eq 1 ] || unchanged=0
 
     log_event capacity.idle_wake "slots=$slots ready=$ready night_ok=$night_ok"
     printf '%s\n' "$now" > "$IDLE_CAPACITY_WAKE_FILE" 2>/dev/null || true
@@ -14049,6 +14158,8 @@ idle_capacity_wake_pass() {
     elif coord_inbox_write idle_capacity "Idle capacity: $slots worker slot(s) free and $ready open issue(s) pass available-issues.sh with no worktree here ($night_ok of them labelled night-ok). Dispatch AVAILABLE work without asking (\`night-ok\` first); \`night_ok=0\` is not \"nothing to do\". Act, then report; if none of it is really dispatchable (epics, open PRs), re-check any standing hold's condition and carve 1-3 issues from the standing priorities in operator-notes before saying so (one line)."; then
         log_event coord.inbox.write "trigger=idle_capacity slots=$slots ready=$ready"
         printf '%s %s %s\n' "$set_hash" "$now" "$set_nums" > "$IDLE_CAPACITY_SET_FILE" 2>/dev/null || true
+        if [ "$unchanged" -eq 1 ]; then step=$((step < 16 ? step + 1 : 16)); else step=0; fi
+        printf '%s\n' "$step" > "$IDLE_CAPACITY_STEP_FILE" 2>/dev/null || true
         { printf '%s %s %s %s\n' "$now" "$slots" "$ready" "$night_ok"; tmux list-windows -t "$SESSION_NAME" -F '#{window_name}' 2>/dev/null | grep '^iss-' || true; } > "$IDLE_CAPACITY_OUTCOME_FILE" 2>/dev/null || true
     else
         echo "[$(date +%T)] WARN: failed to write coord-inbox idle_capacity entry" >&2

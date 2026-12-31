@@ -182,13 +182,13 @@ log_event() { local c="$1"; shift; printf '%s  %-15s %s\n' "$(date -u +%FT%TZ)" 
 extract_fn() { sed -n "/^${1}() {/,/^}/p" "$WATCH"; }
 for fn in coord_inbox_write mtime_epoch is_own_worktree_dir own_worktree_dirs_for_scan \
           has_live_window_draining_brief worker_inbox_brief sideline_reason sidelined_worker_body \
-          sideline_idle_pass sideline_wake_windows_sig sideline_wake_pass stranded_brief_queue_lines stranded_brief_body \
+          sideline_idle_pass sideline_wake_write_failed sideline_wake_slow_check sideline_wake_windows_sig sideline_wake_pass stranded_brief_queue_lines stranded_brief_body \
           stranded_brief_sweep_pass; do
     body="$(extract_fn "$fn")"
     [ -n "$body" ] || red "could not extract '$fn' from $WATCH — renamed?"
     eval "$body"
 done
-declare -A SIDELINE_WAKE_FAIL_LOGGED=() SIDELINE_WAKE_REFUSED=() STRANDED_BRIEF_LOGGED=()
+declare -A SIDELINE_WAKE_FAIL_LOGGED=() SIDELINE_WAKE_SLOW=() SIDELINE_WAKE_SLOW_OUT=() SIDELINE_WAKE_REFUSED=() STRANDED_BRIEF_LOGGED=()
 
 # tmux as a function: one live iss-5 window with a settable activity time.
 LIVE=1; ACTIVITY=0; OTHER=0
@@ -341,6 +341,103 @@ sideline_wake_pass; sideline_wake_pass
 grep -q "watch.wake.error .*issue=5 rc=4" "$EVENTS_LOG" || red "watch.wake.error not logged"
 rm -f "$COORD_INBOX_DIR"/*.md
 green "other wake failures: one coordinator note per issue, deduped"
+
+# issue #1304: exit 6 (slow start, pane alive) is not a failure.
+LIVE=0; has_live_window_draining_brief() { [ "$LIVE" = 1 ]; }   # no window yet: the wake runs
+BRIEF_Q="$(worker_inbox_brief "$WT")"; [ -n "$BRIEF_Q" ] || red "test needs a queued brief"
+unset "SIDELINE_WAKE_FAIL_LOGGED[5]"
+echo 6 > "$TEST_DIR/provision-rc"
+sideline_wake_pass
+[ "$(inbox_notes)" -eq 0 ] || red "rc=6 must not write a note at once"
+grep -q "watch.wake.slow .*issue=5" "$EVENTS_LOG" || red "watch.wake.slow not logged"
+LIVE=1   # the slow-starting window now exists
+sideline_wake_pass   # brief still queued, within grace, pane alive
+[ "$(inbox_notes)" -eq 0 ] || red "rc=6 inside the grace period must stay quiet"
+mv "$BRIEF_Q" "$WT/.swarm/tasks/processing/"   # worker claims the brief
+sideline_wake_pass
+[ "$(inbox_notes)" -eq 0 ] || red "claimed brief must write no note"
+[ -z "${SIDELINE_WAKE_SLOW[5]:-}" ] || red "claimed brief must clear the slow state"
+green "rc=6 then claimed within grace: no note (#1304)"
+[ ! -e "$WT/.swarm/sidelined" ] || red "claimed slow start with a live window must remove the sidelined marker"
+green "claimed slow start clears the sidelined marker (#1304)"
+mv "$WT/.swarm/tasks/processing/$(basename "$BRIEF_Q")" "$BRIEF_Q"; touch "$WT/.swarm/sidelined"
+LIVE=0; sideline_wake_pass   # rc=6 again
+LIVE=1; sideline_wake_pass   # alive, within grace
+LIVE=0; sideline_wake_pass; sideline_wake_pass
+[ "$(inbox_notes)" -eq 1 ] || red "rc=6 then pane death writes exactly one note, got $(inbox_notes)"
+[ -e "$WT/.swarm/sidelined" ] || red "pane death must leave the sidelined marker for the wake retry"
+rm -f "$COORD_INBOX_DIR"/*.md; unset "SIDELINE_WAKE_FAIL_LOGGED[5]"
+green "rc=6 then pane dead: exactly one note, marker kept (#1304)"
+LIVE=0; echo 6 > "$TEST_DIR/provision-rc"
+sideline_wake_pass; LIVE=1
+SIDELINE_WAKE_SLOW[5]="$(( $(date +%s) - 700 ))"$'\t'"${SIDELINE_WAKE_SLOW[5]#*$'\t'}"
+sideline_wake_pass; sideline_wake_pass
+[ "$(inbox_notes)" -eq 1 ] || red "rc=6 past the grace period writes exactly one note, got $(inbox_notes)"
+[ -e "$WT/.swarm/sidelined" ] || red "grace expiry must leave the sidelined marker"
+rm -f "$COORD_INBOX_DIR"/*.md; unset "SIDELINE_WAKE_FAIL_LOGGED[5]" "SIDELINE_WAKE_SLOW[5]"
+green "rc=6 then grace expired: exactly one note, marker kept (#1304)"
+
+# claimed, then the pane died: the brief is stranded in processing/ (one note); in done/ the worker finished (no note)
+reset_slow() { rm -f "$COORD_INBOX_DIR"/*.md; unset "SIDELINE_WAKE_FAIL_LOGGED[5]" "SIDELINE_WAKE_SLOW[5]"; touch "$WT/.swarm/sidelined"
+    for d in processing done; do [ ! -e "$WT/.swarm/tasks/$d/$(basename "$BRIEF_Q")" ] || mv "$WT/.swarm/tasks/$d/$(basename "$BRIEF_Q")" "$BRIEF_Q"; done; }
+mkdir -p "$WT/.swarm/tasks/done"; echo 6 > "$TEST_DIR/provision-rc"
+reset_slow; LIVE=0; sideline_wake_pass; LIVE=1; mv "$BRIEF_Q" "$WT/.swarm/tasks/processing/"
+LIVE=0; sideline_wake_pass; sideline_wake_pass
+[ "$(inbox_notes)" -eq 1 ] || red "claimed then pane dead, brief in processing/: exactly one note, got $(inbox_notes)"
+grep -q "tasks/processing/" "$COORD_INBOX_DIR"/*.md || red "the note must say the brief is in processing/"
+! grep -q "still in .*inbox/" "$COORD_INBOX_DIR"/*.md || red "the note must not claim the brief is in inbox/"
+[ -e "$WT/.swarm/sidelined" ] || red "stranded brief: marker kept"
+green "claimed then pane dead, brief in processing/: one note (#1304)"
+reset_slow; LIVE=0; sideline_wake_pass; LIVE=1; mv "$BRIEF_Q" "$WT/.swarm/tasks/done/"
+LIVE=0; sideline_wake_pass; sideline_wake_pass
+[ "$(inbox_notes)" -eq 0 ] || red "claimed and finished (brief in done/): no note, got $(inbox_notes)"
+[ -z "${SIDELINE_WAKE_SLOW[5]:-}" ] || red "finished brief must clear the slow state"
+green "claimed and finished, brief in done/: no note (#1304)"
+
+# a note already written, the retry exits 6, then the worker claims: marker gone, no second note, dedup cleared
+reset_slow; echo 4 > "$TEST_DIR/provision-rc"; LIVE=0; sideline_wake_pass
+[ "$(inbox_notes)" -eq 1 ] || red "setup: rc=4 writes one note, got $(inbox_notes)"
+echo 6 > "$TEST_DIR/provision-rc"; sideline_wake_pass
+[ -n "${SIDELINE_WAKE_SLOW[5]:-}" ] || red "rc=6 after a note must still be tracked"
+LIVE=1; mv "$BRIEF_Q" "$WT/.swarm/tasks/processing/"; sideline_wake_pass
+[ "$(inbox_notes)" -eq 1 ] || red "no second note for the same brief, got $(inbox_notes)"
+[ ! -e "$WT/.swarm/sidelined" ] || red "claim after a note must remove the sidelined marker"
+[ -z "${SIDELINE_WAKE_FAIL_LOGGED[5]:-}" ] || red "claim with a live window must clear the failure dedup"
+green "note, retry exits 6, then claimed: marker gone, one note, dedup cleared (#1304)"
+
+# claim arriving after the grace expired also clears the marker
+reset_slow; LIVE=0; sideline_wake_pass; LIVE=1
+SIDELINE_WAKE_SLOW[5]="$(( $(date +%s) - 700 ))"$'\t'"${SIDELINE_WAKE_SLOW[5]#*$'\t'}"
+sideline_wake_pass; sideline_wake_pass
+[ "$(inbox_notes)" -eq 1 ] || red "grace expiry: one note, got $(inbox_notes)"
+mv "$BRIEF_Q" "$WT/.swarm/tasks/processing/"; sideline_wake_pass
+[ ! -e "$WT/.swarm/sidelined" ] || red "late claim must remove the sidelined marker"
+[ "$(inbox_notes)" -eq 1 ] || red "late claim writes no second note"
+reset_slow; rm -f "$COORD_INBOX_DIR"/*.md
+green "claim after grace expiry clears the marker (#1304)"
+
+# two queued briefs: the worker claims the first (the one that triggered the wake) while the second waits
+BRIEF_B="$WT/.swarm/tasks/inbox/zz second brief.md"; : > "$BRIEF_B"
+echo 6 > "$TEST_DIR/provision-rc"; echo "slow-start-output" > "$TEST_DIR/provision-out"
+LIVE=0; sideline_wake_pass; LIVE=1
+mv "$BRIEF_Q" "$WT/.swarm/tasks/processing/"
+SIDELINE_WAKE_SLOW[5]="$(( $(date +%s) - 700 ))"$'\t'"${SIDELINE_WAKE_SLOW[5]#*$'\t'}"
+sideline_wake_pass; sideline_wake_pass
+[ "$(inbox_notes)" -eq 0 ] || red "first brief claimed, second queued: no note expected, got $(inbox_notes)"
+[ ! -e "$WT/.swarm/sidelined" ] || red "two-brief claimed start must remove the marker"
+mv "$WT/.swarm/tasks/processing/$(basename "$BRIEF_Q")" "$BRIEF_Q"; rm -f "$BRIEF_B" "$TEST_DIR/provision-out"
+green "two queued briefs, first claimed: no false note after grace (#1304)"
+
+# the note keeps the wake output (and omits the section when there is none)
+touch "$WT/.swarm/sidelined"; LIVE=0; echo "slow-start-output" > "$TEST_DIR/provision-out"
+sideline_wake_pass; LIVE=0; sideline_wake_pass
+grep -q "slow-start-output" "$COORD_INBOX_DIR"/*.md || red "note must carry the wake's last output"
+rm -f "$COORD_INBOX_DIR"/*.md "$TEST_DIR/provision-out"; unset "SIDELINE_WAKE_FAIL_LOGGED[5]" "SIDELINE_WAKE_SLOW[5]"
+sideline_wake_pass; LIVE=0; sideline_wake_pass
+! grep -q "Last output" "$COORD_INBOX_DIR"/*.md || red "empty output must drop the Last output section"
+rm -f "$COORD_INBOX_DIR"/*.md; unset "SIDELINE_WAKE_FAIL_LOGGED[5]" "SIDELINE_WAKE_SLOW[5]"
+green "note carries wake output, section omitted when empty (#1304)"
+eval "$(extract_fn has_live_window_draining_brief)"
 
 echo 0 > "$TEST_DIR/provision-rc"
 sideline_wake_pass
