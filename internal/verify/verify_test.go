@@ -152,11 +152,98 @@ func TestEvaluateRiskFloor_BumpsMigrationAndLargeDiff(t *testing.T) {
 	gitRun("add", ".")
 	gitRun("commit", "-m", "add migration")
 
-	eval, err := EvaluateRiskFloor(context.Background(), repo, "main", result.RiskLow, 300)
+	eval, err := EvaluateRiskFloor(context.Background(), repo, "main", result.RiskLow, 300, nil)
 	if err != nil {
 		t.Fatalf("EvaluateRiskFloor: %v", err)
 	}
 	if eval.EffectiveRisk != result.RiskHigh {
 		t.Fatalf("EffectiveRisk = %q, want high (reasons=%v)", eval.EffectiveRisk, eval.Reasons)
 	}
+}
+
+func TestEvaluateRiskFloor_ExtraProtectedPaths(t *testing.T) {
+	gitRun := func(repo string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	write := func(repo, rel, body string) {
+		t.Helper()
+		full := filepath.Join(repo, rel)
+		_ = os.MkdirAll(filepath.Dir(full), 0o755)
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// scenario sets up main (with app.py from the helper plus base files), then a
+	// feature branch where mutate changes things; returns the evaluation.
+	run := func(patterns []string, mutate func(repo string)) *RiskEvaluation {
+		t.Helper()
+		repo := initTempGitRepo(t)
+		write(repo, "ops/keep.txt", "protected content line one\nline two\nline three\n")
+		gitRun(repo, "add", ".")
+		gitRun(repo, "commit", "-m", "base")
+		gitRun(repo, "checkout", "-b", "feat/x")
+		mutate(repo)
+		gitRun(repo, "add", "-A")
+		gitRun(repo, "commit", "-m", "change")
+		ev, err := EvaluateRiskFloor(context.Background(), repo, "main", result.RiskLow, 300, patterns)
+		if err != nil {
+			t.Fatalf("EvaluateRiskFloor: %v", err)
+		}
+		return ev
+	}
+	hasReason := func(ev *RiskEvaluation, path string) bool {
+		for _, r := range ev.Reasons {
+			if strings.HasPrefix(r, "protected_path:"+path+" ") {
+				return true
+			}
+		}
+		return false
+	}
+
+	t.Run("exact path raises to high with the path as reason", func(t *testing.T) {
+		ev := run([]string{"ops/keep.txt"}, func(r string) { write(r, "ops/keep.txt", "changed\n") })
+		if ev.EffectiveRisk != result.RiskHigh || !hasReason(ev, "ops/keep.txt") {
+			t.Fatalf("got %q %v", ev.EffectiveRisk, ev.Reasons)
+		}
+	})
+	t.Run("double-star pattern", func(t *testing.T) {
+		ev := run([]string{"ops/**"}, func(r string) { write(r, "ops/deep/new.txt", "x\n") })
+		if ev.EffectiveRisk != result.RiskHigh || !hasReason(ev, "ops/deep/new.txt") {
+			t.Fatalf("got %q %v", ev.EffectiveRisk, ev.Reasons)
+		}
+	})
+	t.Run("rename away from a protected path is flagged by the old path", func(t *testing.T) {
+		ev := run([]string{"ops/keep.txt"}, func(r string) {
+			gitRun(r, "mv", "ops/keep.txt", "docs/moved.txt")
+		})
+		if ev.EffectiveRisk != result.RiskHigh || !hasReason(ev, "ops/keep.txt") {
+			t.Fatalf("got %q %v files=%v", ev.EffectiveRisk, ev.Reasons, ev.FilesChanged)
+		}
+	})
+	t.Run("rename into a protected path is flagged by the new path", func(t *testing.T) {
+		ev := run([]string{"vault/**"}, func(r string) {
+			gitRun(r, "mv", "ops/keep.txt", "vault/keep.txt")
+		})
+		if ev.EffectiveRisk != result.RiskHigh || !hasReason(ev, "vault/keep.txt") {
+			t.Fatalf("got %q %v", ev.EffectiveRisk, ev.Reasons)
+		}
+	})
+	t.Run("look-alike paths do not match", func(t *testing.T) {
+		ev := run([]string{"ops/keep.txt", "infra/**"}, func(r string) {
+			write(r, "ops/keep.txt.bak", "x\n")
+			write(r, "myinfra/a.tf", "x\n")
+			write(r, "infra2/a.tf", "x\n")
+		})
+		if ev.EffectiveRisk != result.RiskLow || len(ev.Reasons) != 0 {
+			t.Fatalf("look-alikes must not match: %q %v", ev.EffectiveRisk, ev.Reasons)
+		}
+	})
 }

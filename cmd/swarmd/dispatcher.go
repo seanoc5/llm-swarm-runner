@@ -493,7 +493,7 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 	runRow.HeadSHA = workerRes.HeadSHA
 
 	// C3: Compute authoritative deterministic risk_effective from the actual git diff.
-	riskEval, riskErr := verify.EvaluateRiskFloor(ctx, wtPath, rc.DefaultBranch, workerRes.RiskClaimed, rc.Governance.RiskFloor.MaxLines)
+	riskEval, riskErr := verify.EvaluateRiskFloor(ctx, wtPath, rc.DefaultBranch, workerRes.RiskClaimed, rc.Governance.RiskFloor.MaxLines, rc.Governance.RiskFloor.ExtraProtectedPaths)
 	effectiveRisk := string(workerRes.RiskClaimed)
 	var riskReasons []string
 	if riskErr == nil && riskEval != nil {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/seanoc5/llm-swarm-runner/internal/config"
 	"github.com/seanoc5/llm-swarm-runner/internal/result"
 	"github.com/seanoc5/llm-swarm-runner/internal/store"
 	"github.com/seanoc5/llm-swarm-runner/internal/ulid"
@@ -102,6 +103,7 @@ func EvaluateRiskFloor(
 	baseRef string,
 	claimed result.RiskLevel,
 	maxLowLines int,
+	extraProtected []string,
 ) (*RiskEvaluation, error) {
 	if maxLowLines <= 0 {
 		maxLowLines = 300
@@ -110,7 +112,7 @@ func EvaluateRiskFloor(
 		claimed = result.RiskLow
 	}
 
-	out, err := exec.CommandContext(ctx, "git", "-C", worktreePath, "diff", "--numstat", baseRef+"...HEAD").Output()
+	out, err := exec.CommandContext(ctx, "git", "-C", worktreePath, "diff", "--numstat", "-z", "-M", baseRef+"...HEAD").Output()
 	if err != nil {
 		return nil, fmt.Errorf("verify: git diff --numstat: %w", err)
 	}
@@ -123,34 +125,76 @@ func EvaluateRiskFloor(
 		}
 	}
 
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if line == "" {
-			continue
-		}
-		parts := strings.Split(line, "\t")
-		if len(parts) < 3 {
-			continue
-		}
-		add, _ := strconv.Atoi(parts[0])
-		del, _ := strconv.Atoi(parts[1])
-		path := parts[2]
-		eval.LinesChanged += add + del
-		eval.FilesChanged = append(eval.FilesChanged, path)
+	for _, c := range parseNumstatZ(string(out)) {
+		eval.LinesChanged += c.lines
+		eval.FilesChanged = append(eval.FilesChanged, c.path)
 
-		if migrationPathRe.MatchString(path) {
-			bump(result.RiskHigh, "migration:"+path)
-		}
-		if sensitivePathRe.MatchString(path) {
-			bump(result.RiskHigh, "sensitive:"+path)
-		}
-		if buildPathRe.MatchString(path) {
-			bump(result.RiskMedium, "build_config:"+path)
+		// A rename counts under both names, so moving a file out of a protected
+		// path is still flagged.
+		for _, p := range c.names() {
+			if migrationPathRe.MatchString(p) {
+				bump(result.RiskHigh, "migration:"+p)
+			}
+			if sensitivePathRe.MatchString(p) {
+				bump(result.RiskHigh, "sensitive:"+p)
+			}
+			if buildPathRe.MatchString(p) {
+				bump(result.RiskMedium, "build_config:"+p)
+			}
+			for _, pat := range extraProtected {
+				if config.MatchProtectedPath(pat, p) {
+					bump(result.RiskHigh, "protected_path:"+p+" (matches "+pat+")")
+					break
+				}
+			}
 		}
 	}
 	if eval.LinesChanged > maxLowLines {
 		bump(result.RiskMedium, fmt.Sprintf("lines_changed:%d>%d", eval.LinesChanged, maxLowLines))
 	}
 	return eval, nil
+}
+
+type numstatEntry struct {
+	lines   int
+	path    string // new path
+	oldPath string // set only for renames/copies
+}
+
+func (e numstatEntry) names() []string {
+	if e.oldPath != "" {
+		return []string{e.oldPath, e.path}
+	}
+	return []string{e.path}
+}
+
+// parseNumstatZ parses `git diff --numstat -z -M`: "add\tdel\tpath\0" for plain
+// changes and "add\tdel\t\0old\0new\0" for renames. Binary files report "-".
+func parseNumstatZ(out string) []numstatEntry {
+	var entries []numstatEntry
+	fields := strings.Split(out, "\x00")
+	for i := 0; i < len(fields); i++ {
+		f := strings.TrimLeft(fields[i], "\n")
+		if f == "" {
+			continue
+		}
+		parts := strings.SplitN(f, "\t", 3)
+		if len(parts) < 3 {
+			continue
+		}
+		add, _ := strconv.Atoi(parts[0])
+		del, _ := strconv.Atoi(parts[1])
+		e := numstatEntry{lines: add + del, path: parts[2]}
+		if parts[2] == "" { // rename: next two fields are old and new
+			if i+2 >= len(fields) {
+				break
+			}
+			e.oldPath, e.path = fields[i+1], fields[i+2]
+			i += 2
+		}
+		entries = append(entries, e)
+	}
+	return entries
 }
 
 func riskRank(r result.RiskLevel) int {

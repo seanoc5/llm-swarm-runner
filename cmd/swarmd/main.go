@@ -319,6 +319,9 @@ func applyHostProjectOverrides(rc *config.RepoConfig, ref config.ProjectRef, pro
 // in swarmd's environment: docker silently drops those. It warns rather than fails
 // because --check-config may run in a shell other than the daemon's.
 func warnMissingEnv(w io.Writer, rc *config.RepoConfig) {
+	for _, u := range rc.UnsupportedSettings() {
+		fmt.Fprintf(w, "WARNING: %s: %s\n", rc.Repo, u)
+	}
 	for _, n := range config.MissingEnv(rc.EnvAllow) {
 		fmt.Fprintf(w, "WARNING: %s: env_allow variable %s is not set in this environment; workers will not receive it\n", rc.Repo, n)
 	}
