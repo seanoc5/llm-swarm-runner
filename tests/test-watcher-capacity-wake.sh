@@ -37,6 +37,8 @@ WATCH_IDLE_CAPACITY_REPEAT_SECS=21600
 WATCH_IDLE_CAPACITY_RETEST_SECS=3600
 IDLE_CAPACITY_SET_FILE="$PROJECT_DIR/.swarm/idle-capacity-set.last"
 IDLE_CAPACITY_OUTCOME_FILE="$PROJECT_DIR/.swarm/idle-capacity-outcome.pending"
+IDLE_CAPACITY_STEP_FILE="$PROJECT_DIR/.swarm/idle-capacity-step.last"
+EVENTS_LOG="$PROJECT_DIR/.swarm/events.log"
 CI_FAILING_RING_DIR="$PROJECT_DIR/.swarm/ci-failing-ring-pending"
 APPROVAL_REMIND_STATE_FILE="$PROJECT_DIR/.swarm/approval-remind.state"
 APPROVAL_REMIND_LOG="$PROJECT_DIR/.swarm/approval-reminders.log"
@@ -48,6 +50,9 @@ for fn in idle_set_has_new approval_remind_due_secs approval_reminder_pass block
     declare -F "$fn" >/dev/null || red "could not extract $fn from coordinator-watch.sh"
 done
 LAST_IDLE_CAPACITY_CHECK=0
+# #1306: reset-signal helper extracted separately (keeps the eval/for lines above identical to master)
+eval "$(sed -n '/^idle_capacity_reset_signal() {/,/^}/p' "$WATCH")"
+declare -F idle_capacity_reset_signal >/dev/null || red "could not extract idle_capacity_reset_signal from coordinator-watch.sh"
 
 # ── stubs ────────────────────────────────────────────────────────────────────
 EV="$T/events"; : > "$EV"
@@ -85,7 +90,7 @@ echo '[{"number":10,"labels":[{"name":"night-ok"}]},{"number":11,"labels":[{"nam
 
 notes() { find "$COORD_INBOX_DIR" -maxdepth 1 -name "*-$1-*.md" 2>/dev/null | wc -l | tr -d ' '; }
 rings() { [ -f "$RANG" ] && wc -l < "$RANG" | tr -d ' ' || echo 0; }
-reset() { rm -rf "$CI_FAILING_RING_DIR" "$COORD_INBOX_DIR" "$RANG" "$IDLE_CAPACITY_WAKE_FILE" "$IDLE_CAPACITY_SET_FILE" "$IDLE_CAPACITY_OUTCOME_FILE" "$DISPATCH_PAUSE_SEEN_FILE" "$HOST_LOAD_REFUSED_FILE" "$APPROVAL_REMIND_STATE_FILE" "$APPROVAL_REMIND_LOG"; LAST_BLOCKED_PR_SWEEP=0; : > "$EV"; LAST_IDLE_CAPACITY_CHECK=0; HOLD=""; BUSY=0; APPROVAL_AGE=""; }
+reset() { rm -rf "$IDLE_CAPACITY_STEP_FILE" "$EVENTS_LOG" "$CI_FAILING_RING_DIR" "$COORD_INBOX_DIR" "$RANG" "$IDLE_CAPACITY_WAKE_FILE" "$IDLE_CAPACITY_SET_FILE" "$IDLE_CAPACITY_OUTCOME_FILE" "$DISPATCH_PAUSE_SEEN_FILE" "$HOST_LOAD_REFUSED_FILE" "$APPROVAL_REMIND_STATE_FILE" "$APPROVAL_REMIND_LOG"; LAST_BLOCKED_PR_SWEEP=0; : > "$EV"; LAST_IDLE_CAPACITY_CHECK=0; HOLD=""; BUSY=0; APPROVAL_AGE=""; }
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 check "free slots = min(MAX_WORKERS - iss windows, MAX_TMUX_WINDOWS - windows)" "2" "$(capacity_free_slots)"
@@ -661,6 +666,82 @@ util"
 WATCH_IDLE_CAPACITY_RETEST_SECS=0
 idle_capacity_wake_pass || true
 check "RETEST_SECS=0: off" "0" "$(notes idle_capacity)"
+WATCH_IDLE_CAPACITY_RETEST_SECS=3600
+WINDOWS="$SAVED_WINDOWS"
+
+# ── retest back-off (#1306): 1 h, 2 h, 4 h, then 6 h while the set is unchanged ──
+# Faked clock: each round rewinds both state files so the last note looks AGE seconds old.
+age_back() { # <secs>
+    local t=$(( $(date +%s) - $1 ))
+    echo "$t" > "$IDLE_CAPACITY_WAKE_FILE"
+    echo "$(cut -d' ' -f1 "$IDLE_CAPACITY_SET_FILE") $t $(cut -d' ' -f3 "$IDLE_CAPACITY_SET_FILE")" > "$IDLE_CAPACITY_SET_FILE"
+}
+round() { # <age secs> -> prints notes written
+    rm -f "$COORD_INBOX_DIR"/*-idle_capacity-*.md
+    age_back "$1"; idle_capacity_wake_pass || true; notes idle_capacity
+}
+ev() { echo "$(date -u -d "@$(( $(date +%s) - $2 ))" +%Y-%m-%dT%H:%M:%SZ)  $(printf '%-15s' "$1") x" >> "$EVENTS_LOG"; }
+WINDOWS="coordinator
+util"
+reset
+echo '[{"number":10,"labels":[]},{"number":11,"labels":[]}]' > "$AVAILABLE_JSON"
+idle_capacity_wake_pass || true                                   # first note, step 0
+check "backoff: first note step file is 0" "0" "$(cat "$IDLE_CAPACITY_STEP_FILE")"
+check "step0: 59 min is too early" "0" "$(round 3540)"
+check "step0: 1 h notes (#1156 kept)" "1" "$(round 3700)"
+check "now step 1" "1" "$(cat "$IDLE_CAPACITY_STEP_FILE")"
+check "step1: 1 h 10 min is too early" "0" "$(round 4200)"
+check "step1: 2 h notes" "1" "$(round 7300)"
+check "step2: 3 h is too early" "0" "$(round 10800)"
+check "step2: 4 h notes" "1" "$(round 14500)"
+check "step3: 5 h is too early" "0" "$(round 18000)"
+check "step3: 6 h notes (cap)" "1" "$(round 21700)"
+check "step4 stays capped: 5 h too early" "0" "$(round 18000)"
+check "step4: 6 h notes again" "1" "$(round 21700)"
+check "step file counts up" "5" "$(cat "$IDLE_CAPACITY_STEP_FILE")"
+
+echo 16 > "$IDLE_CAPACITY_STEP_FILE"
+check "step 16 stays capped at 6 h: 5 h too early" "0" "$(round 18000)"
+check "step 16 stays capped at 6 h: 6 h notes" "1" "$(round 21700)"
+check "step written stays 16 (does not wrap to damaged)" "16" "$(cat "$IDLE_CAPACITY_STEP_FILE")"
+echo 99 > "$IDLE_CAPACITY_STEP_FILE"
+check "damaged (out-of-range) step file = step 0: 1 h notes" "1" "$(round 3700)"
+echo "junk" > "$IDLE_CAPACITY_STEP_FILE"
+check "damaged (junk) step file = step 0: 1 h notes" "1" "$(round 3700)"
+rm -f "$IDLE_CAPACITY_STEP_FILE"
+check "missing step file = step 0: 1 h notes" "1" "$(round 3700)"
+
+# worker start since last note -> back to 1 h
+echo 3 > "$IDLE_CAPACITY_STEP_FILE"; : > "$EVENTS_LOG"
+check "step3 and no signal: 2 h is too early" "0" "$(round 7300)"
+ev worker.start 600
+check "worker.start since last note: 1 h notes again" "1" "$(round 3700)"
+check "reset leaves step 0" "0" "$(cat "$IDLE_CAPACITY_STEP_FILE")"
+# events older than the last note do not count
+echo 3 > "$IDLE_CAPACITY_STEP_FILE"; : > "$EVENTS_LOG"; ev worker.start 9000
+check "old worker.start (before last note): still backed off" "0" "$(round 3700)"
+# merges (swarm + out-of-band) reset
+for kind in merge.done oob_merge.detected; do
+    echo 3 > "$IDLE_CAPACITY_STEP_FILE"; : > "$EVENTS_LOG"; ev "$kind" 100
+    check "$kind since last note: 1 h notes again" "1" "$(round 3700)"
+done
+echo 3 > "$IDLE_CAPACITY_STEP_FILE"; : > "$EVENTS_LOG"; ev worker.start.failed 100
+check "worker.start.failed is not a start" "0" "$(round 3700)"
+
+# a new issue notes at the next check and resets the step
+echo 3 > "$IDLE_CAPACITY_STEP_FILE"; : > "$EVENTS_LOG"
+echo '[{"number":10,"labels":[]},{"number":11,"labels":[]},{"number":12,"labels":[]}]' > "$AVAILABLE_JSON"
+check "new issue 5 min after a note: notes (as today)" "1" "$(round 3000)"
+check "new issue resets step to 0" "0" "$(cat "$IDLE_CAPACITY_STEP_FILE")"
+# a new night-ok label too
+echo 3 > "$IDLE_CAPACITY_STEP_FILE"
+echo '[{"number":10,"labels":[]},{"number":11,"labels":[]},{"number":12,"labels":[{"name":"night-ok"}]}]' > "$AVAILABLE_JSON"
+check "new night-ok label notes" "1" "$(round 3000)"
+check "night-ok resets step to 0" "0" "$(cat "$IDLE_CAPACITY_STEP_FILE")"
+
+# RETEST_SECS=0 still turns the retest off
+echo 2 > "$IDLE_CAPACITY_STEP_FILE"; WATCH_IDLE_CAPACITY_RETEST_SECS=0
+check "RETEST_SECS=0: no retest with backoff code" "0" "$(round 7300)"
 WATCH_IDLE_CAPACITY_RETEST_SECS=3600
 WINDOWS="$SAVED_WINDOWS"
 
