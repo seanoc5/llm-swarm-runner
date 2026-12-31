@@ -157,3 +157,29 @@ run_case "real failure with no newer run still -> fail" '[{
     {"__typename":"CheckRun","workflowName":"CI","name":"pr","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-12-11T10:00:00Z","completedAt":"2026-12-11T10:05:00Z"}
   ]
 }]' "fail"
+# Issue #1347: run 1 (id 100) was cancelled as superseded, all rows including the
+# dependent "db" job; run 2 (id 200) is queued and has no "db" row yet. The cancelled
+# db row is superseded by the newer run of the same workflow: pending, never fail.
+run_case "cancelled older run + newer run with no row for that job yet -> pending" '[{
+  "number": 4983, "body": "",
+  "statusCheckRollup": [
+    {"__typename":"CheckRun","workflowName":"CI","name":"detect","status":"COMPLETED","conclusion":"CANCELLED","detailsUrl":"https://github.com/o/r/actions/runs/100/job/1","startedAt":"2026-12-31T01:00:00Z","completedAt":"2026-12-31T01:00:05Z"},
+    {"__typename":"CheckRun","workflowName":"CI","name":"db","status":"COMPLETED","conclusion":"CANCELLED","detailsUrl":"https://github.com/o/r/actions/runs/100/job/2","startedAt":"2026-12-31T01:00:06Z","completedAt":"2026-12-31T01:00:07Z"},
+    {"__typename":"CheckRun","workflowName":"CI","name":"detect","status":"QUEUED","conclusion":"","detailsUrl":"https://github.com/o/r/actions/runs/200/job/3","startedAt":"2026-12-31T01:05:00Z","completedAt":"0001-01-01T00:00:00Z"}
+  ]
+}]' "pending"
+# Same shape, but the newest run really failed: exactly the real failure still reads fail.
+run_case "newer run really failed beside a superseded cancelled db row -> fail" '[{
+  "number": 4983, "body": "",
+  "statusCheckRollup": [
+    {"__typename":"CheckRun","workflowName":"CI","name":"db","status":"COMPLETED","conclusion":"CANCELLED","detailsUrl":"https://github.com/o/r/actions/runs/100/job/2","startedAt":"2026-12-31T01:00:06Z","completedAt":"2026-12-31T01:00:07Z"},
+    {"__typename":"CheckRun","workflowName":"CI","name":"unit","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://github.com/o/r/actions/runs/200/job/3","startedAt":"2026-12-31T01:05:00Z","completedAt":"2026-12-31T01:06:00Z"}
+  ]
+}]' "fail"
+# A cancelled row in the NEWEST run is still a real (cancelled) state: fail.
+run_case "cancelled row in the newest run only -> fail" '[{
+  "number": 4983, "body": "",
+  "statusCheckRollup": [
+    {"__typename":"CheckRun","workflowName":"CI","name":"db","status":"COMPLETED","conclusion":"CANCELLED","detailsUrl":"https://github.com/o/r/actions/runs/200/job/2","startedAt":"2026-12-31T01:00:06Z","completedAt":"2026-12-31T01:00:07Z"}
+  ]
+}]' "fail"

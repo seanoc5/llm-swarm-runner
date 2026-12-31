@@ -5226,7 +5226,16 @@ pr_ci_read_gh() {
 # $CI_ROLLUP_DROP_LIVENESS_JQ's `ci_real` first.
 pr_ci_jq() {
     cat <<'PRCIJQ'
-def ci: (.statusCheckRollup // [] | ci_real) as $all
+def run_id: ((.detailsUrl // "") | capture("/actions/runs/(?<r>[0-9]+)").r? // "0") | tonumber;
+def ci: (.statusCheckRollup // [] | ci_real) as $raw
+                    # issue #1347: a CANCELLED row from an older run of a workflow is
+                    # superseded once a newer run of the same workflow exists on this
+                    # head, even when that run has no row for this job yet (a dependent
+                    # job such as db is only created after its predecessor finishes).
+                    # Run id comes from the check's detailsUrl; rows without one are kept.
+                    | ($raw | group_by(.workflowName // "") | map({k: (.[0].workflowName // ""), m: (map(run_id) | max)})) as $newest_run
+                    | ($raw | map(. as $e | select(((.conclusion // "") == "CANCELLED" and run_id > 0
+                          and (run_id < ($newest_run | map(select(.k == ($e.workflowName // ""))) | .[0].m))) | not))) as $all
                     # Collapse to the newest run per check (workflow + job
                     # name, falling back to legacy status-context "context")
                     # first — a rerun or a concurrency-superseded run leaves
