@@ -570,6 +570,11 @@ func (r *RepoConfig) Validate(agyEnabled bool) error {
 	if r.Queue.NightWindow != "" && !hhmmRangeRe.MatchString(r.Queue.NightWindow) {
 		errs = append(errs, fmt.Sprintf("queue.night_window %q must be HH:MM-HH:MM", r.Queue.NightWindow))
 	}
+	for _, pat := range r.Governance.RiskFloor.ExtraProtectedPaths {
+		if err := ValidateProtectedPattern(pat); err != nil {
+			errs = append(errs, "governance.risk_floor.extra_protected_paths: "+err.Error())
+		}
+	}
 	if r.Deploy.App != "" && strings.ContainsAny(r.Deploy.App, " \t/\\;|&$") {
 		errs = append(errs, fmt.Sprintf("deploy.app %q contains unsafe characters", r.Deploy.App))
 	}
