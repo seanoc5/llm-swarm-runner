@@ -2991,6 +2991,8 @@ WATCH_TIMER_TICK_SECS="${WATCH_TIMER_TICK_SECS:-2}"
 . "$SCRIPT_DIR/_pane-composer.sh"
 # shellcheck source=_github-source.sh
 . "$SCRIPT_DIR/_github-source.sh"   # issue #1210: GITHUB_SOURCE=gh|cminder read path
+# shellcheck source=_gh-cache-guard.sh
+. "$SCRIPT_DIR/_gh-cache-guard.sh"  # evict stale 24h-cached GraphQL RATE_LIMIT errors in ~/.cache/gh
 # shellcheck source=_conflict-brief.sh
 . "$SCRIPT_DIR/_conflict-brief.sh"
 # shellcheck source=_checkout-staleness.sh
@@ -4055,6 +4057,7 @@ format_event_line() {
                 *)                            glyph="⚠"; color=$'\033[33m' ;;
             esac ;;
         activity_poll.error)             glyph="✗"; color=$'\033[31m' ;;
+        gh_cache.evicted)                glyph="♻"; color=$'\033[33m' ;;
         watch.check_on_done)
             case "$kv" in
                 *result=pass*)     glyph="✓"; color=$'\033[32m' ;;
@@ -5551,6 +5554,7 @@ pr_poll_pass() {
         prs="$(cd "$PROJECT_DIR" && gh pr list --state all --limit 500 \
             --json headRefName,state,number,createdAt,isDraft \
             --jq '.[] | "\(.headRefName)\t\(.state)\t\(.number)\t\(.createdAt)\t\(.isDraft)"' 2>/dev/null)" || {
+            gh_cache_evict_poisoned_ratelimit pr_poll || true
             log_event pr_poll.error "reason=gh_pr_list_failed"
             return 0
         }
@@ -6078,20 +6082,34 @@ activity_poll_pass() {
         fi
     fi
     if [ "$from_mirror" = "0" ]; then
-    merged_prs="$(cd "$PROJECT_DIR" && gh pr list --state merged --limit 100 \
+    if ! merged_prs="$(cd "$PROJECT_DIR" && gh pr list --state merged --limit 100 \
             --search "merged:>=$since" \
             --json number,title,headRefName \
-            --jq '.[] | "\(.number)\t\(.title)\t\(.headRefName)"' 2>/dev/null)" || {
-        log_event activity_poll.error "reason=gh_pr_list_failed"
-        return 0
-    }
-    closed_issues="$(cd "$PROJECT_DIR" && gh issue list --state closed --limit 100 \
+            --jq '.[] | "\(.number)\t\(.title)\t\(.headRefName)"' 2>/dev/null)"; then
+        if gh_cache_evict_poisoned_ratelimit activity_poll && merged_prs="$(cd "$PROJECT_DIR" && gh pr list --state merged --limit 100 \
+                --search "merged:>=$since" \
+                --json number,title,headRefName \
+                --jq '.[] | "\(.number)\t\(.title)\t\(.headRefName)"' 2>/dev/null)"; then
+            :
+        else
+            log_event activity_poll.error "reason=gh_pr_list_failed"
+            return 0
+        fi
+    fi
+    if ! closed_issues="$(cd "$PROJECT_DIR" && gh issue list --state closed --limit 100 \
             --search "closed:>=$since" \
             --json number,title \
-            --jq '.[] | "\(.number)\t\(.title)"' 2>/dev/null)" || {
-        log_event activity_poll.error "reason=gh_issue_list_failed"
-        return 0
-    }
+            --jq '.[] | "\(.number)\t\(.title)"' 2>/dev/null)"; then
+        if gh_cache_evict_poisoned_ratelimit activity_poll && closed_issues="$(cd "$PROJECT_DIR" && gh issue list --state closed --limit 100 \
+                --search "closed:>=$since" \
+                --json number,title \
+                --jq '.[] | "\(.number)\t\(.title)"' 2>/dev/null)"; then
+            :
+        else
+            log_event activity_poll.error "reason=gh_issue_list_failed"
+            return 0
+        fi
+    fi
     fi
 
     # Both queries succeeded. Compute the candidate next cursor —
@@ -6236,13 +6254,20 @@ oob_merge_alert_pass() {
     local since="$LAST_OOB_MERGE_TS" now_epoch cutoff new_cursor rows
     now_epoch=$(date +%s)
     cutoff="$(date -u -d "@$((now_epoch - WATCH_OOB_MERGE_GRACE_SECS))" +'%Y-%m-%dT%H:%M:%SZ')"
-    rows="$(cd "$PROJECT_DIR" && gh pr list --state merged --limit 100 \
+    if ! rows="$(cd "$PROJECT_DIR" && gh pr list --state merged --limit 100 \
             --search "merged:>=$since" \
             --json number,title,url,baseRefName,headRefOid,mergeCommit,mergedAt,mergedBy \
-            --jq '.[] | [.number, (.url // "-"), (.baseRefName // "-"), (.headRefOid // "-"), ((.mergeCommit.oid) // "-"), (.mergedAt // "-"), ((.mergedBy.login) // "-"), ((.title // "-") | gsub("[\\t\\n\\r]"; " "))] | @tsv' 2>/dev/null)" || {
-        log_event oob_merge.error "reason=gh_pr_list_failed"
-        return 0
-    }
+            --jq '.[] | [.number, (.url // "-"), (.baseRefName // "-"), (.headRefOid // "-"), ((.mergeCommit.oid) // "-"), (.mergedAt // "-"), ((.mergedBy.login) // "-"), ((.title // "-") | gsub("[\\t\\n\\r]"; " "))] | @tsv' 2>/dev/null)"; then
+        if gh_cache_evict_poisoned_ratelimit oob_merge && rows="$(cd "$PROJECT_DIR" && gh pr list --state merged --limit 100 \
+                --search "merged:>=$since" \
+                --json number,title,url,baseRefName,headRefOid,mergeCommit,mergedAt,mergedBy \
+                --jq '.[] | [.number, (.url // "-"), (.baseRefName // "-"), (.headRefOid // "-"), ((.mergeCommit.oid) // "-"), (.mergedAt // "-"), ((.mergedBy.login) // "-"), ((.title // "-") | gsub("[\\t\\n\\r]"; " "))] | @tsv' 2>/dev/null)"; then
+            :
+        else
+            log_event oob_merge.error "reason=gh_pr_list_failed"
+            return 0
+        fi
+    fi
     new_cursor="$(date -u -d "@$((now_epoch - WATCH_OOB_MERGE_GRACE_SECS - ACTIVITY_POLL_OVERLAP_SECS))" +'%Y-%m-%dT%H:%M:%SZ')"
     [[ "$new_cursor" > "$since" ]] || new_cursor="$since"
 
@@ -14099,7 +14124,12 @@ idle_capacity_wake_pass() {
     compgen -G "$COORD_INBOX_DIR/*-idle_capacity-*.md" >/dev/null && return 0
 
     LAST_IDLE_CAPACITY_CHECK=$now
-    counts="$(dispatchable_issue_counts)" || { log_event capacity.idle_check "reason=available_issues_failed"; return 0; }
+    if ! counts="$(dispatchable_issue_counts)"; then
+        if ! { gh_cache_evict_poisoned_ratelimit idle_capacity && counts="$(dispatchable_issue_counts)"; }; then
+            log_event capacity.idle_check "reason=available_issues_failed"
+            return 0
+        fi
+    fi
     read -r ready night_ok set_hash set_nums <<< "$counts"
     [[ "${ready:-}" =~ ^[0-9]+$ ]] || return 0
     [[ "${night_ok:-}" =~ ^[0-9]+$ ]] || night_ok=0
@@ -14732,6 +14762,7 @@ run_poll() {
 # restarts. (COORD_WAKE_RETRY_SECS, issue #422's older dirty-draft retry,
 # has this identical gap and predates this fix — out of scope here, but
 # worth folding in alongside this one if it's ever revisited.)
+gh_cache_evict_poisoned_ratelimit startup || true
 if [ "$WATCH_PR_POLL_SECS" -gt 0 ] || [ "$WATCH_CHECK_ON_DONE" = "1" ] || [ "$WATCH_ORPHAN_SWEEP_SECS" -gt 0 ] || [ "$WATCH_READY_SWEEP_SECS" -gt 0 ] || [ "$WATCH_STALE_CHECKOUT_SECS" -gt 0 ] || [ "$WATCH_BG_VIOLATION_SWEEP_SECS" -gt 0 ] || [ "$WATCH_TIMEOUT_RETRY_SWEEP_SECS" -gt 0 ] || [ "$WATCH_ACTIVITY_POLL_SECS" -gt 0 ] || [ "$WATCH_WORKTREE_SWEEP_SECS" -gt 0 ] || [ "$WATCH_PENDING_BRIEF_SWEEP_SECS" -gt 0 ] || [ "$WATCH_PR_STATUS_SWEEP_SECS" -gt 0 ] || [ "$WATCH_STRANDED_BRIEF_SWEEP_SECS" -gt 0 ] || [ "$WATCH_RUNNER_HEALTH_SECS" -gt 0 ] || [ "$WATCH_CMINDER_EVENTS_SECS" -gt 0 ] || [ "$WATCH_SIBLING_SWEEP_SECS" -gt 0 ] || [ "$COORD_WAKE_HOLD_RETRY_SECS" -gt 0 ] || [ "$WATCH_SIDELINE_SWEEP_SECS" -gt 0 ] || { [ "$WATCH_WINDOW_FLAGS" = "1" ] && [ "$WATCH_WINDOW_FLAGS_SWEEP_SECS" -gt 0 ]; }; then
     run_watch_timer_loop &
     WATCH_TIMER_PID=$!
