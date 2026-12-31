@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -78,5 +79,125 @@ func TestBuildDockerRunArgs_ProfileIsolation(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(args, " "), "--network host") {
 		t.Fatalf("standard missing --network host: %v", args)
+	}
+}
+
+func extraSpec(t *testing.T) ContainerSpec {
+	t.Helper()
+	return ContainerSpec{
+		Image:        "llm-swarm-runner:latest",
+		WorktreePath: "/tmp/wt-1",
+		Profile:      config.SandboxNoDooD,
+		Command:      []string{"claude", "-p", "hi"},
+	}
+}
+
+func TestBuildDockerRunArgs_ExtraMountsReadOnlyByDefault(t *testing.T) {
+	ro, rw := t.TempDir(), t.TempDir()
+	spec := extraSpec(t)
+	spec.ExtraMounts = []config.ExtraMount{{Path: ro}, {Path: rw, Mode: "rw"}}
+	args, err := BuildDockerRunArgs(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(args, ro+":"+ro+":ro") {
+		t.Errorf("default mount must be :ro; args=%v", args)
+	}
+	if !slices.Contains(args, rw+":"+rw+":rw") {
+		t.Errorf("explicit rw mount missing; args=%v", args)
+	}
+}
+
+func TestBuildDockerRunArgs_ExtraMountsRefuseDockerSocket(t *testing.T) {
+	for _, p := range []string{"/var/run/docker.sock", "/var/run", "/"} {
+		spec := extraSpec(t)
+		spec.ExtraMounts = []config.ExtraMount{{Path: p, Mode: "rw"}}
+		if _, err := BuildDockerRunArgs(spec); err == nil {
+			t.Errorf("mount of %s must be refused", p)
+		}
+	}
+}
+
+func TestBuildDockerRunArgs_PassEnvByNameOnly(t *testing.T) {
+	t.Setenv("FAND_SECRET_1311", "hunter2-super-secret")
+	spec := extraSpec(t)
+	spec.PassEnv = []string{"FAND_SECRET_1311"}
+	args, err := BuildDockerRunArgs(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.Index(args, "FAND_SECRET_1311")
+	if i < 1 || args[i-1] != "-e" {
+		t.Errorf("want `-e FAND_SECRET_1311` in args: %v", args)
+	}
+	if strings.Contains(strings.Join(args, " "), "hunter2") {
+		t.Errorf("secret value leaked into docker args: %v", args)
+	}
+}
+
+// Every variable BuildDockerRunArgs sets itself must be refused in env_allow, or a
+// forwarded name could replace it (docker's last `-e NAME` wins) (#1311).
+func TestBuildDockerRunArgs_EverySetVariableIsReserved(t *testing.T) {
+	spec := extraSpec(t)
+	spec.GitHubToken = "ghs_scoped"
+	spec.AnthropicAPIKey = "sk-test"
+	spec.BotLogin = "bot[bot]"
+	args, err := BuildDockerRunArgs(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for i, a := range args {
+		if a != "-e" || i+1 >= len(args) {
+			continue
+		}
+		name, _, _ := strings.Cut(args[i+1], "=")
+		seen++
+		if config.ReservedEnvReason(name) == "" {
+			t.Errorf("BuildDockerRunArgs sets %s but env_allow would not refuse it", name)
+		}
+		bad := extraSpec(t)
+		bad.PassEnv = []string{name}
+		if _, err := BuildDockerRunArgs(bad); err == nil {
+			t.Errorf("BuildDockerRunArgs accepted PassEnv %s", name)
+		}
+	}
+	if seen < 10 {
+		t.Fatalf("expected the fixed -e entries, saw %d: %v", seen, args)
+	}
+}
+
+func TestBuildDockerRunArgs_PassEnvRefusesCredentialNames(t *testing.T) {
+	for _, n := range []string{"GH_TOKEN", "GITHUB_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN",
+		"GIT_ASKPASS", "DOCKER_HOST", "SSH_AUTH_SOCK", "LD_PRELOAD", "PATH", "HOME", "path"} {
+		spec := extraSpec(t)
+		spec.PassEnv = []string{n}
+		if _, err := BuildDockerRunArgs(spec); err == nil {
+			t.Errorf("PassEnv %s must be refused", n)
+		}
+	}
+	spec := extraSpec(t)
+	spec.ExtraEnv = map[string]string{"FAND_X": "1"}
+	spec.PassEnv = []string{"FAND_X"}
+	if _, err := BuildDockerRunArgs(spec); err == nil {
+		t.Error("PassEnv colliding with ExtraEnv must be refused")
+	}
+}
+
+func TestBuildDockerRunArgs_ExtraMountRefusesColon(t *testing.T) {
+	spec := extraSpec(t)
+	spec.ExtraMounts = []config.ExtraMount{{Path: "/tmp/a:/etc"}}
+	if _, err := BuildDockerRunArgs(spec); err == nil {
+		t.Error("mount path with ':' must be refused")
+	}
+}
+
+func TestBuildDockerRunArgs_ExtraMountRefusesSwarmdOwnFiles(t *testing.T) {
+	dir := t.TempDir()
+	spec := extraSpec(t)
+	spec.ExtraMounts = []config.ExtraMount{{Path: dir}}
+	spec.ProtectedPaths = []string{filepath.Join(dir, "swarm.db")}
+	if _, err := BuildDockerRunArgs(spec); err == nil {
+		t.Error("mount containing swarmd's state database must be refused")
 	}
 }
