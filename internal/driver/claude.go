@@ -68,6 +68,9 @@ type RunResult struct {
 	FinalText     string
 	TimedOut      bool
 	Err           error
+	// LastTS is the last event time seen (RFC3339 UTC), even from events that
+	// print no summary; empty when no event carried a time.
+	LastTS string
 }
 
 // Driver launches a headless coding/review agent without tmux.
@@ -301,6 +304,7 @@ func ParseStreamJSON(r io.Reader, logWriter io.Writer, onEvent func(StreamEvent)
 			}
 		}
 	}
+	res.LastTS = lastTS
 	return res
 }
 

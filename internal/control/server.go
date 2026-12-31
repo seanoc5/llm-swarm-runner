@@ -354,16 +354,21 @@ func (s *Server) handleRunTail(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.WriteString(w, line)
 			} else {
 				var emitted string
-				driver.ParseStreamJSON(strings.NewReader(line), nil, func(ev driver.StreamEvent) {
-					if ev.TS != "" {
-						lastTS = ev.TS
+				res := driver.ParseStreamJSON(strings.NewReader(line), nil, func(ev driver.StreamEvent) {
+					ts := ev.TS
+					if ts == "" {
+						ts = lastTS
 					}
-					if lastTS != "" {
-						emitted = fmt.Sprintf("[%s] %s: %s\n", lastTS, ev.Type, ev.Summary)
+					if ts != "" {
+						emitted = fmt.Sprintf("[%s] %s: %s\n", ts, ev.Type, ev.Summary)
 					} else {
 						emitted = fmt.Sprintf("%s: %s\n", ev.Type, ev.Summary)
 					}
 				})
+				// Carry the time forward even when this line printed nothing.
+				if res.LastTS != "" {
+					lastTS = res.LastTS
+				}
 				if emitted != "" {
 					_, _ = io.WriteString(w, emitted)
 				}
