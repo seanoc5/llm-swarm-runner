@@ -62,3 +62,40 @@ cd /opt/work/oconeco/publicdocs-harvest-py && /opt/work/llm-swarm-runner/llm-sta
 ```
 
 Full repo rollback anchor (if ever needed): git tag `pre-swarmd-rewrite` (`e1a0c92`), branch `legacy/tmux-bash`, Docker image `llm-swarm-runner:pre-swarmd`.
+
+## Extra worker mounts and env (#1311)
+
+A project in `host.yml` can give its workers read access to data outside the repo.
+Paths and variable names live only in `host.yml`, never in the committed `.swarm/config.yml`.
+
+```yaml
+projects:
+  - path: /opt/work/fand-etl
+    extra_mounts:
+      - path: /mnt/onedrive/john   # mounted at the same path in the container
+        mode: ro                   # ro (default) or rw
+    env_allow: [FAND_DB_URL]       # names only; values come from swarmd's own environment
+```
+
+`--check-config` fails if a mount path is missing, relative, or would expose the Docker
+socket, a home credential folder (`~/.ssh`, `~/.aws`, `~/.claude`, ...), a system
+directory, or swarmd's own files. A mount is refused when it is, is inside, or contains
+any of these (so mounting `/`, `/var` or your whole home folder fails too), and a
+symlink is judged by where it points:
+
+- system directories: `/etc`, `/run`, `/var/run` (covers `/run/user/<uid>` with the rootless
+  Docker socket and the ssh/gpg agent sockets), `/proc`, `/sys`, `/dev`, `/boot`, `/root`,
+  `/var/lib/docker`, plus the folder in `$XDG_RUNTIME_DIR` when it is set;
+- swarmd's own files, read from the loaded `host.yml`: the GitHub App private key
+  (`github_app.private_key_path`), the state database (`state_db`, with its `-wal` and `-shm`
+  files), the control socket (`socket_path`) and `host.yml` itself. Relocating any of them
+  moves the protection with it. A data folder next to them is still fine.
+
+Env values are passed as `docker run -e NAME`, so they never appear in docker arguments or logs.
+
+Also refused: a mount path containing `:` (it changes how docker reads `-v`), the credential
+files `~/.claude.json`, `~/.pgpass` and `~/.config/rclone`, and any `env_allow` name that
+could replace the worker's own credentials: `GH_TOKEN`, `GITHUB_TOKEN`, `PATH`, `HOME` and
+anything starting `ANTHROPIC_`, `CLAUDE_`, `GIT_`, `DOCKER_`, `SSH_` or `LD_` (docker lets the
+last `-e` win, so a forwarded name would override the scoped value). A name that is not set in
+swarmd's environment only warns (`--check-config` and daemon start); docker drops it silently.

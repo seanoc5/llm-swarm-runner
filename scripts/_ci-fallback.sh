@@ -450,6 +450,17 @@ ci_checks_output_has_bad_row() {
     grep -Eq $'\t(fail|cancel)\t' <<<"$1"
 }
 
+#   ci_checks_output_all_skipping <gh-pr-checks-output>
+#       issue #1315: True (exit 0) only when the output has at least one row
+#       and EVERY row's state column is `skipping`. gh exits 0 for that, but no
+#       test ran on the commit (e.g. a draft guard skipped every lane), so it
+#       is "not tested yet", never green. A mix of pass and skipping is false.
+ci_checks_output_all_skipping() {
+    local out="$1"
+    [ -n "$out" ] || return 1
+    ! grep -qvP '^[^\t]*\tskipping\t' <<<"$out"
+}
+
 #   ci_rollup_cancelled_only <pr> [gh-repo-args...]
 #       True (exit 0) only when the PR's statusCheckRollup holds at least one
 #       CANCELLED/TIMED_OUT/STARTUP_FAILURE entry and no genuine failure

@@ -36,3 +36,6 @@ run_case "ordinary-file-clean" "README.md" 0
 run_case "workflow-added-protected" ".github/workflows/ci.yml" 10
 run_case "workflow-nested-protected" "sub/.github/workflows/release.yaml" 10
 run_case "workflow-case-insensitive" ".GITHUB/WORKFLOWS/Deploy.YML" 10
+run_case "swarm-config-yml-protected" ".swarm/config.yml" 10
+run_case "swarm-config-yaml-nested-protected" "sub/.swarm/config.yaml" 10
+run_case "swarm-config-lookalike-clean" "docs/swarm/config.yml" 0

@@ -33,6 +33,9 @@ type ContainerSpec struct {
 	BotLogin        string // e.g. seanoc5-swarm-runner[bot]
 	AnthropicAPIKey string // when non-empty, passed as ANTHROPIC_API_KEY (PAYG API mode); empty = local OAuth
 	ExtraEnv        map[string]string
+	ExtraMounts     []config.ExtraMount // operator-declared, validated by config (#1311)
+	ProtectedPaths  []string            // swarmd's own files; no extra mount may overlap them (#1311)
+	PassEnv         []string            // env var NAMES forwarded by name; values never in args (#1311)
 	Command         []string
 }
 
@@ -119,6 +122,19 @@ func BuildDockerRunArgs(spec ContainerSpec) ([]string, error) {
 		args = append(args, "-v", spec.NpmGlobalDir+":/home/sandbox/.npm-global:ro")
 	}
 
+	// Operator-declared extra mounts (#1311). Re-checked here as defense in depth so a
+	// caller that skipped config validation still cannot hand out the Docker socket.
+	if errs := config.ValidateExtraMounts(spec.ExtraMounts, spec.ProtectedPaths); len(errs) > 0 {
+		return nil, fmt.Errorf("sandbox: extra_mounts: %s", strings.Join(errs, "; "))
+	}
+	for _, m := range spec.ExtraMounts {
+		mode := m.Mode
+		if mode == "" {
+			mode = "ro"
+		}
+		args = append(args, "-v", filepath.Clean(m.Path)+":"+filepath.Clean(m.Path)+":"+mode)
+	}
+
 	// Disable SSH git remotes inside containers; force HTTPS with single-repo App token.
 	args = append(args, "-e", "GIT_SSH_COMMAND=false", "-e", "GIT_TERMINAL_PROMPT=0")
 	if spec.GitHubToken != "" {
@@ -146,6 +162,17 @@ func BuildDockerRunArgs(spec ContainerSpec) ([]string, error) {
 	}
 	for k, v := range spec.ExtraEnv {
 		args = append(args, "-e", k+"="+v)
+	}
+	// `-e NAME` makes docker copy NAME from the docker CLI's own environment (swarmd's),
+	// so the value stays out of argv, `ps` and logs (#1311).
+	if errs := config.ValidateEnvAllow(spec.PassEnv); len(errs) > 0 {
+		return nil, fmt.Errorf("sandbox: env_allow: %s", strings.Join(errs, "; "))
+	}
+	for _, n := range spec.PassEnv {
+		if _, set := spec.ExtraEnv[n]; set {
+			return nil, fmt.Errorf("sandbox: env_allow %q collides with an env var swarmd sets", n)
+		}
+		args = append(args, "-e", n)
 	}
 
 	args = append(args, spec.Image)

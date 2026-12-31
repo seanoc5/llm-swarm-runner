@@ -236,4 +236,35 @@ run_floor abc; [ "$rc" -eq 1 ] || red "non-numeric PR should fail, got $rc"
 run_floor --bogus 7; [ "$rc" -eq 1 ] || red "unknown flag should fail, got $rc"
 green "errors exit 1"
 
+heading "Test 15 (#1327): .swarm/config.yml — a 🟢 or 🟡 PR is bumped to 🔴 (unattended merge refuses); look-alikes are not"
+for p in .swarm/config.yml sub/.swarm/config.yaml; do
+    files "$p\tmodified\t2\t1"; run_floor 7; floor_is high; has_rule guardrails
+    for cur in low medium; do
+        printf '<!-- BLIND_MERGE_RISK: %s -->\nbody\n' "$cur" > "$BODY_FILE"; : > "$COMMENT_LOG"
+        run_floor --apply 7
+        [ "$rc" -eq 10 ] || red "$cur PR editing $p must be bumped (exit 10), got $rc: $OUT"
+        head -1 "$EDITED_BODY" | grep -qx '<!-- BLIND_MERGE_RISK: high -->' || red "$cur not bumped to high: $(cat "$EDITED_BODY")"
+    done
+done
+files 'docs/swarm/config.yml\tmodified\t2\t1' '.swarm/config.yml.bak\tmodified\t1\t1'
+run_floor 7; floor_is low; no_rule guardrails; no_rule sensitive
+# SENSITIVE_RE alone (guardrails rule off) still stops the low path
+files '.swarm/config.yml\tmodified\t2\t1'
+RISK_FLOOR_DISABLE=guardrails run_floor 7; floor_is medium; has_rule sensitive
+green "swarm config guardrail"
+
+heading "Test 16 (#1327): renaming .swarm/config.yml away (previous name in column 5) is floor high; line count not doubled; other rules unchanged"
+files 'docs/old.yml\trenamed\t0\t0\t.swarm/config.yml'
+run_floor 7; floor_is high; has_rule guardrails; has_rule sensitive
+# a plain rename of an unrelated file stays low, and a rename INTO the config name is still caught
+files 'docs/b.md\trenamed\t0\t0\tdocs/a.md'
+run_floor 7; floor_is low
+# the renamed file's lines count once (200 changed < 300 limit), not twice
+files 'docs/old.yml\trenamed\t100\t100\t.swarm/config.yml'
+run_floor 7; no_rule lines
+# the previous name does not feed the migrations rule
+files 'docs/x.sql\trenamed\t0\t0\tdb/migration/V1__a.sql'
+run_floor 7; no_rule migrations
+green "rename away from swarm config"
+
 green "ALL TESTS PASSED"
