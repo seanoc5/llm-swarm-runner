@@ -3,6 +3,7 @@ package fsm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -16,10 +17,13 @@ import (
 
 // ReviewOutcome summarizes an independent fresh-context PR review.
 type ReviewOutcome struct {
-	Verdict string // APPROVE | APPROVE_WITH_CAVEATS | BLOCK
+	Verdict string // APPROVE | APPROVE_WITH_CAVEATS | BLOCK | NOT_RUN
 	Summary string
 	Model   string
 }
+
+// ReviewNotRun is the verdict when the review was skipped or failed to run.
+const ReviewNotRun = "NOT_RUN"
 
 // GateBridge abstracts Phase 1 deterministic safety scripts so the FSM can be
 // thoroughly tested without live GitHub/Docker calls and seamlessly ported to
@@ -55,20 +59,25 @@ func (b *ScriptGateBridge) RunReview(ctx context.Context, repoPath string, prNum
 	cmd := exec.CommandContext(ctx, b.script("self-review-pr.sh"), strconv.Itoa(prNumber))
 	cmd.Dir = repoPath
 	out, err := cmd.CombinedOutput()
-	text := string(out)
-	if err != nil {
-		return ReviewOutcome{Verdict: "BLOCK", Summary: strings.TrimSpace(text)}, err
+	text := strings.TrimSpace(string(out))
+	if err == nil {
+		return ReviewOutcome{Verdict: "APPROVE", Summary: text}, nil
 	}
-	switch {
-	case strings.Contains(text, "APPROVE_WITH_CAVEATS"):
-		return ReviewOutcome{Verdict: "APPROVE_WITH_CAVEATS", Summary: strings.TrimSpace(text)}, nil
-	case strings.Contains(text, "BLOCK"):
-		return ReviewOutcome{Verdict: "BLOCK", Summary: strings.TrimSpace(text)}, nil
-	case strings.Contains(text, "APPROVE"):
-		return ReviewOutcome{Verdict: "APPROVE", Summary: strings.TrimSpace(text)}, nil
-	default:
-		return ReviewOutcome{Verdict: "APPROVE_WITH_CAVEATS", Summary: "unrecognized review marker (fail-closed)"}, nil
+	// Map the documented exit codes of self-review-pr.sh (issue #1334):
+	// 3 = APPROVE_WITH_CAVEATS, 2 = BLOCK. Everything else (4 skipped, 1 error,
+	// signals, a script that would not start) means the review did not run;
+	// it must never read as approval.
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		switch ee.ExitCode() {
+		case 3:
+			return ReviewOutcome{Verdict: "APPROVE_WITH_CAVEATS", Summary: text}, nil
+		case 2:
+			return ReviewOutcome{Verdict: "BLOCK", Summary: text}, nil
+		}
+		return ReviewOutcome{Verdict: ReviewNotRun, Summary: fmt.Sprintf("exit %d: %s", ee.ExitCode(), text)}, nil
 	}
+	return ReviewOutcome{Verdict: ReviewNotRun, Summary: err.Error()}, nil
 }
 
 func (b *ScriptGateBridge) FetchPRDiff(ctx context.Context, repoPath string, prNumber int) (string, error) {
@@ -216,7 +225,15 @@ func (e *Engine) StepPR(ctx context.Context, repoCfg *config.RepoConfig, pr stor
 		}
 	case "reviewing":
 		out, err := e.Bridge.RunReview(ctx, repoCfg.LocalPath, pr.Number)
-		if err != nil || out.Verdict == "BLOCK" {
+		if err != nil || out.Verdict == ReviewNotRun {
+			// Held for the operator, but worded as "did not run", not BLOCK.
+			pr.HoldReason = "review"
+			pr.FSMState = "needs_human"
+			decisionReason = "independent review did not run: " + out.Summary
+			if err != nil {
+				decisionReason += " (" + err.Error() + ")"
+			}
+		} else if out.Verdict == "BLOCK" {
 			pr.HoldReason = "review"
 			pr.FSMState = "needs_human"
 			decisionReason = "independent review BLOCK: " + out.Summary
@@ -233,9 +250,13 @@ func (e *Engine) StepPR(ctx context.Context, repoCfg *config.RepoConfig, pr stor
 				pr.FSMState = "needs_human"
 				decisionReason = "independent review APPROVE; operator merge approval required"
 			}
-		} else {
+		} else if out.Verdict == "APPROVE_WITH_CAVEATS" {
 			pr.FSMState = "needs_human"
 			decisionReason = "independent review caveats: " + out.Summary
+		} else {
+			pr.HoldReason = "review"
+			pr.FSMState = "needs_human"
+			decisionReason = "independent review returned unrecognized verdict " + strconv.Quote(out.Verdict)
 		}
 	case "merge_gate":
 		if pr.IsDraft || pr.HoldReason != "" || pr.Mergeable != "MERGEABLE" {
