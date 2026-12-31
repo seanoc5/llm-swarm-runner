@@ -187,6 +187,9 @@ type GovernanceConfig struct {
 	RiskFloor            RiskFloorConfig `yaml:"risk_floor"`
 	MigrationGate        bool            `yaml:"migration_gate"`
 	RebasedGreenShortcut bool            `yaml:"rebased_green_shortcut"`
+	// AdoptForeignPRs opts in to swarmd opening merge decisions for PRs it did not create
+	// (author is not the swarm bot and no worker run produced them). Default false (issue #1310).
+	AdoptForeignPRs bool `yaml:"adopt_foreign_prs"`
 }
 
 type AutomergeConfig struct {

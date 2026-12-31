@@ -70,6 +70,20 @@ type RunIssueResponse struct {
 // RunTrigger launches a single human-initiated worker run (`swarm run <repo>#<issue>`).
 type RunTrigger func(ctx context.Context, projectID string, issueNumber int, actor string) (launched bool, reason string, err error)
 
+// SyncRequest is the POST /v1/projects/sync body ("sync now": force a full GitHub read).
+type SyncRequest struct {
+	Project string `json:"project"`
+}
+
+// SyncResponse is returned by POST /v1/projects/sync.
+type SyncResponse struct {
+	ProjectID string `json:"project_id"`
+	Queued    bool   `json:"queued"`
+}
+
+// SyncTrigger queues a full GitHub read of one project; false when unknown or the queue is full.
+type SyncTrigger func(projectID string) bool
+
 // RunInspect is returned by GET /v1/runs/inspect?project=...&issue=...
 type RunInspect struct {
 	ProjectID     string `json:"project_id"`
@@ -111,6 +125,8 @@ type Server struct {
 	RunTrigger RunTrigger
 	// Unattended, if set, supplies the unattended-work report shown in /v1/status.
 	Unattended func() *UnattendedStatus
+	// SyncTrigger backs POST /v1/projects/sync; nil means the daemon has no GitHub sync loop.
+	SyncTrigger SyncTrigger
 	// Slugs maps project id → resolved display slug (config.ResolveSlug). Missing ids fall
 	// back to config.AutoSlug in /v1/status.
 	Slugs map[string]string
@@ -128,6 +144,7 @@ func NewServer(hostID string, st *store.Store, exec CommandExecutor) *Server {
 	s.mux.HandleFunc("GET /v1/runs/inspect", s.handleRunInspect)
 	s.mux.HandleFunc("GET /v1/runs/tail", s.handleRunTail)
 	s.mux.HandleFunc("POST /v1/issues/run", s.handleRunIssue)
+	s.mux.HandleFunc("POST /v1/projects/sync", s.handleSyncNow)
 	s.mux.HandleFunc("POST /v1/decisions/{id}/resolve", s.handleResolveDecision)
 	return s
 }
@@ -199,8 +216,17 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	syncStats, err := s.Store.GetSyncStats(ctx)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	for i := range projects {
 		projects[i].Slug = s.slugFor(projects[i].ID)
+		if st, ok := syncStats[projects[i].ID]; ok {
+			st := st
+			projects[i].Sync = &st
+		}
 	}
 	snap := StatusSnapshot{
 		HostID:    s.HostID,
@@ -251,6 +277,28 @@ func (s *Server) handleRunIssue(w http.ResponseWriter, r *http.Request) {
 		Launched:  launched,
 		Reason:    reason,
 	})
+}
+
+func (s *Server) handleSyncNow(w http.ResponseWriter, r *http.Request) {
+	if s.SyncTrigger == nil {
+		writeErr(w, http.StatusNotImplemented, "GitHub sync is not configured on this daemon")
+		return
+	}
+	var req SyncRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(req.Project) == "" {
+		writeErr(w, http.StatusBadRequest, "project is required")
+		return
+	}
+	projectID := s.resolveProjectID(r.Context(), req.Project)
+	if !s.SyncTrigger(projectID) {
+		writeErr(w, http.StatusConflict, "unknown project or sync queue full")
+		return
+	}
+	writeJSON(w, http.StatusAccepted, SyncResponse{ProjectID: projectID, Queued: true})
 }
 
 func (s *Server) handleRunInspect(w http.ResponseWriter, r *http.Request) {

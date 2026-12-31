@@ -82,7 +82,12 @@ func (b *ScriptGateBridge) FetchPRDiff(ctx context.Context, repoPath string, prN
 }
 
 func (b *ScriptGateBridge) MergePR(ctx context.Context, repoPath string, prNumber int, headSHA string, risk string) error {
-	args := []string{strconv.Itoa(prNumber)}
+	// Fail closed: a merge must be bound to the commit that was approved
+	// (issue #1313). swarm-merge.sh --expect-head refuses if the PR head moved.
+	if strings.TrimSpace(headSHA) == "" {
+		return fmt.Errorf("swarm-merge.sh PR #%d: refusing to merge without an approved head SHA", prNumber)
+	}
+	args := []string{strconv.Itoa(prNumber), "--expect-head", headSHA}
 	switch risk {
 	case "low":
 		args = append(args, "--auto-low")

@@ -39,6 +39,7 @@ governance:
     extra_protected_paths: []
   migration_gate: true
   rebased_green_shortcut: true
+  adopt_foreign_prs: false   # true = also open merge decisions for PRs swarmd did not create
 
 deploy:
   app: samlytics
