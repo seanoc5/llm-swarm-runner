@@ -2,11 +2,16 @@ package main
 
 import (
 	"context"
+	"errors"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/seanoc5/llm-swarm-runner/internal/config"
+	"github.com/seanoc5/llm-swarm-runner/internal/driver"
+	"github.com/seanoc5/llm-swarm-runner/internal/fsm"
 	"github.com/seanoc5/llm-swarm-runner/internal/result"
 	"github.com/seanoc5/llm-swarm-runner/internal/store"
 )
@@ -120,6 +125,94 @@ func TestRepairContextTellsWorkerToFetchBeforeMerging(t *testing.T) {
 	} {
 		if txt := repairContext(pr, ""); !strings.Contains(txt, "git fetch origin main") {
 			t.Errorf("repair text must tell the worker to fetch the base first: %q", txt)
+		}
+	}
+}
+
+// runWorkerRepairFixture runs a repair worker (an open swarmd PR #4 is already stored with
+// risk "high", head sha "oldsha") that commits and reports PR #4, with the given stored head
+// ref and push result. It returns the stored PR, the facts comments posted on it, and the issue.
+func runWorkerRepairFixture(t *testing.T, headRef string, pushErr error) (store.PullRequest, []string, store.Issue) {
+	t.Helper()
+	ctx := context.Background()
+	repo := initGitRepo(t)
+	tmp := t.TempDir()
+	st, err := store.Open(filepath.Join(tmp, "swarm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	rc := &config.RepoConfig{
+		Repo: "seanoc5/demo", LocalPath: repo, DefaultBranch: "main", Driver: config.DriverClaude,
+		ResourceWeight: 0.5, MaxWorkers: 2,
+		Sandbox:    config.SandboxConfig{Profile: config.SandboxNoDooD, Image: "img", CPUs: 2, Memory: "4g"},
+		Verify:     config.VerifyConfig{Cmd: "true", TimeoutSecs: 10},
+		Governance: config.GovernanceConfig{RiskFloor: config.RiskFloorConfig{MaxLines: 300}},
+	}
+	_ = st.UpsertProject(ctx, store.Project{ID: rc.Repo, LocalPath: repo, ConfigSHA: "c1"})
+	iss := store.Issue{ProjectID: rc.Repo, Number: 9, State: "eligible", Title: "Fix"}
+	_ = st.UpsertIssue(ctx, iss)
+	_ = st.InsertRun(ctx, store.Run{ID: "r0", ProjectID: rc.Repo, IssueNumber: 9, PRNumber: 4, Kind: "worker", Driver: "claude", Status: "done"})
+	_ = st.UpsertPullRequest(ctx, store.PullRequest{ProjectID: rc.Repo, Number: 4, IssueNumber: 9, FSMState: "ci_wait",
+		HeadSHA: "oldsha", HeadRef: headRef, RiskClaimed: "high", RiskEffective: "high"})
+
+	gh := &stubGHOps{}
+	drv := &stubDriver{fn: func(_ context.Context, spec driver.RunSpec) driver.RunResult {
+		_ = os.WriteFile(filepath.Join(spec.WorktreePath, "main.py"), []byte("x = 2\n"), 0o644)
+		cmd := exec.Command("git", "-C", spec.WorktreePath, "commit", "-am", "repair")
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=bot", "GIT_AUTHOR_EMAIL=bot@example.com",
+			"GIT_COMMITTER_NAME=bot", "GIT_COMMITTER_EMAIL=bot@example.com")
+		_ = cmd.Run()
+		_ = os.MkdirAll(filepath.Join(spec.WorktreePath, ".swarm"), 0o755)
+		_ = os.WriteFile(filepath.Join(spec.WorktreePath, ".swarm", "result.json"), []byte(`{
+			"schema_version": 1, "outcome": "pr_ready", "pr_number": 4, "head_sha": "sha",
+			"risk_claimed": "low", "risk_justification": "x", "technical_summary": "s",
+			"verification": {"commands_run": ["true"], "passed": true}}`), 0o644)
+		return driver.RunResult{ExitCode: 0, SessionID: "s"}
+	}}
+	sched := &fsm.Scheduler{
+		Cfg:   config.AdmissionConfig{MaxWeight: 4.0},
+		Probe: func() (fsm.HostMetrics, error) { return fsm.HostMetrics{Load1: 1, MemAvailMB: 32000, NumCPU: 16}, nil },
+	}
+	disp := NewDispatcher(st, sched, drv, stubToken{}, gh, filepath.Join(tmp, "wt"), filepath.Join(tmp, "logs"), "prompt")
+	disp.VerifyRunner = func(_ context.Context, _, _ string) (string, error) { return "ok", nil }
+	disp.SkipPush = true
+	disp.Push = func(context.Context, string, string, string, string) error { return pushErr }
+	if launched, reason := disp.DispatchManual(ctx, rc, iss, false, map[int]bool{}); !launched {
+		t.Fatalf("not launched: %q", reason)
+	}
+	disp.Wait()
+	pr, err := st.GetPullRequest(ctx, rc.Repo, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotIss, _ := st.GetIssue(ctx, rc.Repo, 9)
+	return pr, gh.comments[4], gotIss
+}
+
+// A refused or failed repair push must leave the stored risk, head SHA and facts comment
+// alone (the code never reached the PR); a good push updates all three (issue #1321).
+func TestRunWorkerRepairPushOutcomeControlsRecordedFacts(t *testing.T) {
+	cases := []struct {
+		name, headRef string
+		pushErr       error
+		wantUpdated   bool
+	}{
+		{"refused push", "fix/issue-9-other", nil, false},
+		{"failed push", "", errors.New("rejected"), false},
+		{"good push", "", nil, true},
+	}
+	for _, c := range cases {
+		pr, comments, iss := runWorkerRepairFixture(t, c.headRef, c.pushErr)
+		if c.wantUpdated {
+			if pr.HeadSHA == "oldsha" || pr.RiskEffective == "high" || len(comments) != 1 || iss.State != "pr_open" {
+				t.Errorf("%s: want updated facts, got sha=%q risk=%q comments=%d issue=%q", c.name, pr.HeadSHA, pr.RiskEffective, len(comments), iss.State)
+			}
+			continue
+		}
+		if pr.HeadSHA != "oldsha" || pr.RiskEffective != "high" || pr.RiskClaimed != "high" || len(comments) != 0 || iss.State != "blocked" {
+			t.Errorf("%s: want unchanged facts, got sha=%q risk=%q/%q comments=%d issue=%q", c.name, pr.HeadSHA, pr.RiskClaimed, pr.RiskEffective, len(comments), iss.State)
 		}
 	}
 }

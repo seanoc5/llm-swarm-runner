@@ -526,7 +526,7 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 
 	_ = d.Store.FinishRun(ctx, runRow)
 
-	if workerRes.PRNumber > 0 {
+	if workerRes.PRNumber > 0 && pushRefused == "" {
 		_ = d.Store.UpsertPullRequest(ctx, store.PullRequest{
 			ProjectID:     rc.Repo,
 			Number:        workerRes.PRNumber,
@@ -769,9 +769,9 @@ func (d *Dispatcher) pushBranch(ctx context.Context, key, wtPath, repo, branch, 
 // store already has an open swarmd PR for the issue (a repair run), it pushes to that PR and
 // returns its number whatever the worker reported, never creating a second PR. Otherwise it
 // creates the PR when the worker reported none. Returns the PR number whose facts should be
-// refreshed, or 0 to leave them alone (nothing pushed, or push/create failed). The second
-// value is non-empty only when the push was refused because the branch is not the stored
-// PR's head ref (pushing it would not update that PR); the caller must not mark the PR open.
+// refreshed, or 0 to leave them alone. The second value is non-empty when a push was refused
+// (the branch is not the stored PR's head ref) or failed: the code never reached the PR, so
+// the caller must neither record facts for the worker's own PR number nor mark the PR open.
 func (d *Dispatcher) publishBranch(ctx context.Context, key string, rc *config.RepoConfig, iss store.Issue,
 	wtPath, branch, tok string, commitsAhead int, res *result.WorkerResult) (int, string) {
 	parts := strings.SplitN(rc.Repo, "/", 2)
@@ -792,7 +792,7 @@ func (d *Dispatcher) publishBranch(ctx context.Context, key string, rc *config.R
 		}
 	}
 	if !d.pushBranch(ctx, key, wtPath, rc.Repo, branch, tok) {
-		return 0, ""
+		return 0, fmt.Sprintf("git push of %q failed", branch)
 	}
 	if existing > 0 {
 		log.Printf("[%s] pushed %s to existing PR #%d", key, branch, existing)
