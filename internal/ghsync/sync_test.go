@@ -282,6 +282,22 @@ func TestClient_IssueIsOpen(t *testing.T) {
 			_, _ = w.Write([]byte(`{"state":"open","repository_url":"https://api.github.com/repos/O/R"}`))
 		case "/repos/o/r/issues/5":
 			w.WriteHeader(http.StatusInternalServerError)
+		case "/repos/o/r": // the configured repo is itself, so other-repo answers are transfers
+			_, _ = w.Write([]byte(`{"full_name":"o/r"}`))
+		case "/repos/o/old/issues/3": // configured repo renamed: every issue answers 301
+			http.Redirect(w, r, "/repos/o/ren/issues/3", http.StatusMovedPermanently)
+		case "/repos/o/ren/issues/3":
+			_, _ = w.Write([]byte(`{"state":"open","repository_url":"https://api.github.com/repos/o/ren"}`))
+		case "/repos/o/old":
+			http.Redirect(w, r, "/repos/o/ren", http.StatusMovedPermanently)
+		case "/repos/o/ren":
+			_, _ = w.Write([]byte(`{"full_name":"o/ren"}`))
+		case "/repos/o/bad/issues/3": // redirected, but the repo check itself fails
+			http.Redirect(w, r, "/repos/o/elsewhere/issues/3", http.StatusMovedPermanently)
+		case "/repos/o/elsewhere/issues/3":
+			_, _ = w.Write([]byte(`{"state":"open","repository_url":"https://api.github.com/repos/o/elsewhere"}`))
+		case "/repos/o/bad":
+			w.WriteHeader(http.StatusInternalServerError)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -308,6 +324,14 @@ func TestClient_IssueIsOpen(t *testing.T) {
 	}
 	if open, err := client.IssueIsOpen(ctx, "o", "r", 8); err != nil || !open {
 		t.Fatalf("issue 8 (same repo, own repository_url): open=%v err=%v", open, err)
+	}
+	// Renamed configured repo: the redirect is followed and the issue stays open.
+	if open, err := client.IssueIsOpen(ctx, "o", "old", 3); err != nil || !open {
+		t.Fatalf("renamed repo: open=%v err=%v, want true,nil", open, err)
+	}
+	// Failed rename-vs-transfer check: an error, so callers never close anything.
+	if open, err := client.IssueIsOpen(ctx, "o", "bad", 3); err == nil || open {
+		t.Fatalf("failed repo check: open=%v err=%v, want false,error", open, err)
 	}
 	if _, err := client.IssueIsOpen(ctx, "o", "r", 5); err == nil {
 		t.Fatal("a server error must return an error, never a confident answer")
