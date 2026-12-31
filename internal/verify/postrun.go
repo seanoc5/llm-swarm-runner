@@ -12,6 +12,7 @@ import (
 
 	"github.com/seanoc5/llm-swarm-runner/internal/config"
 	"github.com/seanoc5/llm-swarm-runner/internal/result"
+	"github.com/seanoc5/llm-swarm-runner/internal/safegit"
 	"github.com/seanoc5/llm-swarm-runner/internal/store"
 	"github.com/seanoc5/llm-swarm-runner/internal/ulid"
 )
@@ -96,11 +97,13 @@ var (
 )
 
 // EvaluateRiskFloor deterministically computes authoritative risk_effective from
-// the actual git diff against baseRef (never trusting worker prose alone, ADR 0010 / C3).
+// the actual git diff of headSHA against the pinned base commit (never trusting
+// worker prose alone, ADR 0010 / C3). It reads committed objects only, through the
+// scratch repository (#1332).
 func EvaluateRiskFloor(
 	ctx context.Context,
-	worktreePath string,
-	baseRef string,
+	sc *safegit.Scratch,
+	headSHA string,
 	claimed result.RiskLevel,
 	maxLowLines int,
 	extraProtected []string,
@@ -112,9 +115,9 @@ func EvaluateRiskFloor(
 		claimed = result.RiskLow
 	}
 
-	out, err := exec.CommandContext(ctx, "git", "-C", worktreePath, "diff", "--numstat", "-z", "-M", baseRef+"...HEAD").Output()
+	out, err := sc.Numstat(ctx, headSHA)
 	if err != nil {
-		return nil, fmt.Errorf("verify: git diff --numstat: %w", err)
+		return nil, fmt.Errorf("verify: git diff-tree --numstat: %w", err)
 	}
 
 	eval := &RiskEvaluation{EffectiveRisk: claimed}

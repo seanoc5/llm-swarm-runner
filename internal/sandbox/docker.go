@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/seanoc5/llm-swarm-runner/internal/config"
+	"github.com/seanoc5/llm-swarm-runner/internal/safegit"
 )
 
 // ContainerSpec describes a single worker or verify container invocation.
@@ -21,8 +22,8 @@ type ContainerSpec struct {
 	Profile         config.SandboxProfile
 	Image           string
 	WorktreePath    string
-	GitCommonDir    string // main repo .git dir; mounted :ro for lockdown (#504)
-	GitWorktreeDir  string // .git/worktrees/<name>; mounted :rw for commits
+	GitCommonDir    string // main repo .git dir; :rw with config, hooks, worktrees/ nested :ro (#504, #1332)
+	GitWorktreeDir  string // .git/worktrees/<name>; :rw for commits, config.worktree/commondir/gitdir nested :ro (#1332)
 	ClaudeDir       string // host ~/.claude -> /home/sandbox/.claude:rw
 	ClaudeHooksDir  string // host ~/.claude/hooks -> host path :ro (#837)
 	ClaudeStateFile string // per-container isolated .claude.json -> /home/sandbox/.claude.json:rw (#286)
@@ -99,10 +100,29 @@ func BuildDockerRunArgs(spec ContainerSpec) ([]string, error) {
 		if st, err := os.Stat(hooksDir); err == nil && st.IsDir() {
 			args = append(args, "-v", hooksDir+":"+hooksDir+":ro")
 		}
+		// config is read-only (#1332): git settings such as core.hooksPath and
+		// core.fsmonitor make git run a program, and swarmd runs git on the host in
+		// this same repository. Trade-off: `git config`, `push -u` and `branch -m`
+		// inside the container fail; plain commit/fetch/push do not write config.
+		args = appendROFile(args, filepath.Join(spec.GitCommonDir, "config"))
 	}
 	if spec.GitWorktreeDir != "" {
 		args = append(args, "-v", spec.GitWorktreeDir+":"+spec.GitWorktreeDir+":rw")
+		// Per-worktree config (extensions.worktreeConfig) is read the same way (#1332).
+		// A missing file would be skipped below and the worker could create it, so with
+		// the extension on, make sure an (empty) one exists to mount.
+		if err := ensureWorktreeConfig(spec.GitCommonDir, spec.GitWorktreeDir); err != nil {
+			return nil, err
+		}
+		args = appendROFile(args, filepath.Join(spec.GitWorktreeDir, "config.worktree"))
+		// The pointer files that tell git where the repository is (#1332): a worker that
+		// repoints them at a git folder it built makes host-side git read that folder's
+		// config. Mounted after the read-write parents above so they win; the worktree
+		// mount at the top of this list is the parent of the `.git` file.
+		args = appendROFile(args, filepath.Join(spec.GitWorktreeDir, "commondir"))
+		args = appendROFile(args, filepath.Join(spec.GitWorktreeDir, "gitdir"))
 	}
+	args = appendROFile(args, filepath.Join(spec.WorktreePath, ".git"))
 
 	// Claude Code runtime & auth mounts matching llm-swarm-runner:latest (/home/sandbox).
 	if spec.ClaudeDir != "" {
@@ -180,6 +200,15 @@ func BuildDockerRunArgs(spec ContainerSpec) ([]string, error) {
 	return args, nil
 }
 
+// appendROFile mounts an existing regular file read-only at its own host path.
+// A missing file is skipped: Docker would create a directory in its place.
+func appendROFile(args []string, path string) []string {
+	if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() {
+		return append(args, "-v", path+":"+path+":ro")
+	}
+	return args
+}
+
 // BuildShellArgs builds `docker exec -it` (if containerRunning) or an ephemeral
 // debug container command mounted on worktreePath for `swarm shell`.
 func BuildShellArgs(containerName, image, worktreePath string, containerRunning bool) []string {
@@ -203,7 +232,7 @@ func CreateWorktree(ctx context.Context, repoPath, worktreePath, branchName, bas
 	if err := os.MkdirAll(filepath.Dir(worktreePath), 0o755); err != nil {
 		return fmt.Errorf("mkdir worktree parent: %w", err)
 	}
-	cmd := exec.CommandContext(ctx, "git", "-C", repoPath, "worktree", "add", "-b", branchName, worktreePath, baseRef)
+	cmd := safegit.Command(ctx, "-C", repoPath, "worktree", "add", "-b", branchName, worktreePath, baseRef)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("git worktree add %s: %w: %s", worktreePath, err, strings.TrimSpace(string(out)))
 	}
@@ -212,34 +241,40 @@ func CreateWorktree(ctx context.Context, repoPath, worktreePath, branchName, bas
 
 // RemoveWorktree forcefully removes a git worktree and prunes stale metadata.
 func RemoveWorktree(ctx context.Context, repoPath, worktreePath string) error {
-	cmd := exec.CommandContext(ctx, "git", "-C", repoPath, "worktree", "remove", "--force", worktreePath)
+	cmd := safegit.Command(ctx, "-C", repoPath, "worktree", "remove", "--force", worktreePath)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("git worktree remove %s: %w: %s", worktreePath, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
 
-// ResolveGitDirs inspects a worktree to find the shared .git dir (mounted :ro)
-// and this worktree's private admin dir (mounted :rw) for #504 lockdown.
-func ResolveGitDirs(ctx context.Context, worktreePath string) (commonDir, gitDir string, err error) {
-	run := func(flag string) (string, error) {
-		out, err := exec.CommandContext(ctx, "git", "-C", worktreePath, "rev-parse", flag).Output()
-		if err != nil {
-			return "", err
-		}
-		p := strings.TrimSpace(string(out))
-		if !filepath.IsAbs(p) {
-			p = filepath.Join(worktreePath, p)
-		}
-		return filepath.Clean(p), nil
+// ensureWorktreeConfig creates an empty config.worktree in gitDir when the shared
+// config enables extensions.worktreeConfig and the file is missing, so the
+// read-only mount in BuildDockerRunArgs has something to cover (#1332). It does
+// nothing when the extension is off or the folders do not exist.
+func ensureWorktreeConfig(commonDir, gitDir string) error {
+	if commonDir == "" || gitDir == "" {
+		return nil
 	}
-	commonDir, err = run("--git-common-dir")
+	cfg := filepath.Join(gitDir, "config.worktree")
+	if _, err := os.Lstat(cfg); err == nil {
+		return nil
+	}
+	if st, err := os.Stat(gitDir); err != nil || !st.IsDir() {
+		return nil
+	}
+	// `git config --file` only parses the file; it runs no program from it.
+	out, err := exec.Command("git", "config", "--file", filepath.Join(commonDir, "config"),
+		"--type=bool", "--get", "extensions.worktreeConfig").Output()
+	if err != nil || strings.TrimSpace(string(out)) != "true" {
+		return nil // key unset (exit 1) or file unreadable: the extension is not on
+	}
+	f, err := os.OpenFile(cfg, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
-		return "", "", fmt.Errorf("resolve git-common-dir: %w", err)
+		if os.IsExist(err) {
+			return nil
+		}
+		return fmt.Errorf("sandbox: create empty %s: %w", cfg, err)
 	}
-	gitDir, err = run("--git-dir")
-	if err != nil {
-		return "", "", fmt.Errorf("resolve git-dir: %w", err)
-	}
-	return commonDir, gitDir, nil
+	return f.Close()
 }
