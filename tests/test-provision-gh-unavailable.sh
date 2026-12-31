@@ -41,7 +41,7 @@ export TMPDIR="$TEST_DIR/tmp"   # mktemp -t lands here, so leftovers are visible
 export LLM_SWARM_DIR="$TEST_DIR/sandbox"
 mkdir -p "$LLM_SWARM_DIR/scripts" "$HOST_STATE_DIR"
 cp "$SCRIPT_DIR/../sandbox.sh" "$LLM_SWARM_DIR/sandbox.sh"
-cp "$SCRIPT_DIR"/../scripts/_load-env.sh "$SCRIPT_DIR"/../scripts/_window-flags.sh \
+cp "$SCRIPT_DIR"/../scripts/_load-env.sh "$SCRIPT_DIR"/../scripts/_swarm-dir.sh "$SCRIPT_DIR"/../scripts/_window-flags.sh \
    "$SCRIPT_DIR"/../scripts/provision-worker.sh "$LLM_SWARM_DIR/scripts/"
 PROVISION="$LLM_SWARM_DIR/scripts/provision-worker.sh"
 cp "$SCRIPT_DIR"/../scripts/lint-brief.sh "$LLM_SWARM_DIR/scripts/" 2>/dev/null || true
