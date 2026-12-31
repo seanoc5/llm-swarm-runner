@@ -137,10 +137,30 @@ run_case "one skipped job + one success -> pass" '[{
 run_case "cancelled real run + newer skipped run -> fail (safe, never pass)" '[{
   "number": 1, "body": "",
   "statusCheckRollup": [
-    {"__typename":"CheckRun","workflowName":"CI","name":"Fast","status":"COMPLETED","conclusion":"CANCELLED","startedAt":"2026-11-21T17:10:00Z","completedAt":"2026-11-21T17:15:00Z"},
-    {"__typename":"CheckRun","workflowName":"CI","name":"Fast","status":"COMPLETED","conclusion":"SKIPPED","startedAt":"2026-11-21T17:20:00Z","completedAt":"2026-11-21T17:20:01Z"}
+    {"__typename":"CheckRun","workflowName":"CI","name":"Fast","status":"COMPLETED","conclusion":"CANCELLED","detailsUrl":"https://github.com/o/r/actions/runs/100/job/1","startedAt":"2026-11-21T17:10:00Z","completedAt":"2026-11-21T17:15:00Z"},
+    {"__typename":"CheckRun","workflowName":"CI","name":"Fast","status":"COMPLETED","conclusion":"SKIPPED","detailsUrl":"https://github.com/o/r/actions/runs/200/job/2","startedAt":"2026-11-21T17:20:00Z","completedAt":"2026-11-21T17:20:01Z"}
   ]
 }]' "fail"
+# Issue #1347 review: same hole with another passing check beside it. A skipped newer
+# run must not supersede the cancelled one, so the rollup stays fail, never pass.
+run_case "cancelled Fast (run 100) + skipped Fast (run 200) + other SUCCESS -> fail" '[{
+  "number": 1, "body": "",
+  "statusCheckRollup": [
+    {"__typename":"CheckRun","workflowName":"CI","name":"Fast","status":"COMPLETED","conclusion":"CANCELLED","detailsUrl":"https://github.com/o/r/actions/runs/100/job/1","startedAt":"2026-11-21T17:10:00Z","completedAt":"2026-11-21T17:15:00Z"},
+    {"__typename":"CheckRun","workflowName":"CI","name":"Fast","status":"COMPLETED","conclusion":"SKIPPED","detailsUrl":"https://github.com/o/r/actions/runs/200/job/2","startedAt":"2026-11-21T17:20:00Z","completedAt":"2026-11-21T17:20:01Z"},
+    {"__typename":"CheckRun","workflowName":"Lint","name":"lint","status":"COMPLETED","conclusion":"SUCCESS","detailsUrl":"https://github.com/o/r/actions/runs/300/job/3","startedAt":"2026-11-21T17:10:00Z","completedAt":"2026-11-21T17:11:00Z"}
+  ]
+}]' "fail"
+# Mixed: the newer run has one SKIPPED row and one queued row. The queued row is a
+# real newer run, so the cancelled row is superseded and the rollup is pending.
+run_case "cancelled run + newer run with one skipped row and one queued row -> pending" '[{
+  "number": 1, "body": "",
+  "statusCheckRollup": [
+    {"__typename":"CheckRun","workflowName":"CI","name":"Fast","status":"COMPLETED","conclusion":"CANCELLED","detailsUrl":"https://github.com/o/r/actions/runs/100/job/1","startedAt":"2026-11-21T17:10:00Z","completedAt":"2026-11-21T17:15:00Z"},
+    {"__typename":"CheckRun","workflowName":"CI","name":"Label","status":"COMPLETED","conclusion":"SKIPPED","detailsUrl":"https://github.com/o/r/actions/runs/200/job/2","startedAt":"2026-11-21T17:20:00Z","completedAt":"2026-11-21T17:20:01Z"},
+    {"__typename":"CheckRun","workflowName":"CI","name":"Slow","status":"QUEUED","conclusion":"","detailsUrl":"https://github.com/o/r/actions/runs/200/job/3","startedAt":"2026-11-21T17:20:00Z","completedAt":"0001-01-01T00:00:00Z"}
+  ]
+}]' "pending"
 # Issue #1187: GitHub reports completedAt as the zero time on a run that has not
 # finished. A cancelled run superseded by a queued/running one for the same check
 # must read pending, not fail (the queued row's zero completedAt used to sort oldest).

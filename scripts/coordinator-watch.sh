@@ -5233,7 +5233,9 @@ def ci: (.statusCheckRollup // [] | ci_real) as $raw
                     # head, even when that run has no row for this job yet (a dependent
                     # job such as db is only created after its predecessor finishes).
                     # Run id comes from the check's detailsUrl; rows without one are kept.
-                    | ($raw | group_by(.workflowName // "") | map({k: (.[0].workflowName // ""), m: (map(run_id) | max)})) as $newest_run
+                    # SKIPPED/NEUTRAL rows (label-event runs) never count as the newer run:
+                    # a cancelled real run beside a newer skipped run must stay "fail".
+                    | ($raw | group_by(.workflowName // "") | map({k: (.[0].workflowName // ""), m: (map(select((.conclusion // "") | test("^(SKIPPED|NEUTRAL)$") | not) | run_id) | max // 0)})) as $newest_run
                     | ($raw | map(. as $e | select(((.conclusion // "") == "CANCELLED" and run_id > 0
                           and (run_id < ($newest_run | map(select(.k == ($e.workflowName // ""))) | .[0].m))) | not))) as $all
                     # Collapse to the newest run per check (workflow + job
