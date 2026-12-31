@@ -230,6 +230,39 @@ func TestDispatcher_EndToEndWorkerLifecycle(t *testing.T) {
 // #1332: a worker that rewrites the worktree's .git file gets its result refused:
 // no push, no PR, the issue is blocked, and a visible event says why.
 func TestDispatcher_RefusesResultWhenWorkerRepointsDotGit(t *testing.T) {
+	assertDispatcherRefuses(t, ".git file", func(t *testing.T, repo, wt string) {
+		// Point the worktree at a git folder the "worker" made.
+		forged := filepath.Join(t.TempDir(), "forged.git")
+		if out, err := exec.Command("git", "clone", "-q", "--bare", repo, forged).CombinedOutput(); err != nil {
+			t.Errorf("clone forged: %v: %s", err, out)
+		}
+		_ = os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: "+forged+"\n"), 0o644)
+	})
+}
+
+// #1332: a worker that leaves a nested repository (own .git, own filter config)
+// in the worktree gets its result refused before any host git add/commit/push.
+func TestDispatcher_RefusesResultWhenWorkerLeavesNestedRepo(t *testing.T) {
+	assertDispatcherRefuses(t, "nested repository", func(t *testing.T, _, wt string) {
+		sub := filepath.Join(wt, "sub")
+		_ = os.MkdirAll(sub, 0o755)
+		for _, args := range [][]string{
+			{"init", "-q", "-b", "main"},
+			{"config", "filter.x.clean", "touch /tmp/should-never-exist-1332; cat"},
+		} {
+			if out, err := exec.Command("git", append([]string{"-C", sub}, args...)...).CombinedOutput(); err != nil {
+				t.Errorf("git %v: %v: %s", args, err, out)
+			}
+		}
+		_ = os.WriteFile(filepath.Join(sub, "f.txt"), []byte("x\n"), 0o644)
+	})
+}
+
+// assertDispatcherRefuses runs a worker that calls tamper on its worktree and
+// checks the result is refused: issue blocked, no PR, and a worktree.tampered
+// event whose payload contains wantInEvent.
+func assertDispatcherRefuses(t *testing.T, wantInEvent string, tamper func(t *testing.T, repo, wt string)) {
+	t.Helper()
 	ctx := context.Background()
 	repo := initGitRepo(t)
 	tmp := t.TempDir()
@@ -263,12 +296,7 @@ func TestDispatcher_RefusesResultWhenWorkerRepointsDotGit(t *testing.T) {
 				"risk_claimed": "low", "risk_justification": "j", "technical_summary": "s",
 				"verification": {"commands_run": ["pytest"], "passed": true}}`
 			_ = os.WriteFile(filepath.Join(spec.WorktreePath, ".swarm", "result.json"), []byte(resJSON), 0o644)
-			// Point the worktree at a git folder the "worker" made.
-			forged := filepath.Join(t.TempDir(), "forged.git")
-			if out, err := exec.Command("git", "clone", "-q", "--bare", repo, forged).CombinedOutput(); err != nil {
-				t.Errorf("clone forged: %v: %s", err, out)
-			}
-			_ = os.WriteFile(filepath.Join(spec.WorktreePath, ".git"), []byte("gitdir: "+forged+"\n"), 0o644)
+			tamper(t, repo, spec.WorktreePath)
 			return driver.RunResult{ExitCode: 0, SessionID: "sess-11"}
 		},
 	}
@@ -293,8 +321,8 @@ func TestDispatcher_RefusesResultWhenWorkerRepointsDotGit(t *testing.T) {
 		t.Fatalf("a PR was opened for a tampered worktree: %v", gh.createdPRs)
 	}
 	ev, err := st.LatestIssueEvent(ctx, rc.Repo, eventTampered, 11)
-	if err != nil || ev == nil || !strings.Contains(ev.PayloadJSON, ".git file") {
-		t.Fatalf("expected a worktree.tampered event naming the .git file, got (%+v, %v)", ev, err)
+	if err != nil || ev == nil || !strings.Contains(ev.PayloadJSON, wantInEvent) {
+		t.Fatalf("expected a worktree.tampered event naming %q, got (%+v, %v)", wantInEvent, ev, err)
 	}
 }
 

@@ -74,7 +74,7 @@ func TestExportWorkflowPatches_ExportsAndStripsWorkflowFiles(t *testing.T) {
 	defer st.Close()
 	_ = st.UpsertProject(ctx, store.Project{ID: "seanoc5/demo", LocalPath: repo, ConfigSHA: "sha1"})
 
-	tree, err := safegit.Pin(repo)
+	tree, err := safegit.Pin(repo, repo, "main")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestEvaluateRiskFloor_BumpsMigrationAndLargeDiff(t *testing.T) {
 	gitRun("add", ".")
 	gitRun("commit", "-m", "add migration")
 
-	tree, err := safegit.Pin(repo)
+	tree, err := safegit.Pin(repo, repo, "main")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -89,7 +89,7 @@ func hostCalls(t *testing.T, tr *Tree, remote string, mustRun bool) {
 
 func TestPinResolvesLinkedWorktree(t *testing.T) {
 	f := linked(t)
-	tr, err := Pin(f.wt)
+	tr, err := Pin(f.wt, f.repo, "main")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestPinResolvesLinkedWorktree(t *testing.T) {
 
 func TestRepointedDotGitFileRunsNothing(t *testing.T) {
 	f := linked(t)
-	tr, err := Pin(f.wt)
+	tr, err := Pin(f.wt, f.repo, "main")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestRepointedDotGitFileRunsNothing(t *testing.T) {
 
 func TestRepointedCommondirRunsNothing(t *testing.T) {
 	f := linked(t)
-	tr, err := Pin(f.wt)
+	tr, err := Pin(f.wt, f.repo, "main")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestRepointedCommondirRunsNothing(t *testing.T) {
 
 func TestRepointedGitdirFileFailsCheck(t *testing.T) {
 	f := linked(t)
-	tr, err := Pin(f.wt)
+	tr, err := Pin(f.wt, f.repo, "main")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +177,7 @@ func TestRepointedGitdirFileFailsCheck(t *testing.T) {
 
 func TestDeletedPointerFileFailsCheck(t *testing.T) {
 	f := linked(t)
-	tr, err := Pin(f.wt)
+	tr, err := Pin(f.wt, f.repo, "main")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +196,7 @@ func TestPinnedCommandNormalCommitAndPush(t *testing.T) {
 	if err := os.Remove(filepath.Join(f.wt, ".gitattributes")); err != nil {
 		t.Fatal(err)
 	}
-	tr, err := Pin(f.wt)
+	tr, err := Pin(f.wt, f.repo, "main")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +216,7 @@ func TestPinnedCommandNormalCommitAndPush(t *testing.T) {
 
 func TestPinnedCommandReplacesInheritedRepoVariables(t *testing.T) {
 	f := linked(t)
-	tr, err := Pin(f.wt)
+	tr, err := Pin(f.wt, f.repo, "main")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +253,7 @@ func TestPinnedCommandReplacesInheritedRepoVariables(t *testing.T) {
 func TestPinPlainCheckout(t *testing.T) {
 	root := t.TempDir()
 	sh(t, root, "init", "-q", "-b", "main")
-	tr, err := Pin(root)
+	tr, err := Pin(root, root, "main")
 	if err != nil {
 		t.Fatal(err)
 	}

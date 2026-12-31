@@ -14,13 +14,19 @@
 // Command; do not call exec.Command("git", ...) directly there.
 //
 // Not covered by -c: filter.*.clean/smudge and diff.*.textconv drivers are named
-// per repository and cannot be blanket-disabled by a fixed -c list. Two layers
+// per repository and cannot be blanket-disabled by a fixed -c list. Three layers
 // keep a worker from defining them where host git reads:
 //  1. the container mounts the shared config, config.worktree and the worktree's
 //     pointer files (.git, commondir, gitdir) read-only (internal/sandbox);
 //  2. after the worker runs, host calls use a Tree (see tree.go): git folders
 //     pinned before the worker started, never the worktree's own .git file, so
-//     even a repointed .git cannot make git read a worker-made config.
+//     even a repointed .git cannot make git read a worker-made config;
+//  3. nested repositories: a gitlink (mode 160000) or untracked nested .git has
+//     its own config and attributes, and `git diff` / `git status` start a child
+//     git inside it. Args adds --ignore-submodules=all to every diff and status
+//     (a flag, because .gitmodules can override diff.ignoreSubmodules) and
+//     --recurse-submodules=no to push; Tree.CheckNested refuses a worktree whose
+//     gitlinks differ from the base ref's or that holds an untracked nested .git.
 package safegit
 
 import (
@@ -37,6 +43,11 @@ var overrides = []string{
 	"credential.helper=",       // empty resets the list: no helper sees the push token
 	"commit.gpgsign=false",     // no gpg.program via signing
 	"tag.gpgsign=false",
+	// Belt for the nested-repo flags Args adds (config alone can be overridden by .gitmodules).
+	"submodule.recurse=false",
+	"diff.ignoreSubmodules=all",
+	"status.submoduleSummary=false",
+	"push.recurseSubmodules=no",
 }
 
 // strippedEnv are environment variables that make git run a program, or that
@@ -48,14 +59,55 @@ var strippedEnv = []string{
 	"GIT_NAMESPACE", "GIT_PREFIX",
 }
 
-// Args returns args with the safety overrides prepended. Put any `-C dir`
-// inside args as usual; `-c` and `-C` may appear in either order.
+// Args returns args with the safety overrides prepended and, for diff and status,
+// --ignore-submodules=all (and for push, --recurse-submodules=no) inserted right
+// after the subcommand. Put any `-C dir` inside args as usual; `-c` and `-C` may
+// appear in either order.
 func Args(args ...string) []string {
-	out := make([]string, 0, 2*len(overrides)+len(args))
+	out := make([]string, 0, 2*len(overrides)+len(args)+1)
 	for _, o := range overrides {
 		out = append(out, "-c", o)
 	}
-	return append(out, args...)
+	return append(out, withSubmoduleFlags(args)...)
+}
+
+// withSubmoduleFlags inserts the nested-repo flag after the git subcommand.
+func withSubmoduleFlags(args []string) []string {
+	i := subcommandIndex(args)
+	if i < 0 {
+		return args
+	}
+	var flag string
+	switch args[i] {
+	case "diff", "status":
+		flag = "--ignore-submodules=all"
+	case "push":
+		flag = "--recurse-submodules=no"
+	default:
+		return args
+	}
+	out := make([]string, 0, len(args)+1)
+	out = append(out, args[:i+1]...)
+	out = append(out, flag)
+	return append(out, args[i+1:]...)
+}
+
+// subcommandIndex returns the index of the git subcommand in args, skipping
+// global options (and their values), or -1.
+func subcommandIndex(args []string) int {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch a {
+		case "-c", "-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env":
+			i++ // separate value
+			continue
+		}
+		if strings.HasPrefix(a, "-") {
+			continue
+		}
+		return i
+	}
+	return -1
 }
 
 // Command is exec.CommandContext(ctx, "git", Args(args...)...) with

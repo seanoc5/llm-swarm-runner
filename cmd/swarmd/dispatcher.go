@@ -372,7 +372,7 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 	// Resolve the git folders once, before any worker runs (#1332). Every host-side git
 	// call on this worktree afterwards uses these, never the worktree's own .git file,
 	// which the worker can rewrite.
-	tree, err := safegit.Pin(wtPath)
+	tree, err := safegit.Pin(wtPath, rc.LocalPath, rc.DefaultBranch)
 	if err != nil {
 		log.Printf("[%s] worker not started: %v", key, err)
 		return
@@ -453,8 +453,14 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 	}, nil)
 
 	// The worker may have rewritten the pointers that say where git lives (#1332).
-	// If so, host git must not touch this worktree and the result is refused.
-	if err := tree.Check(); err != nil {
+	// If so, host git must not touch this worktree and the result is refused. The same
+	// goes for a nested repository (a gitlink the base does not have, or an untracked
+	// nested .git): git would start a child process inside it (#1332).
+	checkErr := tree.Check()
+	if checkErr == nil {
+		checkErr = tree.CheckNested(ctx)
+	}
+	if err := checkErr; err != nil {
 		log.Printf("[%s] result refused: %v", key, err)
 		recordWorktreeTampered(ctx, d.Store, rc.Repo, iss.Number, err.Error())
 		runRow.Status = "failed"

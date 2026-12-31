@@ -24,6 +24,7 @@ type Tree struct {
 	Path      string // absolute worktree path
 	GitDir    string // this worktree's admin folder (GIT_DIR)
 	CommonDir string // shared git folder (GIT_COMMON_DIR)
+	Base      string // ref the worker branched from; gitlinks are compared against it
 
 	// snapshots of the pointer files at Pin time; has* is false when the file did not exist
 	gitFile   []byte // Path/.git when it is a file (linked worktree)
@@ -38,11 +39,52 @@ type Tree struct {
 // git process, so no repository config is consulted) and snapshots them. Call it
 // before the worker starts. A worktree whose `.git` is a directory (a plain
 // checkout) pins that directory.
-func Pin(worktree string) (*Tree, error) {
+//
+// repo is the project's own checkout and base the ref workers branch from. Pin
+// refuses a worktree whose pointers do not lead to repo's own .git folder
+// (`<repo>/.git/worktrees/<name>` for a linked worktree): a worktree reused after
+// a refused run may carry a tampered pointer, and pinning it would bless it.
+func Pin(worktree, repo, base string) (*Tree, error) {
 	abs, err := filepath.Abs(worktree)
 	if err != nil {
 		return nil, fmt.Errorf("safegit: pin %s: %w", worktree, err)
 	}
+	if repo == "" {
+		return nil, fmt.Errorf("safegit: pin %s: project repo path is empty", abs)
+	}
+	wantCommon, err := realDir(filepath.Join(repo, ".git"))
+	if err != nil {
+		return nil, fmt.Errorf("safegit: pin %s: project repo %s has no .git folder: %w", abs, repo, err)
+	}
+	t, err := pinPointers(abs)
+	if err != nil {
+		return nil, err
+	}
+	t.Base = base
+	gotCommon, err := realDir(t.CommonDir)
+	if err != nil {
+		return nil, fmt.Errorf("safegit: pin %s: common git folder %s: %w", abs, t.CommonDir, err)
+	}
+	if gotCommon != wantCommon {
+		return nil, fmt.Errorf("safegit: pin %s: common git folder is %s, want the project repo's %s; refusing a tampered pointer",
+			abs, gotCommon, wantCommon)
+	}
+	gotGit, err := realDir(t.GitDir)
+	if err != nil {
+		return nil, fmt.Errorf("safegit: pin %s: git folder %s: %w", abs, t.GitDir, err)
+	}
+	if t.linked && filepath.Dir(gotGit) != filepath.Join(wantCommon, "worktrees") {
+		return nil, fmt.Errorf("safegit: pin %s: git folder is %s, want %s/worktrees/<name>; refusing a tampered pointer",
+			abs, gotGit, wantCommon)
+	}
+	if !t.linked && gotGit != wantCommon {
+		return nil, fmt.Errorf("safegit: pin %s: .git folder is %s, want the project repo's %s", abs, gotGit, wantCommon)
+	}
+	return t, nil
+}
+
+// pinPointers reads the pointer files without validating where they lead.
+func pinPointers(abs string) (*Tree, error) {
 	t := &Tree{Path: abs}
 	dotGit := filepath.Join(abs, ".git")
 	st, err := os.Lstat(dotGit)
@@ -129,6 +171,19 @@ func (t *Tree) Check() error {
 // repository-locating variables inherited from swarmd's environment removed. If
 // Check fails the returned command refuses to start, with that error.
 func (t *Tree) Command(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := t.build(ctx, args...)
+	err := t.Check()
+	if err == nil && changesRepo(args) {
+		err = t.CheckNested(ctx)
+	}
+	if err != nil {
+		cmd.Err = err
+	}
+	return cmd
+}
+
+// build assembles the pinned command without any refusal check.
+func (t *Tree) build(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", Args(args...)...)
 	cmd.Dir = t.Path
 	cmd.Env = append(cleanEnv(os.Environ()),
@@ -136,10 +191,36 @@ func (t *Tree) Command(ctx context.Context, args ...string) *exec.Cmd {
 		"GIT_COMMON_DIR="+t.CommonDir,
 		"GIT_WORK_TREE="+t.Path,
 	)
-	if err := t.Check(); err != nil {
-		cmd.Err = err
-	}
 	return cmd
+}
+
+// changesRepo reports whether the subcommand stages, checks out, commits or
+// pushes worktree content, the calls that must never carry a worker's nested repo.
+func changesRepo(args []string) bool {
+	i := subcommandIndex(args)
+	if i < 0 {
+		return false
+	}
+	switch args[i] {
+	case "add", "checkout", "commit", "push", "rm", "reset", "restore", "stash", "merge", "rebase", "cherry-pick":
+		return true
+	}
+	return false
+}
+
+func realDir(p string) (string, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	st, err := os.Stat(abs)
+	if err != nil {
+		return "", err
+	}
+	if !st.IsDir() {
+		return "", fmt.Errorf("%s is not a directory", abs)
+	}
+	return filepath.EvalSymlinks(abs)
 }
 
 func absFrom(base, p string) string {
