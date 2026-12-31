@@ -526,7 +526,9 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 
 	_ = d.Store.FinishRun(ctx, runRow)
 
-	if workerRes.PRNumber > 0 && pushRefused == "" {
+	// On a repair run (an existing swarmd PR) the worker's own PR number proves nothing:
+	// record facts only when publishBranch actually pushed to that PR (prNum > 0).
+	if workerRes.PRNumber > 0 && pushRefused == "" && (repairPR == 0 || prNum > 0) {
 		_ = d.Store.UpsertPullRequest(ctx, store.PullRequest{
 			ProjectID:     rc.Repo,
 			Number:        workerRes.PRNumber,

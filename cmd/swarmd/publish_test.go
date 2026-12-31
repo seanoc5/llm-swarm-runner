@@ -132,7 +132,7 @@ func TestRepairContextTellsWorkerToFetchBeforeMerging(t *testing.T) {
 // runWorkerRepairFixture runs a repair worker (an open swarmd PR #4 is already stored with
 // risk "high", head sha "oldsha") that commits and reports PR #4, with the given stored head
 // ref and push result. It returns the stored PR, the facts comments posted on it, and the issue.
-func runWorkerRepairFixture(t *testing.T, headRef string, pushErr error) (store.PullRequest, []string, store.Issue) {
+func runWorkerRepairFixture(t *testing.T, outcome, headRef string, pushErr error) (store.PullRequest, []string, store.Issue) {
 	t.Helper()
 	ctx := context.Background()
 	repo := initGitRepo(t)
@@ -166,7 +166,7 @@ func runWorkerRepairFixture(t *testing.T, headRef string, pushErr error) (store.
 		_ = cmd.Run()
 		_ = os.MkdirAll(filepath.Join(spec.WorktreePath, ".swarm"), 0o755)
 		_ = os.WriteFile(filepath.Join(spec.WorktreePath, ".swarm", "result.json"), []byte(`{
-			"schema_version": 1, "outcome": "pr_ready", "pr_number": 4, "head_sha": "sha",
+			"schema_version": 1, "outcome": "`+outcome+`", "pr_number": 4, "head_sha": "sha",
 			"risk_claimed": "low", "risk_justification": "x", "technical_summary": "s",
 			"verification": {"commands_run": ["true"], "passed": true}}`), 0o644)
 		return driver.RunResult{ExitCode: 0, SessionID: "s"}
@@ -187,24 +187,32 @@ func runWorkerRepairFixture(t *testing.T, headRef string, pushErr error) (store.
 	if err != nil {
 		t.Fatal(err)
 	}
-	gotIss, _ := st.GetIssue(ctx, rc.Repo, 9)
-	return pr, gh.comments[4], gotIss
+	if pr == nil {
+		t.Fatal("stored PR #4 is nil")
+	}
+	gotIss, err := st.GetIssue(ctx, rc.Repo, 9)
+	if err != nil || gotIss == nil {
+		t.Fatalf("issue lookup: %v (issue %v)", err, gotIss)
+	}
+	return *pr, gh.comments[4], *gotIss
 }
 
 // A refused or failed repair push must leave the stored risk, head SHA and facts comment
 // alone (the code never reached the PR); a good push updates all three (issue #1321).
 func TestRunWorkerRepairPushOutcomeControlsRecordedFacts(t *testing.T) {
 	cases := []struct {
-		name, headRef string
-		pushErr       error
-		wantUpdated   bool
+		name, outcome, headRef string
+		pushErr                error
+		wantUpdated            bool
 	}{
-		{"refused push", "fix/issue-9-other", nil, false},
-		{"failed push", "", errors.New("rejected"), false},
-		{"good push", "", nil, true},
+		{"refused push", "pr_ready", "fix/issue-9-other", nil, false},
+		{"failed push", "pr_ready", "", errors.New("rejected"), false},
+		{"good push", "pr_ready", "", nil, true},
+		{"blocked outcome reporting the PR", "blocked", "", nil, false},
+		{"needs_decision outcome reporting the PR", "needs_decision", "", nil, false},
 	}
 	for _, c := range cases {
-		pr, comments, iss := runWorkerRepairFixture(t, c.headRef, c.pushErr)
+		pr, comments, iss := runWorkerRepairFixture(t, c.outcome, c.headRef, c.pushErr)
 		if c.wantUpdated {
 			if pr.HeadSHA == "oldsha" || pr.RiskEffective == "high" || len(comments) != 1 || iss.State != "pr_open" {
 				t.Errorf("%s: want updated facts, got sha=%q risk=%q comments=%d issue=%q", c.name, pr.HeadSHA, pr.RiskEffective, len(comments), iss.State)
