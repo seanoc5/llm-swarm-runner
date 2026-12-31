@@ -57,9 +57,16 @@ func main() {
 		slugByID[rc.Repo] = config.ResolveSlug(rc.Repo, ref.Slug, rc.Slug, hostCfg.DefaultOwner)
 	}
 
+	githubAppConfigured := hostCfg.GitHubApp.AppID > 0 && hostCfg.GitHubApp.InstallationID > 0 && hostCfg.GitHubApp.PrivateKeyPath != ""
+
 	if *checkConfig {
 		fmt.Printf("host.yml OK (host_id=%s, projects=%d, agy_enabled=%v)\n",
 			hostCfg.HostID, len(repoCfgs), hostCfg.Drivers.AgyEnabled)
+		us := BuildUnattendedStatus(hostCfg.Drivers.AuthMode, os.Getenv(hostCfg.Drivers.APIKeyEnv) != "", *dispatchWorkers, githubAppConfigured, repoCfgs)
+		fmt.Printf("unattended: %s\n", us.Summary)
+		for _, ur := range us.Repos {
+			fmt.Printf("  - %s: %s\n", ur.Repo, ur.Route)
+		}
 		for _, rc := range repoCfgs {
 			fmt.Printf("  - %s: extra_mounts=%d env_allow=%d\n", rc.Repo, len(rc.ExtraMounts), len(rc.EnvAllow))
 			warnMissingEnv(os.Stdout, rc)
@@ -99,7 +106,7 @@ func main() {
 		minter   *ghapp.Minter
 		ghClient *ghsync.Client
 	)
-	if hostCfg.GitHubApp.AppID > 0 && hostCfg.GitHubApp.InstallationID > 0 && hostCfg.GitHubApp.PrivateKeyPath != "" {
+	if githubAppConfigured {
 		minter, err = ghapp.NewMinter(ghapp.Config{
 			AppID:          hostCfg.GitHubApp.AppID,
 			InstallationID: hostCfg.GitHubApp.InstallationID,
@@ -159,6 +166,12 @@ func main() {
 	cmdExec := NewCommandExecutor(st, repoByID, bridge, ghOps)
 	ctrl := control.NewServer(hostCfg.HostID, st, cmdExec)
 	ctrl.Slugs = slugByID
+	ctrl.Unattended = func() *control.UnattendedStatus {
+		return BuildUnattendedStatus(dispatcher.AuthMode, dispatcher.APIKey != "", *dispatchWorkers, githubAppConfigured, repoCfgs)
+	}
+	if us := ctrl.Unattended(); !us.Enabled {
+		log.Printf("WARN: %s", us.Summary)
+	}
 	ctrl.RunTrigger = func(rctx context.Context, projectID string, issueNumber int, actor string) (bool, string, error) {
 		rc, ok := repoByID[projectID]
 		if !ok {

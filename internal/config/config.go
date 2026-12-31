@@ -117,10 +117,10 @@ type DeskConfig struct {
 type DriversConfig struct {
 	DefaultCoding      DriverName        `yaml:"default_coding"`
 	DefaultOps         DriverName        `yaml:"default_ops"`
-	AgyEnabled         bool              `yaml:"agy_enabled"`         // Phase 3 flag; false in Phases 1-2 (C4)
-	AuthMode           string            `yaml:"auth_mode"`           // hybrid (default) | api | oauth
-	APIKeyEnv          string            `yaml:"api_key_env"`         // defaults to ANTHROPIC_API_KEY
-	MaxOAuthConcurrent int               `yaml:"max_oauth_concurrent"`// cap for manual OAuth runs in hybrid mode (default 2)
+	AgyEnabled         bool              `yaml:"agy_enabled"`          // Phase 3 flag; false in Phases 1-2 (C4)
+	AuthMode           string            `yaml:"auth_mode"`            // hybrid (default) | api | oauth
+	APIKeyEnv          string            `yaml:"api_key_env"`          // defaults to ANTHROPIC_API_KEY
+	MaxOAuthConcurrent int               `yaml:"max_oauth_concurrent"` // cap for manual OAuth runs in hybrid mode (default 2)
 	SanityCheck        SanityCheckConfig `yaml:"sanity_check"`
 	Review             ReviewDrivers     `yaml:"review"`
 }
@@ -213,6 +213,22 @@ type QueueConfig struct {
 	NightIssueCap       int      `yaml:"night_issue_cap"`
 	NightEligibleLabels []string `yaml:"night_eligible_labels"`
 	FollowupDailyCap    int      `yaml:"followup_daily_cap"`
+	// UnattendedOAuth lets this repo's unattended (background) workers run on the
+	// subscription sign-in when no API key is configured. Off by default: turning
+	// unattended work on for a repo is the operator's decision.
+	UnattendedOAuth bool `yaml:"unattended_oauth"`
+	// MaxUnattendedOAuth caps concurrent unattended subscription runs for this repo
+	// (default 1 when UnattendedOAuth is on). They also count against the host-wide
+	// drivers.max_oauth_concurrent cap.
+	MaxUnattendedOAuth int `yaml:"max_unattended_oauth"`
+}
+
+// EffectiveMaxUnattendedOAuth returns the per-repo unattended subscription cap (default 1).
+func (q QueueConfig) EffectiveMaxUnattendedOAuth() int {
+	if q.MaxUnattendedOAuth <= 0 {
+		return 1
+	}
+	return q.MaxUnattendedOAuth
 }
 
 type GovernanceConfig struct {
