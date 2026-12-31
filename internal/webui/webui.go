@@ -566,6 +566,7 @@ const indexHTML = `<!doctype html>
         Host: <code>{{.HostID}}</code> · Auto-refresh every 5s ·
         <span id="sync-status">Connecting…</span>
       </div>
+      <div class="sub" id="unattended-status" hidden></div>
     </div>
     <div class="theme-controls">
       <label for="theme-select">Theme</label>
@@ -1242,6 +1243,15 @@ function syncProjectSelect(projects) {
 
 function renderSnapshot(d) {
   if (!d) return;
+  const un = document.getElementById('unattended-status');
+  if (un) {
+    if (d.unattended) {
+      un.textContent = d.unattended.summary;
+      un.hidden = false;
+    } else {
+      un.hidden = true;
+    }
+  }
   const projects = d.projects || [];
   projectSlugs = {};
   projects.forEach(p => { if (p.slug) projectSlugs[p.id] = p.slug; });

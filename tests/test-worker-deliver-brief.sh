@@ -67,7 +67,7 @@ for fn in worker_pane_state worker_pane_busy worker_pane_composer_text worker_de
           is_own_worktree_dir own_wt_dir_for_issue worker_deliver_composer_stall_clear \
           worker_deliver_record_composer_stall worker_deliver_record_shell_stall coord_inbox_write \
           worker_deliver_terminal_stall_clear worker_deliver_record_terminal_stall \
-          worker_deliver_gave_up_stall_clear worker_deliver_record_gave_up_stall worker_deliver_hard_restart worker_deliver_listener_busy; do
+          worker_deliver_gave_up_stall_clear worker_deliver_record_gave_up_stall worker_deliver_hard_restart worker_deliver_listener_busy worker_deliver_check_retry_active; do
     body="$(extract_fn "$fn")"
     [ -n "$body" ] || red "could not extract function '$fn' from $WATCH — has it been renamed?"
     eval "$body"
@@ -84,6 +84,7 @@ WORKER_COMPACT_BUSY_PATTERN='\(esc to interrupt\)|Press Ctrl-C again to .xit|Com
 WORKER_DELIVER_POLL_SECS=1
 WORKER_DELIVER_END_TIMEOUT_SECS=10
 WORKER_DELIVER_LISTENER_WAIT_SECS=20   # issue #1145
+WORKER_DELIVER_BUSY_GRACE_SECS=0   # issue #1301 (grace tests set their own)
 WORKER_DELIVER_BACKOFF_SECS=600
 WORKER_DELIVER_MAX_FAILURES=3
 WORKER_DELIVER_HARD_RESTART_AFTER=99   # issue #941: keep these tests on the /quit-only path
@@ -1652,5 +1653,138 @@ WORKER_DELIVER_HARD_RESTART=0
 WORKER_DELIVER_END_TIMEOUT_SECS=10
 WORKER_DELIVER_POLL_SECS=1
 rm -f "$INBOX_DIR"/*.md "$PROCESSING_DIR"/*.md "$STATUS_DIR"/*.json "$WT_DIR/.swarm/sidelined"
+
+# ---- issue #1301: no false timeout right after the listener stops being busy ----
+WORKER_DELIVER_BUSY_GRACE_SECS=8
+WORKER_DELIVER_END_TIMEOUT_SECS=2
+WORKER_DELIVER_POLL_SECS=1
+WORKER_DELIVER_HARD_RESTART=1
+WORKER_DELIVER_HARD_RESTART_AFTER=1
+fresh_window_1301() {
+    unset 'WORKER_DELIVER_LAST_FAIL[42]' 'WORKER_DELIVER_FAIL_COUNT[42]' 'WORKER_DELIVER_GAVE_UP[42]'
+    tmux kill-window -t "$SESSION_NAME:$WIN" 2>/dev/null || true
+    tmux new-window -d -t "$SESSION_NAME" -n "$WIN"
+    rm -f "$INBOX_DIR"/*.md "$PROCESSING_DIR"/*.md "$DONE_DIR"/*.attempt1.log; : > "$EVENTS_LOG"
+}
+
+heading "Test 18: issue #1301 — check-claim vanishes, brief claimed 3 s later: no timeout, no restart"
+fresh_window_1301
+CLAIM18="$STATUS_DIR/t18.check-claim"; rm -rf "$CLAIM18"
+BRIEF18="$INBOX_DIR/20261208-000000-42.md"; echo "late claim" > "$BRIEF18"
+REPL18="$TEST_DIR/fake-repl-18.sh"
+cat > "$REPL18" <<'REPL'
+#!/usr/bin/env bash
+echo 'sonnet · wt-issue-42 · ctx: 20k/1M (2%)'; printf '❯ \n'
+while IFS= read -r line; do
+    [ "$line" = "/quit" ] && { mkdir -p "$1"; exit 0; }
+done
+REPL
+chmod +x "$REPL18"
+set_current_task "t18" "ready-for-review"
+tmux send-keys -t "$SESSION_NAME:$WIN" C-c
+sleep 0.3
+# check runs 4 s (past END_TIMEOUT), claim goes away, brief is moved 3 s later.
+tmux send-keys -t "$SESSION_NAME:$WIN" "clear; bash -c 'exec -a claude bash $REPL18 $CLAIM18'; sleep 4; rmdir $CLAIM18; sleep 3; mv $BRIEF18 $PROCESSING_DIR/" Enter
+check_eventually "fake REPL foreground -> cli" "cli" "worker_pane_state '$WIN'"
+DRY_RUN=0 maybe_worker_deliver_brief "$WIN"
+check "18: brief claimed" "absent" "$([ -e "$BRIEF18" ] && echo present || echo absent)"
+check "18: no worker.deliver.timeout" "0" "$(grep -c 'worker.deliver.timeout' "$EVENTS_LOG")"
+check "18: no hard restart" "0" "$(grep -c 'worker.deliver.hard_restart' "$EVENTS_LOG")"
+check "18: worker.deliver.ok logged" "1" "$(grep -c 'worker.deliver.ok' "$EVENTS_LOG")"
+
+# Test 19/21: the check failed and the listener relaunched the agent for its
+# retry; that interactive session stays at its prompt when it finishes. The
+# deliver attempt must return quickly (not hold the sweep), send no keystrokes,
+# not time out or hard-restart, and record no failure; a LATER sweep delivers.
+# $1 = label, $2 = shell snippet the listener's retry step runs between the
+# claim being removed and the retry agent starting.
+run_retry_case_1301() {
+    local n="$1" listener_step="$2" pre_sleep="${3:-3}" settle="${4:-0}"
+    fresh_window_1301
+    rm -f "$DONE_DIR"/*.check.retry-started
+    local claim="$STATUS_DIR/t$n.check-claim"; rm -rf "$claim"
+    local brief="$INBOX_DIR/2026120800010$n-42.md"; echo "retry session $n" > "$brief"
+    local repl="$TEST_DIR/fake-repl-$n.sh" retry="$TEST_DIR/fake-retry-$n.sh"
+    cat > "$repl" <<'REPL'
+#!/usr/bin/env bash
+echo 'sonnet · wt-issue-42 · ctx: 20k/1M (2%)'; printf '❯ \n'
+while IFS= read -r line; do
+    [ "$line" = "/quit" ] && { mkdir -p "$1"; exit 0; }
+done
+REPL
+    # Retry agent: idle at its prompt; a /quit makes the listener claim the brief.
+    cat > "$retry" <<'REPL'
+#!/usr/bin/env bash
+echo 'sonnet · wt-issue-42 · ctx: 20k/1M (2%)'; printf '❯ \n'
+while IFS= read -r line; do
+    echo "KEYS:$line" >> "$3"
+    [ "$line" = "/quit" ] && { mv "$1" "$2/"; exit 0; }
+done
+REPL
+    chmod +x "$repl" "$retry"
+    local keys="$TEST_DIR/retry-keys-$n.log"; : > "$keys"
+    set_current_task "t$n" "ready-for-review"
+    tmux send-keys -t "$SESSION_NAME:$WIN" C-c
+    sleep 0.3
+    tmux send-keys -t "$SESSION_NAME:$WIN" "clear; bash -c 'exec -a claude bash $repl $claim'; sleep $pre_sleep; rmdir $claim; $listener_step; bash -c 'exec -a claude bash $retry $brief $PROCESSING_DIR $keys'" Enter
+    check_eventually "$n: fake REPL foreground -> cli" "cli" "worker_pane_state '$WIN'"
+    local t0 t1; t0=$(date +%s)
+    COMPACT_SUBMIT_SETTLE_SECS="$settle"
+    DRY_RUN=0 maybe_worker_deliver_brief "$WIN"
+    COMPACT_SUBMIT_SETTLE_SECS=0
+    t1=$(date +%s)
+    check "$n: returned well before the listener-wait cap" "yes" "$([ $((t1 - t0)) -lt 10 ] && echo yes || echo no)"
+    check "$n: brief still queued (not delivered yet)" "present" "$([ -e "$brief" ] && echo present || echo absent)"
+    check "$n: skip logged with its own reason" "1" "$(grep -c 'worker.deliver.skip.*reason=check_retry_session' "$EVENTS_LOG")"
+    check "$n: no worker.deliver.timeout" "0" "$(grep -c 'worker.deliver.timeout' "$EVENTS_LOG")"
+    check "$n: no retract / delivered_as_text" "0" "$(grep -c 'delivered_as_text\|retract' "$EVENTS_LOG")"
+    check "$n: no hard restart" "0" "$(grep -c 'worker.deliver.hard_restart' "$EVENTS_LOG")"
+    check "$n: no failure recorded" "0" "${WORKER_DELIVER_FAIL_COUNT[42]:-0}"
+    check_eventually "$n: retry agent at its prompt -> cli" "cli" "worker_pane_state '$WIN'"
+    # An empty Enter from the pre-loop resubmit step is buffered; retract/
+    # /quit/Escape would show as non-empty input.
+    check "$n: retry agent received no keystrokes beyond that Enter" "0" "$(grep -c "KEYS:." "$keys")"
+    # Later sweep: the retry session is at rest and no retry started after this /quit.
+    sleep 1
+    DRY_RUN=0 maybe_worker_deliver_brief "$WIN"
+    check "$n: later sweep delivers the brief" "absent" "$([ -e "$brief" ] && echo present || echo absent)"
+    check "$n: worker.deliver.ok logged" "1" "$(grep -c 'worker.deliver.ok' "$EVENTS_LOG")"
+}
+
+heading "Test 19: issue #1301 — retry after a REUSED failure (old-mtime log, mv'd as the listener does)"
+OLDLOG19="$DONE_DIR/t19.check.log"
+run_retry_case_1301 19 "touch -d '1 hour ago' $OLDLOG19; mv $OLDLOG19 $DONE_DIR/t19.check.attempt1.log"
+
+heading "Test 21: issue #1301 — retry with no check.log to move (marker is the only signal)"
+run_retry_case_1301 21 "touch $DONE_DIR/t21.check.retry-started"
+
+heading "Test 22: issue #1301 — marker written right after claude exits, before the settle sleeps end"
+# No pre-exit delay and a 2s settle: the marker lands ~4s before the wait loop
+# starts, so a quit_epoch taken after the settle sleeps misses it.
+run_retry_case_1301 22 "touch $DONE_DIR/t22.check.retry-started" 0 2
+
+heading "Test 20: issue #1301 — session that ignores /quit and was never busy still times out"
+fresh_window_1301
+BRIEF20="$INBOX_DIR/20261208-000002-42.md"; echo "ignored quit" > "$BRIEF20"
+REPL20="$TEST_DIR/fake-repl-20.sh"
+cat > "$REPL20" <<'REPL'
+#!/usr/bin/env bash
+echo 'sonnet · wt-issue-42 · ctx: 20k/1M (2%)'; printf '❯ \n'
+while IFS= read -r line; do :; done
+REPL
+chmod +x "$REPL20"
+set_current_task "t20" "ready-for-review"
+tmux send-keys -t "$SESSION_NAME:$WIN" C-c
+sleep 0.3
+tmux send-keys -t "$SESSION_NAME:$WIN" "clear; bash -c 'exec -a claude bash $REPL20'" Enter
+check_eventually "fake REPL foreground -> cli" "cli" "worker_pane_state '$WIN'"
+DRY_RUN=0 maybe_worker_deliver_brief "$WIN"
+check "20: worker.deliver.timeout logged" "1" "$(grep -c 'worker.deliver.timeout' "$EVENTS_LOG")"
+check "20: no extend" "0" "$(grep -c 'worker.deliver.extend' "$EVENTS_LOG")"
+tmux kill-window -t "$SESSION_NAME:$WIN" 2>/dev/null || true
+tmux new-window -d -t "$SESSION_NAME" -n "$WIN"
+WORKER_DELIVER_HARD_RESTART=0
+WORKER_DELIVER_END_TIMEOUT_SECS=10
+rm -f "$INBOX_DIR"/*.md "$PROCESSING_DIR"/*.md "$STATUS_DIR"/*.json "$DONE_DIR"/*.attempt1.log "$DONE_DIR"/*.check.retry-started "$WT_DIR/.swarm/sidelined"
 echo
 green "All $PASS checks passed."
