@@ -4,6 +4,8 @@
 # scripts/_gh-cache-guard.sh (evicting 24h-cached GraphQL RATE_LIMIT errors
 # from ~/.cache/gh once X-Ratelimit-Reset has passed).
 set -euo pipefail
+# shellcheck source=tests/lib/clean-env.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/clean-env.sh"
 
 green()   { printf '\033[32m✓ %s\033[0m\n' "$*"; }
 red()     { printf '\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
