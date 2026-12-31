@@ -78,6 +78,8 @@ command -v jq >/dev/null 2>&1 || { echo "ERROR: jq required" >&2; exit 1; }
 PROJECT_DIR="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 # shellcheck source=/dev/null
 . "$SCRIPT_DIR/_load-env.sh" "$PROJECT_DIR"
+# shellcheck source=_pr-diff.sh
+. "$SCRIPT_DIR/_pr-diff.sh"
 
 MAX_LINES="${RISK_FLOOR_MAX_LINES:-300}"
 case "$MAX_LINES" in ''|*[!0-9]*) echo "ERROR: RISK_FLOOR_MAX_LINES must be a number, got '$MAX_LINES'" >&2; exit 1 ;; esac
@@ -143,23 +145,22 @@ if rule_on tests; then
     # is bumped (and explained) instead of refused with no comment. Any other
     # failure (network blip, auth, rate limit) is retried once, and if it
     # persists the comment names the real error, not "very large diffs" (#898).
+    # pr_diff (scripts/_pr-diff.sh) falls back to a local git diff on that 406
+    # (#1221); only when that fails too does the floor rise.
     DIFF=""
-    DIFF_ERR_FILE="$(mktemp)"
-    if ! DIFF="$(gh pr diff "$PR" 2>"$DIFF_ERR_FILE")"; then
-        DIFF=""
-        if grep -qE 'HTTP 406|diff exceeded the maximum|too_large' "$DIFF_ERR_FILE"; then
-            raise medium "rule: tests — the diff could not be read (GitHub refuses very large diffs), so the disabled-test check was skipped"
-        else
-            if DIFF="$(gh pr diff "$PR" 2>"$DIFF_ERR_FILE")"; then
-                :
-            else
-                DIFF=""
-                REASON="$(grep -v '^[[:space:]]*$' "$DIFF_ERR_FILE" | sed -n 1p | cut -c1-200)"
-                raise medium "rule: tests — could not read the diff: ${REASON:-unknown error}; the disabled-test check was skipped"
-            fi
-        fi
+    DIFF_TMP="$(mktemp)"
+    PR_DIFF_RC=0
+    pr_diff "$PR" >"$DIFF_TMP" || PR_DIFF_RC=$?
+    if [ "$PR_DIFF_RC" = 1 ]; then
+        PR_DIFF_RC=0
+        pr_diff "$PR" >"$DIFF_TMP" || PR_DIFF_RC=$?   # one retry (#898)
     fi
-    rm -f "$DIFF_ERR_FILE"
+    DIFF="$(cat "$DIFF_TMP")"; rm -f "$DIFF_TMP"
+    case "$PR_DIFF_RC" in
+        0) ;;
+        2) DIFF=""; raise medium "rule: tests — the diff could not be read (GitHub refuses very large diffs and the local fallback failed: ${PR_DIFF_ERR}), so the disabled-test check was skipped" ;;
+        *) DIFF=""; raise medium "rule: tests — could not read the diff: ${PR_DIFF_ERR:-unknown error}; the disabled-test check was skipped" ;;
+    esac
     # added lines as "path<TAB>content"; the regex runs in grep, not awk, so
     # the user-supplied ERE means the same thing here as everywhere else
     SKIP_HITS="$(awk '/^\+\+\+ /{f=substr($0,7); next} /^\+/{print f "\t" substr($0,2)}' <<<"$DIFF" \

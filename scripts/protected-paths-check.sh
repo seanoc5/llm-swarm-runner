@@ -24,6 +24,8 @@ MAIN_WT="$(git worktree list --porcelain 2>/dev/null | awk '!d && /^worktree / {
 # env; reload them for this project. Caller-set variables still win.
 # shellcheck source=_load-env.sh
 . "$SCRIPT_DIR/_load-env.sh" "${MAIN_WT:-$PWD}"
+# shellcheck source=_pr-diff.sh
+. "$SCRIPT_DIR/_pr-diff.sh"
 
 RULES="${PROTECTED_PATHS_FILE:-$SCRIPT_DIR/protected-paths.txt}"
 [ -r "$RULES" ] || { echo "ERROR: protected-paths file not readable: $RULES" >&2; exit 1; }
@@ -70,7 +72,10 @@ while IFS= read -r re; do
 done <<<"$MIG_RES"
 MIG_FILES="$(sed '/^$/d' <<<"$MIG_FILES" | sort -u)"
 if [ -n "$MIG_FILES" ] && [ -n "$DEST_RES" ]; then
-  DIFF="$(gh pr diff "$PR" 2>/dev/null)" || { echo "ERROR: couldn't read PR #$PR's diff" >&2; exit 1; }
+  # pr_diff falls back to a local git diff when GitHub 406s a >300-file PR (#1221)
+  DIFF_TMP="$(mktemp)"
+  pr_diff "$PR" >"$DIFF_TMP" 2>/dev/null || { rm -f "$DIFF_TMP"; echo "ERROR: couldn't read PR #$PR's diff: $PR_DIFF_ERR" >&2; exit 1; }
+  DIFF="$(cat "$DIFF_TMP")"; rm -f "$DIFF_TMP"
   # per-file added lines: awk tracks the current `+++ b/<path>`
   ADDED="$(awk '/^\+\+\+ /{f=$2; sub(/^b\//,"",f); next} /^\+/{print f "\t" substr($0,2)}' <<<"$DIFF")"
   while IFS= read -r mf; do

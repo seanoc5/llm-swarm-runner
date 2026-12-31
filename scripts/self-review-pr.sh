@@ -99,6 +99,9 @@
 #   2  BLOCK
 #   4  skipped (WORKER_SELF_REVIEW=0 and no --force)
 #   1  error (gh/agent failure, unparseable verdict, bad args)
+#   5  the review could not run: GitHub refused the PR's diff (HTTP 406, over
+#      300 files) and the local git-diff fallback failed too (issue #1221).
+#      Not a verdict and not a finding; pr-ready.sh reports it as such.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -218,7 +221,25 @@ if [ "$POST" = "1" ] && [ "$RERUN" = "0" ] && [ -n "$HEAD_SHA" ]; then
     esac
 fi
 
-DIFF="$(gh pr diff "$PR")" || { echo "ERROR: gh pr diff $PR failed" >&2; exit 1; }
+# shellcheck source=_pr-diff.sh
+. "$SCRIPT_DIR/_pr-diff.sh"
+# Over 300 files GitHub answers 406; pr_diff then builds the diff locally
+# (issue #1221). If it cannot, the review never ran: exit 5, not a verdict.
+DIFF_TMP="$(mktemp)"
+PR_DIFF_RC=0
+pr_diff "$PR" >"$DIFF_TMP" || PR_DIFF_RC=$?
+DIFF="$(cat "$DIFF_TMP")"; rm -f "$DIFF_TMP"
+DIFF_NOTE=""
+if [ "$PR_DIFF_RC" != 0 ]; then
+    echo "self-review: the review did not run: could not read PR #$PR's diff: $PR_DIFF_ERR" >&2
+    echo "ERROR: gh pr diff $PR failed" >&2
+    [ "$PR_DIFF_RC" = 2 ] && exit 5
+    exit 1
+fi
+if [ "$PR_DIFF_SOURCE" = local ]; then
+    echo "self-review: GitHub refused PR #$PR's diff (too many files); built it locally with git diff" >&2
+    DIFF_NOTE="GitHub refuses diffs this large (HTTP 406), so 'gh pr diff' will fail for you too. The diff below was built locally with 'git diff <base>...<head>'. To see more context, read the files in the checkout named under CHECKOUT."
+fi
 
 # --- leave oversized / excluded files out of the diff (issue #789) ----------
 # Split the diff per file; a file over SELF_REVIEW_MAX_FILE_BYTES or matching
@@ -455,6 +476,7 @@ review_payload() {
     printf -- '--- PR ---\n%s\n\n' "$BODY"
     [ -z "$HEAD_NOTE" ] || printf -- '--- CHECKOUT ---\n%s\n\n' "$HEAD_NOTE"
     [ -z "$CI_NOTE" ] || printf -- '--- CI STATUS ---\n%s\n\n' "$CI_NOTE"
+    [ -z "$DIFF_NOTE" ] || printf -- '--- DIFF SOURCE ---\n%s\n\n' "$DIFF_NOTE"
     if [ -n "$PRIOR_ROUNDS" ]; then
         printf -- '--- PRIOR ROUNDS ---\n%s\n' "$PRIOR_ROUNDS"
         if [ -n "$SINCE_DIFF" ]; then
@@ -501,7 +523,7 @@ else
     : "${GH_REPO:=$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null || true)}"
     [ -z "$GH_REPO" ] || export GH_REPO
     READONLY_OPTS=(--tools "Read,Grep,Glob,Bash"
-        --allowedTools "Read" "Grep" "Glob" "Bash(gh pr diff:*)" "Bash(git log:*)" "Bash(git show:*)"
+        --allowedTools "Read" "Grep" "Glob" "Bash(gh pr diff:*)" "Bash(git log:*)" "Bash(git show:*)" "Bash(git diff:*)"
         --permission-mode dontAsk --add-dir "${HEAD_WT:-$REPO_ROOT}")
     if REVIEW="$(review_payload \
             | (cd "$SCRATCH" && "${CLAUDE_ENV[@]}" claude -p "${MODEL_OPTS[@]}" --no-chrome "${READONLY_OPTS[@]}"))"; then
