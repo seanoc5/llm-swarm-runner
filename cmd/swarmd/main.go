@@ -249,7 +249,7 @@ func main() {
 			if ghClient != nil {
 				syncStart := time.Now()
 				opts := planner.options(rc.Repo, syncStart)
-				res, err := syncProject(ctx, st, ghClient, engine, rc, syncParams{Opts: opts, BotLogin: hostCfg.GitHubApp.BotLogin})
+				res, err := syncProject(ctx, st, ghClient, engine, rc, syncParams{Opts: opts, BotLogin: hostCfg.GitHubApp.BotLogin, Repairer: dispatcher})
 				if err != nil {
 					log.Printf("[%s] sync error: %v", rc.Repo, err)
 					continue

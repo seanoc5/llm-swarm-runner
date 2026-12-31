@@ -110,6 +110,9 @@ type syncParams struct {
 	Opts ghsync.SnapshotOptions
 	// BotLogin is the GitHub App bot login whose PRs are swarmd's own (e.g. "swarm-runner[bot]").
 	BotLogin string
+	// Repairer, when set, is asked before each swarmd-run PR is stepped whether a red or
+	// conflicting PR gets a repair run instead of an operator decision (issue #1321).
+	Repairer PRRepairer
 }
 
 // syncResult is what one syncProject call learned.
@@ -139,6 +142,22 @@ func isOwnPR(ctx context.Context, st *store.Store, repo string, rpr ghsync.Remot
 		return true, nil
 	}
 	return st.HasRunForPR(ctx, repo, rpr.Number)
+}
+
+// failedChecksSummary lists the failing check runs of a commit for a repair prompt.
+func failedChecksSummary(ctx context.Context, gh SyncGitHubClient, owner, repo, sha string) string {
+	chk, err := gh.FetchCheckRuns(ctx, owner, repo, sha, "")
+	if err != nil || chk == nil {
+		return ""
+	}
+	var lines []string
+	for _, cr := range chk.CheckRuns {
+		switch cr.Conclusion {
+		case "failure", "timed_out", "cancelled", "action_required":
+			lines = append(lines, fmt.Sprintf("%s: %s", cr.Name, cr.Conclusion))
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // syncProject fetches a single repo's GraphQL snapshot, reconciles open/closed
@@ -298,6 +317,7 @@ func syncProject(
 			Number:        rpr.Number,
 			HeadSHA:       rpr.HeadSHA,
 			BaseBranch:    rpr.BaseBranch,
+			HeadRef:       rpr.HeadRefName,
 			IsDraft:       rpr.IsDraft,
 			Mergeable:     rpr.Mergeable,
 			CIState:       ciState,
@@ -309,7 +329,22 @@ func syncProject(
 			HoldReason:    holdReason,
 			FSMState:      fsmState,
 		}
+		if getErr == nil {
+			prRow.IssueNumber = existing.IssueNumber
+		}
 		_ = st.UpsertPullRequest(ctx, prRow)
+		if params.Repairer != nil {
+			handled, reason := params.Repairer.RepairPR(ctx, rc.Repo, prRow, func() string {
+				return failedChecksSummary(ctx, gh, owner, repo, rpr.HeadSHA)
+			})
+			if reason == "repair_queued" {
+				log.Printf("[%s#%d] red CI or conflict: repair run queued (head %s)", rc.Repo, rpr.Number, rpr.HeadSHA)
+			}
+			if handled {
+				// Being repaired: no operator decision until the repair budget is spent.
+				continue
+			}
+		}
 		if engine != nil {
 			if _, stepErr := engine.StepPR(ctx, rc, prRow, ""); stepErr != nil {
 				log.Printf("[%s#%d] FSM step error: %v", rc.Repo, rpr.Number, stepErr)
