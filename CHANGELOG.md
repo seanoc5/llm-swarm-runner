@@ -9,6 +9,9 @@ style when they are written.
 
 ## [Unreleased]
 
+### Security
+- swarmd now runs `verify.cmd` in a container with the project's own sandbox profile, image and CPU/memory limits (no GitHub token, Anthropic key or Claude folder mount) instead of `bash -lc` on the host; a nil runner or a container that cannot start fails the verify and never falls back to the host. (#1331)
+
 ### Removed
 - Shadow-coordinator wake-report scoring (`score-wake-report.sh`, `compare-wake-reports.sh`, their test and fixtures): unused since the manager-desk design (#1066) replaced the #863 experiment. Recover from commit b5e34ed. (#1119)
 
