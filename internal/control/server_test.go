@@ -170,3 +170,41 @@ func TestControlServer_StatusExposesSlug(t *testing.T) {
 		t.Errorf("canonical id must remain in snapshot: %s", rec.Body.String())
 	}
 }
+
+// A silent event (user tool result, prints nothing) still advances the carried
+// time, so a later event without its own time shows the silent event's time.
+func TestRunTail_CarriesTimeThroughSilentEvents(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	st, err := store.Open(filepath.Join(tmp, "swarm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	projID := "seanoc5/tail-proj"
+	_ = st.UpsertProject(ctx, store.Project{ID: projID, LocalPath: "/tmp/tail", ConfigSHA: "c1"})
+	_ = st.UpsertIssue(ctx, store.Issue{ProjectID: projID, Number: 9, State: "running", Title: "t", WorktreePath: "/tmp/wt-9"})
+
+	logPath := filepath.Join(tmp, "run-9.ndjson")
+	ndjson := strings.Join([]string{
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"no time yet"}]}}`,
+		`{"type":"assistant","timestamp":"2026-12-30T10:00:00Z","message":{"content":[{"type":"text","text":"first"}]}}`,
+		`{"type":"user","timestamp":"2026-12-30T10:09:00Z","message":{"content":[{"type":"tool_result"}]}}`,
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"after silent"}]}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(logPath, []byte(ndjson), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.InsertRun(ctx, store.Run{ID: "run-9", ProjectID: projID, IssueNumber: 9, Kind: "worker", Driver: "claude", Status: "running", StreamLogPath: logPath})
+
+	srv := NewServer("h", st, nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/runs/tail?project=tail-proj&issue=9", nil))
+	want := "assistant: no time yet\n" +
+		"[2026-12-30T10:00:00Z] assistant: first\n" +
+		"[2026-12-30T10:09:00Z] assistant: after silent\n"
+	if got := rec.Body.String(); got != want {
+		t.Fatalf("tail output:\n got %q\nwant %q", got, want)
+	}
+}

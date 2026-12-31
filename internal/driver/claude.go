@@ -68,6 +68,9 @@ type RunResult struct {
 	FinalText     string
 	TimedOut      bool
 	Err           error
+	// LastTS is the last event time seen (RFC3339 UTC), even from events that
+	// print no summary; empty when no event carried a time.
+	LastTS string
 }
 
 // Driver launches a headless coding/review agent without tmux.
@@ -223,6 +226,7 @@ func (d *ClaudeDriver) Run(ctx context.Context, spec RunSpec, onEvent func(Strea
 // and aggregates session_id, token usage, cost, and final result text.
 func ParseStreamJSON(r io.Reader, logWriter io.Writer, onEvent func(StreamEvent)) RunResult {
 	var res RunResult
+	var lastTS string
 	sc := bufio.NewScanner(r)
 	// Allow up to 4 MiB per JSON line (large tool outputs / diffs).
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
@@ -237,6 +241,7 @@ func ParseStreamJSON(r io.Reader, logWriter io.Writer, onEvent func(StreamEvent)
 		var env struct {
 			Type         string  `json:"type"`
 			Subtype      string  `json:"subtype"`
+			Timestamp    string  `json:"timestamp"`
 			SessionID    string  `json:"session_id"`
 			Result       string  `json:"result"`
 			TotalCostUSD float64 `json:"total_cost_usd"`
@@ -280,11 +285,18 @@ func ParseStreamJSON(r io.Reader, logWriter io.Writer, onEvent func(StreamEvent)
 			res.FinalText = env.Result
 		}
 
+		// Stamp with the event's own time, never the parse (replay) time. Events
+		// without a usable timestamp reuse the last known one; before any
+		// timestamp has been seen the TS stays empty.
+		if t, err := time.Parse(time.RFC3339Nano, env.Timestamp); err == nil {
+			lastTS = t.UTC().Format(time.RFC3339)
+		}
+
 		if onEvent != nil {
 			summary := summarizeLine(env.Type, env.Subtype, env.Result, env.Message)
 			if summary != "" {
 				onEvent(StreamEvent{
-					TS:        time.Now().UTC().Format(time.RFC3339),
+					TS:        lastTS,
 					Type:      env.Type,
 					Summary:   summary,
 					SessionID: res.SessionID,
@@ -292,6 +304,7 @@ func ParseStreamJSON(r io.Reader, logWriter io.Writer, onEvent func(StreamEvent)
 			}
 		}
 	}
+	res.LastTS = lastTS
 	return res
 }
 

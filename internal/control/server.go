@@ -346,6 +346,7 @@ func (s *Server) handleRunTail(w http.ResponseWriter, r *http.Request) {
 	flusher, _ := w.(http.Flusher)
 
 	reader := bufio.NewReader(f)
+	var lastTS string // last event time seen; carried across lines (each line is parsed alone)
 	for {
 		line, err := reader.ReadString('\n')
 		if len(line) > 0 {
@@ -353,9 +354,21 @@ func (s *Server) handleRunTail(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.WriteString(w, line)
 			} else {
 				var emitted string
-				driver.ParseStreamJSON(strings.NewReader(line), nil, func(ev driver.StreamEvent) {
-					emitted = fmt.Sprintf("[%s] %s: %s\n", ev.TS, ev.Type, ev.Summary)
+				res := driver.ParseStreamJSON(strings.NewReader(line), nil, func(ev driver.StreamEvent) {
+					ts := ev.TS
+					if ts == "" {
+						ts = lastTS
+					}
+					if ts != "" {
+						emitted = fmt.Sprintf("[%s] %s: %s\n", ts, ev.Type, ev.Summary)
+					} else {
+						emitted = fmt.Sprintf("%s: %s\n", ev.Type, ev.Summary)
+					}
 				})
+				// Carry the time forward even when this line printed nothing.
+				if res.LastTS != "" {
+					lastTS = res.LastTS
+				}
 				if emitted != "" {
 					_, _ = io.WriteString(w, emitted)
 				}

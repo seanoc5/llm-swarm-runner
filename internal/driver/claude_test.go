@@ -59,3 +59,23 @@ func TestClaudeDriver_StreamsNDJSONAndExtractsUsage(t *testing.T) {
 		t.Fatalf("expected NDJSON written to %s, err=%v", logPath, err)
 	}
 }
+
+func TestParseStreamJSON_UsesEventTimestamps(t *testing.T) {
+	in := strings.Join([]string{
+		`{"type":"system","subtype":"init","session_id":"s"}`,
+		`{"type":"assistant","timestamp":"2026-12-30T10:00:00.123Z","message":{"content":[{"type":"text","text":"one"}]}}`,
+		`{"type":"assistant","timestamp":"2026-12-30T10:07:30Z","message":{"content":[{"type":"text","text":"two"}]}}`,
+		`{"type":"result","subtype":"success","result":"done"}`,
+	}, "\n") + "\n"
+	var got []StreamEvent
+	ParseStreamJSON(strings.NewReader(in), nil, func(e StreamEvent) { got = append(got, e) })
+	want := []string{"", "2026-12-30T10:00:00Z", "2026-12-30T10:07:30Z", "2026-12-30T10:07:30Z"}
+	if len(got) != len(want) {
+		t.Fatalf("got %d events, want %d: %+v", len(got), len(want), got)
+	}
+	for i, w := range want {
+		if got[i].TS != w {
+			t.Errorf("event %d TS = %q, want %q", i, got[i].TS, w)
+		}
+	}
+}
