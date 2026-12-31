@@ -596,5 +596,39 @@ on:
 EOF
 run unknown "inline flow map carrying tags is not parsed"
 
+heading "Test 24f: tag patterns with brackets/plus, block form -> no-trigger (issue #1268)"
+cat > "$WF" <<'EOF'
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+EOF
+run no-trigger "tag glob is never matched against a branch"
+
+heading "Test 24g: tag patterns with brackets/plus, inline form -> no-trigger (issue #1268)"
+cat > "$WF" <<'EOF'
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+EOF
+run no-trigger "inline tag glob with brackets and plus"
+
+heading "Test 24h: empty tags list -> triggers (issue #1268)"
+cat > "$WF" <<'EOF'
+on:
+  push:
+    tags: []
+EOF
+run triggers "an empty tags list is no filter at all"
+
+heading "Test 24i: negated tags-ignore entry -> no-trigger (issue #1268)"
+cat > "$WF" <<'EOF'
+on:
+  push:
+    tags-ignore:
+      - '!v1'
+EOF
+run no-trigger "negation in tags-ignore is irrelevant"
+
 heading "Results: $PASS checks passed"
 green "All checks passed."
