@@ -62,7 +62,10 @@ func (r *ContainerRunner) Run(ctx context.Context, worktreePath, cmdStr string) 
 		ExtraMounts:    r.ExtraMounts,
 		ProtectedPaths: r.ProtectedPaths,
 		PassEnv:        r.PassEnv,
-		Command:        []string{"bash", "-lc", cmdStr},
+		// Not `bash -lc`: a login shell sources /etc/profile, which on Debian/Ubuntu
+		// images resets PATH and drops folders the image added with ENV PATH (e.g.
+		// /usr/local/go/bin), so a command that passed in the worker would fail here.
+		Command: []string{"bash", "-c", cmdStr},
 		// GitHubToken, AnthropicAPIKey, ClaudeDir, ClaudeHooksDir, ClaudeStateFile and
 		// NpmGlobalDir are deliberately left empty: verify.cmd gets none of them.
 	})

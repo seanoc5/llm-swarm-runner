@@ -80,7 +80,7 @@ func TestContainerRunner_ProfilesAndNoSecrets(t *testing.T) {
 				t.Fatalf("docker calls = %v, want exactly one run", calls)
 			}
 			line := calls[0]
-			for _, want := range []string{"run --rm", c.wantNet, "--cpus 2", "--memory 4g", "img:1 bash -lc make test"} {
+			for _, want := range []string{"run --rm", c.wantNet, "--cpus 2", "--memory 4g", "img:1 bash -c make test"} {
 				if !strings.Contains(line, want) {
 					t.Errorf("missing %q in %q", want, line)
 				}
@@ -121,6 +121,29 @@ func TestContainerRunner_TimeoutRemovesContainer(t *testing.T) {
 	}
 	if !strings.Contains(out, "removed") {
 		t.Errorf("output should say the container was removed: %q", out)
+	}
+}
+
+func TestContainerRunner_RmFailureSaysContainerMayStillRun(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "docker")
+	script := "#!/bin/sh\nif [ \"$1\" = rm ]; then echo 'daemon gone' >&2; exit 1; fi\nexec sleep 30\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	out, err := newRunner(bin, config.SandboxNoNet).Run(ctx, t.TempDir(), "sleep 999")
+	if err == nil {
+		t.Fatal("expected an error on timeout")
+	}
+	for _, want := range []string{"may still be running", "docker rm -f failed", "daemon gone"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q: %q", want, out)
+		}
+	}
+	if strings.Contains(out, "removed") {
+		t.Errorf("must not claim removal when docker rm failed: %q", out)
 	}
 }
 
