@@ -2209,6 +2209,7 @@ CONFIG  (precedence: shell env > <project>/.swarm/.env > <sandbox>/.env.example)
     WORKER_DELIVER_POLL_SECS                2       capture-pane poll interval while waiting for the session to end
     WORKER_DELIVER_END_TIMEOUT_SECS         15      max wait for the session to actually end after /quit
     WORKER_DELIVER_LISTENER_WAIT_SECS       900     (issue #1145) total wait when claude exited but the listener is still running its acceptance check / outcome write
+    WORKER_DELIVER_BUSY_GRACE_SECS          15      (issue #1301) grace after the listener stops being busy (check done, retry session over) before a timeout can fire
     WORKER_DELIVER_BACKOFF_SECS             600     cooldown for a window after a failed delivery attempt
     WORKER_DELIVER_MAX_FAILURES             3       consecutive failures before giving up on a window entirely
     WORKER_DELIVER_HARD_RESTART_AFTER       1       failed /quit attempts before hard-restarting a clean finished worker (#941)
@@ -3087,6 +3088,12 @@ WORKER_DELIVER_POLL_SECS="${WORKER_DELIVER_POLL_SECS:-2}"
 WORKER_DELIVER_END_TIMEOUT_SECS="${WORKER_DELIVER_END_TIMEOUT_SECS:-15}"
 # issue #1145: extended wait once claude has exited but the listener is still busy (check/outcome).
 WORKER_DELIVER_LISTENER_WAIT_SECS="${WORKER_DELIVER_LISTENER_WAIT_SECS:-900}"
+# issue #1301: once the listener has been seen busy (acceptance check, outcome
+# write, check-retry session), the end of "busy" opens this grace window before
+# a timeout can fire: its check-claim dir vanishes a moment before
+# claim_next_task moves the brief. New knob; the other WORKER_DELIVER_* defaults
+# are unchanged.
+WORKER_DELIVER_BUSY_GRACE_SECS="${WORKER_DELIVER_BUSY_GRACE_SECS:-15}"
 WORKER_DELIVER_BACKOFF_SECS="${WORKER_DELIVER_BACKOFF_SECS:-600}"
 WORKER_DELIVER_MAX_FAILURES="${WORKER_DELIVER_MAX_FAILURES:-3}"
 # issue #941: failed /quit attempts before hard-restarting a clean, finished worker.
@@ -10316,6 +10323,31 @@ worker_deliver_listener_busy() {
     return 1
 }
 
+# worker_deliver_check_retry_active <wt_dir> <since_epoch> (issue #1301)
+#
+# True (rc 0) when the listener relaunched the agent for its check-failure
+# retry after <since_epoch> (this delivery attempt's /quit). Right before
+# dispatch_agent re-runs claude the listener (worker-listener.sh, "Check failed
+# — retrying once") touches done/<task_id>.check.retry-started and moves
+# done/<task_id>.check.log to .check.attempt1.log; by then the check-claim dir
+# is gone and the pane reads "cli", so worker_deliver_listener_busy sees
+# nothing. The marker covers a check with no log to move; for the log, ctime
+# (not mtime) is the signal, because mv keeps a reused watcher log's old mtime
+# but always bumps ctime. Anything older than the /quit, or than
+# WORKER_DELIVER_LISTENER_WAIT_SECS, does not count.
+worker_deliver_check_retry_active() {
+    local wt_dir="$1" since="$2" f t now
+    now="$(date +%s)"
+    for f in "$wt_dir"/.swarm/tasks/done/*.check.retry-started "$wt_dir"/.swarm/tasks/done/*.check.attempt1.log; do
+        [ -f "$f" ] || continue
+        for t in "$(mtime_epoch "$f")" "$(ctime_epoch "$f")"; do
+            [ -n "$t" ] || continue
+            [ "$t" -ge "$since" ] && [ $(( now - t )) -lt "$WORKER_DELIVER_LISTENER_WAIT_SECS" ] && return 0
+        done
+    done
+    return 1
+}
+
 # worker_deliver_hard_restart <issue> <wt_dir> <brief>
 #
 # Issue #659: a done worker whose session ignores /quit (an active /loop
@@ -10676,9 +10708,12 @@ maybe_worker_deliver_brief() {
     # mechanism as maybe_worker_compact's /compact injection; own buffer
     # name so a concurrent compact/deliver pass across windows can't clobber
     # each other's buffer content.
-    local tmp_quit
+    local tmp_quit quit_epoch
     tmp_quit=$(mktemp) || { log_event worker.deliver.skip "issue=$issue reason=mktemp_failed"; return 0; }
     printf '/quit' > "$tmp_quit" 2>/dev/null || true
+    # issue #1301: stamp BEFORE the paste; a retry marker the listener writes
+    # right after claude exits must not predate this (the settle sleeps follow).
+    quit_epoch="$(date +%s)"
     tmux load-buffer -b "llm-worker-deliver-$issue" "$tmp_quit" 2>/dev/null || true
     tmux paste-buffer -b "llm-worker-deliver-$issue" -t "$target" -d 2>/dev/null || true
     rm -f "$tmp_quit" 2>/dev/null || true
@@ -10706,21 +10741,38 @@ maybe_worker_deliver_brief() {
     # same-poll-window pane-state flap can, and it's true success — the
     # brief left inbox/ — independent of whatever the pane happens to be
     # rendering at that instant.
-    local waited=0 listener_busy_logged=""
+    local waited=0 listener_busy_logged="" busy_seen_at=""
     while worker_pending_brief "$wt_dir"; do
         sleep "$WORKER_DELIVER_POLL_SECS"
         waited=$((waited + WORKER_DELIVER_POLL_SECS))
         # issue #1145: past the base wait, keep waiting while the listener is
         # demonstrably alive and busy (claude exited; check/outcome running).
         # Only a session still ignoring /quit falls through to timeout.
-        if [ "$waited" -ge "$WORKER_DELIVER_END_TIMEOUT_SECS" ] &&
-           [ "$waited" -lt "$WORKER_DELIVER_LISTENER_WAIT_SECS" ] &&
+        # issue #1301: a check-retry agent session is interactive and parks at
+        # its prompt, so it is not waited on (that would hold the whole sweep
+        # for up to WORKER_DELIVER_LISTENER_WAIT_SECS): leave without timeout,
+        # keystrokes, restart or failure; a later sweep delivers once it rests.
+        if worker_deliver_check_retry_active "$wt_dir" "$quit_epoch"; then
+            log_event worker.deliver.skip "issue=$issue reason=check_retry_session waited=${waited}s"
+            return 0
+        fi
+        # Every busy poll restarts a grace window (busy_seen_at) that must
+        # elapse before a timeout: the claim dir goes away before
+        # claim_next_task's mv.
+        if [ "$waited" -lt "$WORKER_DELIVER_LISTENER_WAIT_SECS" ] &&
            worker_deliver_listener_busy "$win" "$wt_dir"; then
-            if [ -z "${listener_busy_logged:-}" ]; then
-                listener_busy_logged=1
-                log_event worker.deliver.extend "issue=$issue waited=${waited}s reason=listener_busy"
+            busy_seen_at="$waited"
+            if [ "$waited" -ge "$WORKER_DELIVER_END_TIMEOUT_SECS" ]; then
+                if [ -z "${listener_busy_logged:-}" ]; then
+                    listener_busy_logged=1
+                    log_event worker.deliver.extend "issue=$issue waited=${waited}s reason=listener_busy"
+                fi
+                continue
             fi
-            continue
+        fi
+        if [ -n "$busy_seen_at" ] && [ "$waited" -lt "$WORKER_DELIVER_LISTENER_WAIT_SECS" ] &&
+           [ $(( waited - busy_seen_at )) -lt "$WORKER_DELIVER_BUSY_GRACE_SECS" ]; then
+            continue   # busy just ended: give claim_next_task time to move the brief
         fi
         if [ "$waited" -ge "$WORKER_DELIVER_END_TIMEOUT_SECS" ]; then
             # Final re-check right at the boundary: the mv could land in the

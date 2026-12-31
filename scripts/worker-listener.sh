@@ -1745,6 +1745,11 @@ while true; do
             if [ -n "$CHECK_EXIT" ] && [ "$CHECK_EXIT" -ne 0 ] && [ "$CHECK_RETRY" = "1" ] && [ "$CHECK_QUEUE_EXPIRED" != 1 ] && [ -z "${LAUNCH_BLOCKED:-}" ]; then
                 echo "[$(date +%T)] Check failed — retrying once with failure output injected."
                 mv "$DONE/${TASK_ID}.check.log" "$DONE/${TASK_ID}.check.attempt1.log" 2>/dev/null || true
+                # issue #1301: fresh marker (mtime = now) the watcher's deliver loop
+                # reads to tell "retry session started after my /quit" from an
+                # ignored /quit. Needed because the attempt1 log can be missing
+                # (nothing to mv) or carry an old mtime (mv keeps it).
+                : > "$DONE/${TASK_ID}.check.retry-started" 2>/dev/null || true
 
                 # issue #468 self-review finding: a provisional outcome record
                 # task-done.sh already wrote for attempt 1 (most commonly an
