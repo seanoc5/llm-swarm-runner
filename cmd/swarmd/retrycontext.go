@@ -15,6 +15,10 @@ const (
 	eventVerifyPassed  = "verify.passed"
 	eventPRRepair      = "pr.repair"
 
+	// eventRepairStopped and eventPushRefused record a repair run swarmd stopped on purpose (issue #1321).
+	eventRepairStopped = "pr.repair_stopped"
+	eventPushRefused   = "pr.push_refused"
+
 	// maxFailureChars bounds the verify output carried into a prompt (tail is kept).
 	maxFailureChars = 4000
 	// maxRepairRuns bounds automatic repair runs per issue before asking the operator.
@@ -94,10 +98,10 @@ func buildWorkerPrompt(template, repo, title string, iss store.Issue, extra stri
 func repairContext(pr store.PullRequest, ciSummary string) string {
 	var b strings.Builder
 	if pr.Mergeable == "CONFLICTING" {
-		fmt.Fprintf(&b, "PR #%d conflicts with %s: merge origin/%s into your branch (git merge, never rebase, never force-push; this overrides any instruction to rebase) and resolve the conflicts, then push normally.\n", pr.Number, pr.BaseBranch, pr.BaseBranch)
+		fmt.Fprintf(&b, "PR #%d conflicts with %s: run `git fetch origin %s` first, then merge origin/%s into your branch (git merge, never rebase, never force-push; this overrides any instruction to rebase) and resolve the conflicts, then push normally.\n", pr.Number, pr.BaseBranch, pr.BaseBranch, pr.BaseBranch)
 	}
 	if pr.CIState == "RED" {
-		fmt.Fprintf(&b, "CI is red on PR #%d (head %s).\n", pr.Number, pr.HeadSHA)
+		fmt.Fprintf(&b, "CI is red on PR #%d (head %s). If you merge origin/%s, run `git fetch origin %s` first so you merge the current base.\n", pr.Number, pr.HeadSHA, pr.BaseBranch, pr.BaseBranch)
 		if strings.TrimSpace(ciSummary) != "" {
 			fmt.Fprintf(&b, "Failure output:\n```\n%s\n```\n", trimTail(ciSummary, maxFailureChars))
 		}

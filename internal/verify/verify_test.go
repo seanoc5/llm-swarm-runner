@@ -160,3 +160,84 @@ func TestEvaluateRiskFloor_BumpsMigrationAndLargeDiff(t *testing.T) {
 		t.Fatalf("EffectiveRisk = %q, want high (reasons=%v)", eval.EffectiveRisk, eval.Reasons)
 	}
 }
+
+// A local base behind origin, with an upstream workflow change the worker merged in, must
+// not look like the worker's own workflow edit when compared with origin/<base> (issue #1321).
+func TestExportWorkflowPatches_UpstreamWorkflowChangeMergedByWorker(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	run := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com",
+			"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	write := func(dir, rel, body string) {
+		t.Helper()
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	origin := filepath.Join(root, "origin.git")
+	run(root, "init", "--bare", "-b", "main", origin)
+	repo := filepath.Join(root, "repo")
+	run(root, "init", "-b", "main", repo)
+	run(repo, "remote", "add", "origin", origin)
+	write(repo, "app.py", "v1\n")
+	write(repo, ".github/workflows/ci.yml", "name: CI\n")
+	run(repo, "add", ".")
+	run(repo, "commit", "-m", "initial")
+	run(repo, "push", "origin", "main")
+
+	// Worker branch with its own non-workflow change.
+	run(repo, "checkout", "-b", "fix/issue-7")
+	write(repo, "app.py", "v2\n")
+	run(repo, "commit", "-am", "worker change")
+
+	// Upstream changes the workflow; the local main is never updated.
+	other := filepath.Join(root, "other")
+	run(root, "clone", origin, other)
+	write(other, ".github/workflows/ci.yml", "name: CI\non: push\n")
+	run(other, "commit", "-am", "upstream workflow")
+	run(other, "push", "origin", "main")
+
+	// The repair worker fetches and merges origin/main.
+	run(repo, "fetch", "origin", "main")
+	run(repo, "merge", "--no-edit", "origin/main")
+	head := run(repo, "rev-parse", "HEAD")
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "swarm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	_ = st.UpsertProject(ctx, store.Project{ID: "seanoc5/demo", LocalPath: repo, ConfigSHA: "sha1"})
+
+	res, err := ExportWorkflowPatches(ctx, st, "seanoc5/demo", repo, repo, "origin/main", 7)
+	if err != nil {
+		t.Fatalf("ExportWorkflowPatches: %v", err)
+	}
+	if res != nil {
+		t.Fatalf("upstream workflow change was treated as the worker's: %+v", res)
+	}
+	if got := run(repo, "rev-parse", "HEAD"); got != head {
+		t.Errorf("a revert commit was added: HEAD %s -> %s", head, got)
+	}
+	if body, _ := os.ReadFile(filepath.Join(repo, ".github/workflows/ci.yml")); !strings.Contains(string(body), "on: push") {
+		t.Errorf("upstream workflow content was reverted: %q", body)
+	}
+	if decs, err := st.ListDecisions(ctx, "open"); err != nil || len(decs) != 0 {
+		t.Errorf("expected no workflow_patch decision, got %+v (err=%v)", decs, err)
+	}
+}

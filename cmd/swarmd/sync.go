@@ -317,6 +317,7 @@ func syncProject(
 			Number:        rpr.Number,
 			HeadSHA:       rpr.HeadSHA,
 			BaseBranch:    rpr.BaseBranch,
+			HeadRef:       rpr.HeadRefName,
 			IsDraft:       rpr.IsDraft,
 			Mergeable:     rpr.Mergeable,
 			CIState:       ciState,

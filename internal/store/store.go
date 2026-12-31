@@ -93,6 +93,7 @@ CREATE TABLE IF NOT EXISTS pull_requests (
     fsm_state       TEXT NOT NULL,
     desk_worded_sha TEXT NOT NULL DEFAULT '',
     updated_at      TEXT NOT NULL,
+    head_ref        TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (project_id, number)
 );
 
@@ -220,6 +221,11 @@ func migratePullRequestColumns(db *sql.DB) error {
 			return err
 		}
 	}
+	if !cols["head_ref"] {
+		if _, err := db.Exec(`ALTER TABLE pull_requests ADD COLUMN head_ref TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -338,6 +344,7 @@ type PullRequest struct {
 	FSMState      string   `json:"fsm_state"`
 	DeskWordedSHA string   `json:"desk_worded_sha"`
 	UpdatedAt     string   `json:"updated_at"`
+	HeadRef       string   `json:"head_ref,omitempty"` // GitHub head branch; empty until a sync records it
 }
 
 type DecisionOption struct {
@@ -674,8 +681,8 @@ func (s *Store) UpsertPullRequest(ctx context.Context, pr PullRequest) error {
 	reasonsJSON, _ := json.Marshal(nonNilStrings(pr.RiskReasons))
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO pull_requests(project_id, number, issue_number, head_sha, base_branch, is_draft, mergeable,
-			ci_state, check_runs_etag, rollup_state, risk_claimed, risk_effective, risk_reasons, hold_reason, fsm_state, desk_worded_sha, updated_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ci_state, check_runs_etag, rollup_state, risk_claimed, risk_effective, risk_reasons, hold_reason, fsm_state, desk_worded_sha, updated_at, head_ref)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(project_id, number) DO UPDATE SET
 			issue_number = CASE WHEN excluded.issue_number != 0 THEN excluded.issue_number ELSE pull_requests.issue_number END,
 			head_sha = excluded.head_sha,
@@ -691,24 +698,25 @@ func (s *Store) UpsertPullRequest(ctx context.Context, pr PullRequest) error {
 			hold_reason = excluded.hold_reason,
 			fsm_state = excluded.fsm_state,
 			desk_worded_sha = CASE WHEN excluded.desk_worded_sha != '' THEN excluded.desk_worded_sha ELSE pull_requests.desk_worded_sha END,
+			head_ref = CASE WHEN excluded.head_ref != '' THEN excluded.head_ref ELSE pull_requests.head_ref END,
 			updated_at = excluded.updated_at
 	`, pr.ProjectID, pr.Number, pr.IssueNumber, pr.HeadSHA, pr.BaseBranch, draft, pr.Mergeable,
 		pr.CIState, pr.CheckRunsETag, pr.RollupState, pr.RiskClaimed, pr.RiskEffective, string(reasonsJSON), pr.HoldReason,
-		pr.FSMState, pr.DeskWordedSHA, pr.UpdatedAt)
+		pr.FSMState, pr.DeskWordedSHA, pr.UpdatedAt, pr.HeadRef)
 	return err
 }
 
 func (s *Store) GetPullRequest(ctx context.Context, projectID string, number int) (*PullRequest, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT project_id, number, issue_number, head_sha, base_branch, is_draft, mergeable,
-			ci_state, check_runs_etag, rollup_state, risk_claimed, risk_effective, risk_reasons, hold_reason, fsm_state, desk_worded_sha, updated_at
+			ci_state, check_runs_etag, rollup_state, risk_claimed, risk_effective, risk_reasons, hold_reason, fsm_state, desk_worded_sha, updated_at, head_ref
 		FROM pull_requests WHERE project_id = ? AND number = ?`, projectID, number)
 	return scanPR(row)
 }
 
 func (s *Store) ListPullRequests(ctx context.Context, projectID string) ([]PullRequest, error) {
 	q := `SELECT project_id, number, issue_number, head_sha, base_branch, is_draft, mergeable,
-		ci_state, check_runs_etag, rollup_state, risk_claimed, risk_effective, risk_reasons, hold_reason, fsm_state, desk_worded_sha, updated_at
+		ci_state, check_runs_etag, rollup_state, risk_claimed, risk_effective, risk_reasons, hold_reason, fsm_state, desk_worded_sha, updated_at, head_ref
 		FROM pull_requests`
 	var args []any
 	if projectID != "" {
@@ -734,7 +742,7 @@ func (s *Store) ListPullRequests(ctx context.Context, projectID string) ([]PullR
 
 func (s *Store) ListOpenPullRequests(ctx context.Context, projectID string) ([]PullRequest, error) {
 	q := `SELECT project_id, number, issue_number, head_sha, base_branch, is_draft, mergeable,
-		ci_state, check_runs_etag, rollup_state, risk_claimed, risk_effective, risk_reasons, hold_reason, fsm_state, desk_worded_sha, updated_at
+		ci_state, check_runs_etag, rollup_state, risk_claimed, risk_effective, risk_reasons, hold_reason, fsm_state, desk_worded_sha, updated_at, head_ref
 		FROM pull_requests WHERE fsm_state NOT IN ('closed', 'merged')`
 	var args []any
 	if projectID != "" {
@@ -805,7 +813,7 @@ func scanPR(sc scanner) (*PullRequest, error) {
 	var reasonsStr string
 	if err := sc.Scan(&pr.ProjectID, &pr.Number, &pr.IssueNumber, &pr.HeadSHA, &pr.BaseBranch, &draft,
 		&pr.Mergeable, &pr.CIState, &pr.CheckRunsETag, &pr.RollupState, &pr.RiskClaimed, &pr.RiskEffective, &reasonsStr, &pr.HoldReason,
-		&pr.FSMState, &pr.DeskWordedSHA, &pr.UpdatedAt); err != nil {
+		&pr.FSMState, &pr.DeskWordedSHA, &pr.UpdatedAt, &pr.HeadRef); err != nil {
 		return nil, err
 	}
 	pr.IsDraft = draft != 0

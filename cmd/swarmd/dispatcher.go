@@ -51,6 +51,8 @@ type Dispatcher struct {
 	SkipPush           bool             // test-only flag to skip remote git push
 	// Push overrides how a branch reaches GitHub (tests); nil runs git push. Never force.
 	Push func(ctx context.Context, wtPath, repo, branch, tok string) error
+	// Fetch overrides how the base branch is refreshed before a run (tests); nil runs git fetch.
+	Fetch func(ctx context.Context, wtPath, repo, base, tok string) error
 	Now                func() time.Time
 	// ConfirmOpen, when set, is asked right before a worker starts whether the issue is
 	// still open on GitHub (incremental syncs cannot see closures). An error or false
@@ -367,6 +369,25 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 		}
 	}
 
+	// Refresh origin/<base> so every post-run check compares against the real base, not a
+	// local branch swarmd never fetches (issue #1321). A repair run (an open swarmd PR
+	// exists) merges origin/<base> into the branch, so a stale base would make upstream
+	// changes look like the worker's own: stop it rather than guess.
+	repairPR := d.ownOpenPR(ctx, rc.Repo, iss.Number)
+	baseRef, baseErr := d.prepareBase(ctx, wtPath, rc.Repo, rc.DefaultBranch, tok)
+	if baseErr != nil {
+		if repairPR > 0 {
+			reason := fmt.Sprintf("cannot fetch origin/%s before repairing PR #%d: %v", rc.DefaultBranch, repairPR, baseErr)
+			log.Printf("[%s] repair stopped: %s", key, reason)
+			payload, _ := json.Marshal(map[string]any{"issue": iss.Number, "pr": repairPR, "reason": reason})
+			_ = d.Store.AppendEvent(ctx, rc.Repo, eventRepairStopped, string(payload))
+			iss.State = "blocked"
+			_ = d.Store.UpsertIssue(ctx, iss)
+			return
+		}
+		log.Printf("[%s] base fetch failed, comparing against local %s: %v", key, rc.DefaultBranch, baseErr)
+	}
+
 	iss.State = "running"
 	iss.WorktreePath = wtPath
 	iss.BranchName = branch
@@ -426,7 +447,7 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 	}, nil)
 
 	// C6: Export any .github/workflows/* edits to operator patch before pushing/verifying.
-	if _, err := verify.ExportWorkflowPatches(ctx, d.Store, rc.Repo, rc.LocalPath, wtPath, rc.DefaultBranch, iss.Number); err != nil {
+	if _, err := verify.ExportWorkflowPatches(ctx, d.Store, rc.Repo, rc.LocalPath, wtPath, baseRef, iss.Number); err != nil {
 		log.Printf("[%s] workflow patch export error: %v", key, err)
 	}
 
@@ -475,7 +496,7 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 	runRow.HeadSHA = workerRes.HeadSHA
 
 	// C3: Compute authoritative deterministic risk_effective from the actual git diff.
-	riskEval, riskErr := verify.EvaluateRiskFloor(ctx, wtPath, rc.DefaultBranch, workerRes.RiskClaimed, rc.Governance.RiskFloor.MaxLines)
+	riskEval, riskErr := verify.EvaluateRiskFloor(ctx, wtPath, baseRef, workerRes.RiskClaimed, rc.Governance.RiskFloor.MaxLines)
 	effectiveRisk := string(workerRes.RiskClaimed)
 	var riskReasons []string
 	if riskErr == nil && riskEval != nil {
@@ -490,11 +511,14 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 			headSHA = s
 		}
 	}
-	aheadOut, _ := exec.CommandContext(ctx, "git", "-C", wtPath, "rev-list", "--count", rc.DefaultBranch+"..HEAD").Output()
+	aheadOut, _ := exec.CommandContext(ctx, "git", "-C", wtPath, "rev-list", "--count", baseRef+"..HEAD").Output()
 	commitsAhead, _ := strconv.Atoi(strings.TrimSpace(string(aheadOut)))
 
 	parts := strings.SplitN(rc.Repo, "/", 2)
-	if prNum := d.publishBranch(ctx, key, rc, iss, wtPath, branch, tok, commitsAhead, workerRes); prNum > 0 {
+	prNum, pushRefused := d.publishBranch(ctx, key, rc, iss, wtPath, branch, tok, commitsAhead, workerRes)
+	headRef := ""
+	if prNum > 0 {
+		headRef = branch // the branch swarmd just pushed is the PR's head ref
 		workerRes.PRNumber = prNum
 		runRow.PRNumber = prNum
 		runRow.HeadSHA = headSHA
@@ -509,6 +533,7 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 			IssueNumber:   iss.Number,
 			HeadSHA:       headSHA,
 			BaseBranch:    rc.DefaultBranch,
+			HeadRef:       headRef,
 			Mergeable:     "UNKNOWN",
 			CIState:       "PENDING",
 			RiskClaimed:   string(workerRes.RiskClaimed),
@@ -546,7 +571,7 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 			workerRes.PRNumber, headSHA, workerRes.Followups, rc.Queue.FollowupDailyCap)
 	}
 
-	if workerRes.Outcome == result.OutcomePRReady {
+	if workerRes.Outcome == result.OutcomePRReady && pushRefused == "" {
 		iss.State = "pr_open"
 	} else {
 		iss.State = "blocked"
@@ -744,23 +769,34 @@ func (d *Dispatcher) pushBranch(ctx context.Context, key, wtPath, repo, branch, 
 // store already has an open swarmd PR for the issue (a repair run), it pushes to that PR and
 // returns its number whatever the worker reported, never creating a second PR. Otherwise it
 // creates the PR when the worker reported none. Returns the PR number whose facts should be
-// refreshed, or 0 to leave them alone (nothing pushed, or push/create failed).
+// refreshed, or 0 to leave them alone (nothing pushed, or push/create failed). The second
+// value is non-empty only when the push was refused because the branch is not the stored
+// PR's head ref (pushing it would not update that PR); the caller must not mark the PR open.
 func (d *Dispatcher) publishBranch(ctx context.Context, key string, rc *config.RepoConfig, iss store.Issue,
-	wtPath, branch, tok string, commitsAhead int, res *result.WorkerResult) int {
+	wtPath, branch, tok string, commitsAhead int, res *result.WorkerResult) (int, string) {
 	parts := strings.SplitN(rc.Repo, "/", 2)
 	if res.Outcome != result.OutcomePRReady || commitsAhead == 0 || len(parts) != 2 || d.GitHub == nil {
-		return 0
+		return 0, ""
 	}
 	existing := d.ownOpenPR(ctx, rc.Repo, iss.Number)
 	if existing == 0 && res.PRNumber != 0 {
-		return 0 // worker opened its own PR; nothing for swarmd to do
+		return 0, "" // worker opened its own PR; nothing for swarmd to do
+	}
+	if existing > 0 {
+		if pr, err := d.Store.GetPullRequest(ctx, rc.Repo, existing); err == nil && pr.HeadRef != "" && pr.HeadRef != branch {
+			reason := fmt.Sprintf("branch %q is not PR #%d's head ref %q; push refused", branch, existing, pr.HeadRef)
+			log.Printf("[%s] %s", key, reason)
+			payload, _ := json.Marshal(map[string]any{"issue": iss.Number, "pr": existing, "branch": branch, "head_ref": pr.HeadRef})
+			_ = d.Store.AppendEvent(ctx, rc.Repo, eventPushRefused, string(payload))
+			return 0, reason
+		}
 	}
 	if !d.pushBranch(ctx, key, wtPath, rc.Repo, branch, tok) {
-		return 0
+		return 0, ""
 	}
 	if existing > 0 {
 		log.Printf("[%s] pushed %s to existing PR #%d", key, branch, existing)
-		return existing
+		return existing, ""
 	}
 	prTitle := fmt.Sprintf("%s (#%d)", iss.Title, iss.Number)
 	prBody := fmt.Sprintf("Closes #%d\n\n%s\n\n---\n*Minimal factual PR stub created by `swarmd`; structured facts in `SWARM_FACTS_V1` comment below.*",
@@ -768,8 +804,47 @@ func (d *Dispatcher) publishBranch(ctx context.Context, key string, rc *config.R
 	prNum, _, err := d.GitHub.CreatePullRequest(ctx, parts[0], parts[1], prTitle, branch, rc.DefaultBranch, prBody)
 	if err != nil {
 		log.Printf("[%s] create PR failed: %v", key, err)
-		return 0
+		return 0, ""
 	}
 	log.Printf("[%s] opened PR #%d (%s)", key, prNum, branch)
-	return prNum
+	return prNum, ""
+}
+
+// prepareBase refreshes origin/<base> and returns the ref post-run checks compare against.
+// On a fetch error it returns the local base name plus the error; the caller decides
+// whether a stale base is acceptable (never for a repair run).
+func (d *Dispatcher) prepareBase(ctx context.Context, wtPath, repo, base, tok string) (string, error) {
+	if d.Fetch == nil && d.SkipPush {
+		return base, nil // test-only: no remote to fetch from
+	}
+	var err error
+	if d.Fetch != nil {
+		err = d.Fetch(ctx, wtPath, repo, base, tok)
+	} else {
+		err = fetchBase(ctx, wtPath, repo, base, tok)
+	}
+	if err != nil {
+		return base, err
+	}
+	return "origin/" + base, nil
+}
+
+// fetchBase updates refs/remotes/origin/<base> in the worktree's shared repository.
+func fetchBase(ctx context.Context, wtPath, repo, base, tok string) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	refspec := fmt.Sprintf("+refs/heads/%s:refs/remotes/origin/%s", base, base)
+	remote := "origin"
+	if tok != "" {
+		remote = fmt.Sprintf("https://x-access-token:%s@github.com/%s.git", tok, repo)
+	}
+	out, err := exec.CommandContext(ctx, "git", "-C", wtPath, "fetch", "--quiet", remote, refspec).CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if tok != "" {
+			msg = strings.ReplaceAll(msg, tok, "<redacted>")
+		}
+		return fmt.Errorf("git fetch %s: %v: %s", base, err, msg)
+	}
+	return nil
 }
