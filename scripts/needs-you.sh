@@ -2,7 +2,7 @@
 #
 # needs-you.sh — the standing Needs-you list as structured items (issue #798).
 #
-#   needs-you.sh add --title T --background B --do D [--kind decision|todo]
+#   needs-you.sh add --title T (--background B | --background-file PATH|-) --do D [--kind decision|todo]
 #                    [--risk R] [--rec TEXT] [--default TEXT] [--url U] [--options OPTS] [--claim TEXT] (--check CMD | --check-source operator) [--project DIR]
 #   needs-you.sh done <label> [--resolution TEXT] [--followup URL]... [--project DIR]
 #   needs-you.sh find <label> [--project DIR]   # item + resolution + follow-ups, done items included
@@ -22,8 +22,14 @@
 # checkCmd; a failing re-check keeps the item open, records the failure, exits 1, and
 # `render` shows "CHECK FAILED".
 #
-# --background (issue #964) is the cold-reader paragraph: what the thing is, why
-# it is open, what each option changes (>= 12 words). `add` refuses one that
+# --background (issue #964) is the cold-reader text: what the thing is, why
+# it is open, what each option changes (>= 12 words). Write it as short Markdown
+# (issue #1243): blank-line paragraphs, `- ` bullets for options and trade-offs,
+# backticks for commands and paths; 2-4 short lines beat one run-on paragraph.
+# Newlines are kept in the store and in the corpusminder `description`, which
+# renders Markdown. --background-file PATH (or `-` for stdin) passes multi-line
+# text without shell quoting; it conflicts with --background. `render` indents
+# continuation lines under "What this is:". `add` refuses one that
 # leans on undefined internal labels: "HOLD (yours, date)", option codes like
 # B3 / A4-a, slash-joined acronyms like SI/SR. `render` leads each item with it
 # as "What this is:". `check` exits 3 when .swarm/needs-you.md was not written
@@ -97,19 +103,20 @@ SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LINT="$SELF_DIR/lint-coordinator-reply.sh"
 
 die() { echo "needs-you.sh: $*" >&2; exit 2; }
-usage() { sed -n '3,93p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,$p' "$0" | sed '/^[^#]/,$d' | sed 's/^# \{0,1\}//'; }
 
 cmd="${1:-}"
 [ -n "$cmd" ] || { usage >&2; exit 2; }
 case "$cmd" in -h|--help) usage; exit 0 ;; esac
 shift
 
-title=""; background=""; do_=""; kind="todo"; risk=""; rec=""; deflt=""; url=""; claim=""; check=""; check_source=""; project="${CLAUDE_PROJECT_DIR:-$PWD}"
+background_file=""; title=""; background=""; do_=""; kind="todo"; risk=""; rec=""; deflt=""; url=""; claim=""; check=""; check_source=""; project="${CLAUDE_PROJECT_DIR:-$PWD}"
 options=""; status_arg=""; json=0; write=0; label=""; resolution=""; followups=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --title)   title="${2-}"; shift 2 ;;
         --background) background="${2-}"; shift 2 ;;
+        --background-file) background_file="${2-}"; shift 2 ;;
         --do)      do_="${2-}"; shift 2 ;;
         --kind)    kind="${2-}"; shift 2 ;;
         --risk)    risk="${2-}"; shift 2 ;;
@@ -177,7 +184,7 @@ render_md() {
         "- **\(.label)** \(.title)"
         + (if .risk != "" then " (risk: \(.risk))" else "" end)
         + (if .rec != "" then " — \(.rec)" else "" end)
-        + (if (.background // "") != "" then "\n  What this is: \(.background)" else "" end)
+        + (if (.background // "") != "" then "\n  What this is: \(.background | rtrimstr("\n") | gsub("\n(?<c>[^\n])"; "\n    \(.c)"))" else "" end)
         + (if (.do | contains("\n")) then "\n  Do:\n\(.do)" else "\n  Do: \(.do)" end)
         + (if .url != "" then "\n  \(.url)" else "" end)
         + ((.verified // .added) as $v
@@ -395,6 +402,12 @@ write_md() {
 case "$cmd" in
     add)
         [ -n "$title" ] || die "add needs --title"
+        if [ -n "$background_file" ]; then
+            [ -z "$background" ] || die "give --background or --background-file, not both"
+            if [ "$background_file" = "-" ]; then background="$(cat)"
+            else [ -r "$background_file" ] || die "--background-file $background_file is not a readable file"; background="$(cat "$background_file")"
+            fi
+        fi
         [ -n "$background" ] || die "add needs --background: a plain-language paragraph for a cold reader (what this is, why it is open, what each option changes). A title alone is a stub; refusing."
         [ -n "$do_" ] || die "add needs --do: the exact command (in backticks or a fenced block) or an https URL plus click path. An item without one is a stub; refusing."
         case "$kind" in decision|todo) ;; *) die "--kind is decision or todo" ;; esac
