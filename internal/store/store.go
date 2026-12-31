@@ -1037,6 +1037,45 @@ func (s *Store) LatestIssueEvent(ctx context.Context, projectID, category string
 	return nil, rows.Err()
 }
 
+// ListIssueEvents returns every event in category whose payload names the issue
+// (payload field "issue"), oldest first. It is unbounded, so use it only for
+// low-volume categories whose count must survive restarts (pr.repair, issue #1321).
+func (s *Store) ListIssueEvents(ctx context.Context, projectID, category string, issue int) ([]Event, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, ts, project_id, category, payload_json FROM events
+		 WHERE project_id = ? AND category = ? ORDER BY id`, projectID, category)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Event
+	for rows.Next() {
+		var e Event
+		if err := rows.Scan(&e.ID, &e.TS, &e.ProjectID, &e.Category, &e.PayloadJSON); err != nil {
+			return nil, err
+		}
+		var p struct {
+			Issue int `json:"issue"`
+		}
+		if json.Unmarshal([]byte(e.PayloadJSON), &p) == nil && p.Issue == issue {
+			out = append(out, e)
+		}
+	}
+	return out, rows.Err()
+}
+
+// IssueForPR returns the issue of the newest run that produced the PR, or 0.
+func (s *Store) IssueForPR(ctx context.Context, projectID string, prNumber int) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT issue_number FROM runs WHERE project_id = ? AND pr_number = ? ORDER BY started_at DESC LIMIT 1`,
+		projectID, prNumber).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return n, err
+}
+
 func (s *Store) PruneOldEvents(ctx context.Context, olderThan time.Time) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM events WHERE ts < ?`, olderThan.UTC().Format(time.RFC3339Nano))
 	if err != nil {
