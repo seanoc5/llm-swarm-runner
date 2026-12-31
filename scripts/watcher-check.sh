@@ -61,7 +61,8 @@
 set -uo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-LLM_SWARM_DIR="${LLM_SWARM_DIR:-$(dirname "$SELF_DIR")}"
+# shellcheck source=_swarm-dir.sh
+. "$SELF_DIR/_swarm-dir.sh"; swarm_resolve_dir "$SELF_DIR"   # #1201
 NOW="$(date +%s)"
 
 mtime_epoch() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0; }

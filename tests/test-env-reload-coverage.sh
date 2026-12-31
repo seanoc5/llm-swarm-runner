@@ -32,6 +32,7 @@ declare -A ALLOW=(
   [scripts/_coord-name.sh]="inherits: sourced by coordinator-claude.sh, coord-doorbell.sh and coordinator-watch.sh, which all source the loader"
   [scripts/_coord-layout.sh]="inherits: sourced by llm-start.sh, coordinator-watch.sh and coordinator-layout.sh, which all source the loader"
   [scripts/_pane-composer.sh]="inherits: sourced by coordinator-watch.sh and swarm-nudge.sh, which both source the loader"
+  [scripts/_swarm-dir.sh]="inherits: sourced by the scripts that resolve LLM_SWARM_DIR; LLM_SWARM_DIR_FORCE is an operator/test escape hatch, not a project .env key (#1201)"
   [scripts/_github-source.sh]="inherits: sourced by coordinator-watch.sh, which sources the loader"
   [scripts/_cminder-auth.sh]="inherits: sourced by cminder-answers.sh, cminder-events.sh and needs-you.sh, which all source the loader"
   [scripts/_cminder-item.sh]="inherits: sourced by cminder-answers.sh and needs-you.sh, which both source the loader"
