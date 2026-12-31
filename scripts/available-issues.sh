@@ -63,9 +63,9 @@ search_path() {
         # Union of assigned-to-me and unassigned, deduped by issue number.
         {
             gh issue list --state open --assignee "$ME" --search "$SEARCH" \
-                --limit 100 --json "$FIELDS"
+                --limit 100 --json "$FIELDS" || return 1
             gh issue list --state open --search "no:assignee $SEARCH" \
-                --limit 100 --json "$FIELDS"
+                --limit 100 --json "$FIELDS" || return 1
         } | jq -s 'add | unique_by(.number)'
     fi
 }

@@ -141,5 +141,12 @@ got="$(fb INCLUDE_ASSIGNED_TO_OTHERS=1 | nums)"
 fb FB_FAIL=1 >/dev/null; rc=$?
 [ "$rc" != 0 ] && ok "10. fallback also fails: non-zero exit kept" || bad "10. fallback failure exit" "rc=$rc"
 
+# ── 11. only the first (--assignee) call refused: must not return a partial list ──
+PT="$TMP/pt"; mkdir -p "$PT"
+sed 's/\*--search\*|\*--label\*|\*--assignee\*/*--assignee*/' "$FB/gh" > "$PT/gh"; chmod +x "$PT/gh"
+got="$(env -i PATH="$PT:/usr/bin:/bin" OWNER_LABELS=sean-owns bash "$SCRIPT" 2>/dev/null | nums)"
+[ "$got" = "[1,2]" ] && ok "11. first search call refused alone: falls back, my issue (#2) not dropped" \
+    || bad "11. partial search failure" "got=$got"
+
 echo; echo "  $PASS passed, $FAIL failed"; echo
 [ "$FAIL" -eq 0 ]
