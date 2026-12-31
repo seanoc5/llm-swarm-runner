@@ -102,7 +102,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SKILL="${LLM_SWARM_DIR:-$SCRIPT_DIR/..}/prompts/skill-self-review.md"
+# shellcheck source=_swarm-dir.sh
+. "$SCRIPT_DIR/_swarm-dir.sh"; swarm_resolve_dir "$SCRIPT_DIR"   # #1341
+SKILL="$LLM_SWARM_DIR/prompts/skill-self-review.md"
 
 PR=""
 POST=0
@@ -410,7 +412,7 @@ since_delta() {
     return 0
 }
 
-FOLLOWUP_SKILL="${LLM_SWARM_DIR:-$SCRIPT_DIR/..}/prompts/skill-self-review-followup.md"
+FOLLOWUP_SKILL="$LLM_SWARM_DIR/prompts/skill-self-review-followup.md"
 PRIOR_ROUNDS=""        # text of earlier rounds (newest last); empty = first round
 SINCE_DIFF=""          # diff between the last reviewed head and HEAD_SHA
 SINCE_NOTE=""          # why SINCE_DIFF is empty, when it is

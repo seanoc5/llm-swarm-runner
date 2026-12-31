@@ -61,7 +61,8 @@
 set -euo pipefail
 
 # Self-locate so the printed help text references the actual install path,
-# not a hardcoded one. Override LLM_SWARM_DIR for non-standard installs.
+# not a hardcoded one. This checkout wins over an inherited LLM_SWARM_DIR
+# (#1201); set LLM_SWARM_DIR_FORCE=1 to keep the inherited value.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=_swarm-dir.sh
 . "$SCRIPT_DIR/_swarm-dir.sh"; swarm_resolve_dir "$SCRIPT_DIR"   # #1201

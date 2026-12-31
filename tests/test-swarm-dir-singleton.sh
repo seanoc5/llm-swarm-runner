@@ -28,9 +28,15 @@ check "non-checkout script dir keeps inherited" "$T/fix" \
     "$(LLM_SWARM_DIR=$T/fix bash -c '. "$1/scripts/_swarm-dir.sh"; swarm_resolve_dir "$2"; echo $LLM_SWARM_DIR' _ "$ROOT" "$T/nosb/scripts")"
 # the reported failure: every script that derived LLM_SWARM_DIR with `${VAR:-}`
 # must now go through swarm_resolve_dir before using it.
-for f in provision-worker kill-finished-workers release-parked-worker requeue pr-ready watcher-check coordinator-watch; do
+for f in provision-worker kill-finished-workers release-parked-worker requeue self-review-pr pr-ready watcher-check coordinator-watch; do
     check "$f resolves LLM_SWARM_DIR from its own checkout" 1 "$(grep -c '^\. .*_swarm-dir.sh.*swarm_resolve_dir' "$ROOT/scripts/$f.sh")"
 done
+# #1341: self-review-pr.sh must load prompts from its own checkout even with a
+# foreign LLM_SWARM_DIR exported. Evaluate its resolution + SKILL/FOLLOWUP lines.
+SR_LINES="$(grep -E '^(\. "\$SCRIPT_DIR/_swarm-dir.sh"|SKILL=|FOLLOWUP_SKILL=)' "$ROOT/scripts/self-review-pr.sh")"
+check "self-review-pr.sh loads its skill prompts from its own checkout" \
+    "$ROOT/prompts/skill-self-review.md $ROOT/prompts/skill-self-review-followup.md" \
+    "$(LLM_SWARM_DIR=$T/fix bash -c 'SCRIPT_DIR="$1/scripts"; eval "$2"; echo "$SKILL $FOLLOWUP_SKILL"' _ "$ROOT" "$SR_LINES" 2>/dev/null)"
 check "no script keeps the hijackable \${LLM_SWARM_DIR:-dirname} form" 0 \
     "$(grep -lE '^LLM_SWARM_DIR="\$\{LLM_SWARM_DIR:-\$\((dirname|cd)' "$ROOT"/scripts/*.sh | wc -l)"
 
