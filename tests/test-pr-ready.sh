@@ -498,6 +498,21 @@ gh_label_added 'swarm-hold:ci' || red "expected the swarm-hold:ci label"
 green "masked pass in one workflow + hidden ${B_STATUS} in another holds"
 done
 
+# a single failed workflow hidden by an all-skipped run: held, names the failed run (issue #1330)
+printf '<!-- BLIND_MERGE_RISK: low -->\nsome change\n' > "$BODY_FILE"
+make_fake_review 0
+GH_CHECKS_STDOUT='[{"name":"lint","bucket":"skipping","link":"u"},{"name":"test","bucket":"skipping","link":"u"}]'
+GH_RUNLIST_JSON='[{"status":"completed","conclusion":"failure","workflowName":"CI","createdAt":"2026-10-06T05:00:00Z"},{"status":"completed","conclusion":"skipped","workflowName":"CI","createdAt":"2026-10-06T05:10:00Z"}]'
+rc=0; run_pr_ready || rc=$?
+GH_CHECKS_STDOUT=""; GH_RUNLIST_JSON="[]"
+[ "$rc" -eq 4 ] || red "single hidden failure should hold (exit 4), got $rc: $(cat "$TEST_DIR/out.log")"
+gh_ready_called && red "gh pr ready must NOT run when a hidden workflow failed"
+grep -q 'CI FAILED.*earlier real run failed' "$EDITED_BODY" || red "expected body to name the failed run: $(cat "$EDITED_BODY")"
+grep -q 'no test has run' "$EDITED_BODY" && red "hold text must not claim no test has run: $(cat "$EDITED_BODY")"
+grep -q 'FAILED: fix CI' "$TEST_DIR/out.log" || red "expected stderr to tell the worker to fix CI: $(cat "$TEST_DIR/out.log")"
+head -1 "$EDITED_BODY" | grep -qx '<!-- SWARM_DRAFT_REASON: ci-pending sha=deadbeef -->' || red "expected ci-pending reason word: $(cat "$EDITED_BODY")"
+green "a single failed workflow hidden by an all-skipped run holds and says CI failed"
+
 # lookup failure holds
 printf '<!-- BLIND_MERGE_RISK: low -->\nsome change\n' > "$BODY_FILE"
 make_fake_review 0
