@@ -437,14 +437,11 @@ func (c *Client) IssueIsOpen(ctx context.Context, owner, repo string, number int
 	// The answer may come from another repo: a transferred issue answers 301 to the new
 	// repo, and so does every issue when the configured repo itself was renamed or moved.
 	// Tell the two apart by asking whether the configured repo now resolves to that repo.
-	answeredBy := ""
-	if resp.Request != nil && resp.Request.URL != nil &&
-		!strings.EqualFold(resp.Request.URL.Path, req.URL.Path) {
-		answeredBy = repoSlugFromPath(resp.Request.URL.Path)
-		if answeredBy == "" {
-			return false, fmt.Errorf("ghsync: issue %s#%d redirected to unrecognised path %q", slug, number, resp.Request.URL.Path)
-		}
-	}
+	// GitHub's redirects point at numeric-id URLs (/repositories/<id>/issues/N) that carry
+	// no owner/name, so the body's repository_url is the source of truth and the redirect
+	// path is only a fallback.
+	redirected := resp.Request != nil && resp.Request.URL != nil &&
+		!strings.EqualFold(resp.Request.URL.Path, req.URL.Path)
 	var out struct {
 		State         string `json:"state"`
 		RepositoryURL string `json:"repository_url"`
@@ -452,14 +449,14 @@ func (c *Client) IssueIsOpen(ctx context.Context, owner, repo string, number int
 	if err := json.Unmarshal(body, &out); err != nil {
 		return false, fmt.Errorf("ghsync: decode issue %s#%d: %w", slug, number, err)
 	}
-	if out.RepositoryURL != "" {
-		if i := strings.Index(strings.ToLower(out.RepositoryURL), "/repos/"); i >= 0 {
-			if bodySlug := out.RepositoryURL[i+len("/repos/"):]; !strings.EqualFold(bodySlug, slug) {
-				answeredBy = bodySlug
-			}
+	answeredBy := repoSlugFromPath(out.RepositoryURL)
+	if answeredBy == "" && redirected {
+		answeredBy = repoSlugFromPath(resp.Request.URL.Path)
+		if answeredBy == "" {
+			return false, fmt.Errorf("ghsync: issue %s#%d redirected to %q with no repository_url naming the repo", slug, number, resp.Request.URL.Path)
 		}
 	}
-	if answeredBy != "" {
+	if answeredBy != "" && !strings.EqualFold(answeredBy, slug) {
 		same, err := c.repoResolvesTo(ctx, tok, slug, answeredBy)
 		if err != nil {
 			return false, fmt.Errorf("ghsync: issue %s#%d answered by %s, cannot tell rename from transfer: %w", slug, number, answeredBy, err)

@@ -298,6 +298,25 @@ func TestClient_IssueIsOpen(t *testing.T) {
 			_, _ = w.Write([]byte(`{"state":"open","repository_url":"https://api.github.com/repos/o/elsewhere"}`))
 		case "/repos/o/bad":
 			w.WriteHeader(http.StatusInternalServerError)
+		// Real GitHub 301s point at numeric-id URLs that name no owner/repo.
+		case "/repos/o/xfer/issues/3": // transferred: id-form redirect, body names the new repo
+			http.Redirect(w, r, "/repositories/222/issues/3", http.StatusMovedPermanently)
+		case "/repositories/222/issues/3":
+			_, _ = w.Write([]byte(`{"state":"open","repository_url":"https://api.github.com/repos/o/moved"}`))
+		case "/repos/o/xfer":
+			_, _ = w.Write([]byte(`{"full_name":"o/xfer"}`))
+		case "/repos/o/oldid/issues/3": // renamed: id-form redirect, body names the new name
+			http.Redirect(w, r, "/repositories/333/issues/3", http.StatusMovedPermanently)
+		case "/repositories/333/issues/3":
+			_, _ = w.Write([]byte(`{"state":"open","repository_url":"https://api.github.com/repos/o/newid"}`))
+		case "/repos/o/oldid":
+			http.Redirect(w, r, "/repositories/333", http.StatusMovedPermanently)
+		case "/repositories/333":
+			_, _ = w.Write([]byte(`{"full_name":"o/newid"}`))
+		case "/repos/o/noname/issues/3": // id-form redirect and a body that names no repo
+			http.Redirect(w, r, "/repositories/444/issues/3", http.StatusMovedPermanently)
+		case "/repositories/444/issues/3":
+			_, _ = w.Write([]byte(`{"state":"open"}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -328,6 +347,17 @@ func TestClient_IssueIsOpen(t *testing.T) {
 	// Renamed configured repo: the redirect is followed and the issue stays open.
 	if open, err := client.IssueIsOpen(ctx, "o", "old", 3); err != nil || !open {
 		t.Fatalf("renamed repo: open=%v err=%v, want true,nil", open, err)
+	}
+	// Id-form redirects (what GitHub really sends): transfer closes, rename stays open.
+	if open, err := client.IssueIsOpen(ctx, "o", "xfer", 3); err != nil || open {
+		t.Fatalf("id-form transfer: open=%v err=%v, want false,nil", open, err)
+	}
+	if open, err := client.IssueIsOpen(ctx, "o", "oldid", 3); err != nil || !open {
+		t.Fatalf("id-form rename: open=%v err=%v, want true,nil", open, err)
+	}
+	// Redirected with no repo named anywhere: an error, never a close.
+	if open, err := client.IssueIsOpen(ctx, "o", "noname", 3); err == nil || open {
+		t.Fatalf("unnamed redirect: open=%v err=%v, want false,error", open, err)
 	}
 	// Failed rename-vs-transfer check: an error, so callers never close anything.
 	if open, err := client.IssueIsOpen(ctx, "o", "bad", 3); err == nil || open {
