@@ -214,7 +214,7 @@ RUN curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" -o /tmp/go
     && rm /tmp/go.tar.gz \
     && printf '%s\n' 'case ":$PATH:" in *:/usr/local/go/bin:*) ;; *) export PATH="/usr/local/go/bin:$PATH" ;; esac' \
          > /etc/profile.d/go.sh \
-    && gcc --version | head -1 \
+    && command -v gcc >/dev/null && gcc --version \
     && /usr/local/go/bin/go version
 ENV PATH="/usr/local/go/bin:${PATH}"
 # Per-container, sandbox-owned module/build caches (created below); never the
