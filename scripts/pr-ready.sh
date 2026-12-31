@@ -421,8 +421,14 @@ refuse() {
         if [ "$reason" = "ci-pending" ] && [ "${CI_ALL_SKIPPED:-0}" = "1" ]; then
             text="every CI check was skipped on ${sha:0:7}, so no test has run on this commit (checked $ts)."
             [ -n "${CI_ALL_SKIPPED_HIDDEN:-}" ] && text="every visible CI check was skipped on ${sha:0:7}, and an earlier real run hidden behind them failed or is still running (state: $CI_ALL_SKIPPED_HIDDEN; checked $ts), so it is not green."
+            [ "${CI_ALL_SKIPPED_HIDDEN:-}" = "rerun" ] && text="an earlier real CI run on ${sha:0:7} was cancelled or timed out (not a test failure), and a later run with every check skipped hides it (checked $ts). It needs a re-run."
+            [ "${CI_ALL_SKIPPED_HIDDEN:-}" = "fail" ] && text="CI FAILED on ${sha:0:7}: an earlier real run failed, and a later run with every check skipped hides it (checked $ts). Fix the failing CI and push; do not just wait."
             next="coordinator (watcher, automatic) — re-runs pr-ready.sh $PR; this refusal takes the PR out of draft, which starts the ready_for_review run where the workflow has one, and if no run appears the coordinator re-triggers it — waiting on a real CI run on ${sha:0:7}"
         fi
+        [ "$reason" = "ci-pending" ] && [ "${CI_ALL_SKIPPED_HIDDEN:-}" = "fail" ] \
+            && next="$who — fix the failed CI run hidden behind the skipped run, push, re-run pr-ready.sh $PR — waiting on nothing"
+        [ "$reason" = "ci-pending" ] && [ "${CI_ALL_SKIPPED_HIDDEN:-}" = "rerun" ] \
+            && next="coordinator — 'gh run rerun <run-id>' for the cancelled or timed-out run, then re-run pr-ready.sh $PR — waiting on the re-run finishing"
         [ "$HELD" = "1" ] && next="coordinator — whatever the ⛔ COORDINATOR HOLD banner's Next line says (a held PR is the coordinator's) — waiting on that banner's trigger"
         write_body "$(printf '<!-- SWARM_DRAFT_REASON: %s sha=%s -->\n> ⏳ **Held (label %s):** %s\n> **Next:** %s\n%s\n%s' \
             "$reason" "$sha" "$lbl" "$text" "$next" "$DRAFT_REASON_CLOSE" "$(body_without_reason)")"
@@ -820,12 +826,23 @@ case "$CHECKS_RC" in
             # the overall state to be pass: workflow A passed, B failed (or is
             # still running), both hidden by later skipped runs, is not green.
             CI_ALL_SKIPPED_HIDDEN=""
-            if [ -n "$SKIP_SHA" ] && ci_fallback_run_state "$SKIP_SHA" \
-                && [ "${CI_FALLBACK_MASKED_SUCCESS:-0}" = "1" ]; then
-                if [ "$CI_FALLBACK_STATE" = "pass" ]; then
-                    MASKED_PASS=1
-                else
-                    CI_ALL_SKIPPED_HIDDEN="$CI_FALLBACK_STATE"
+            # A single failed workflow hidden by a skipped run has no masked
+            # success (flag 0) yet is still a failure: name it (issue #1330).
+            if [ -n "$SKIP_SHA" ] && ci_fallback_run_state "$SKIP_SHA"; then
+                if [ "$CI_FALLBACK_STATE" = "fail" ]; then
+                    # Only a real failure is a bug to fix; cancelled/timed_out
+                    # (and the like) need a re-run, as for ci-cancelled.
+                    if [ "${CI_FALLBACK_REAL_FAILURE:-1}" = "1" ]; then
+                        CI_ALL_SKIPPED_HIDDEN="fail"
+                    else
+                        CI_ALL_SKIPPED_HIDDEN="rerun"
+                    fi
+                elif [ "${CI_FALLBACK_MASKED_SUCCESS:-0}" = "1" ]; then
+                    if [ "$CI_FALLBACK_STATE" = "pass" ]; then
+                        MASKED_PASS=1
+                    else
+                        CI_ALL_SKIPPED_HIDDEN="$CI_FALLBACK_STATE"
+                    fi
                 fi
             fi
             if [ "$MASKED_PASS" = "1" ]; then
@@ -837,8 +854,14 @@ case "$CHECKS_RC" in
                     echo "pr-ready: REFUSED — PR #$PR: every CI check was skipped, so no test ran on this commit (not tested yet, not green):" >&2
                 fi
                 echo "$CHECKS_OUT" >&2
-                echo "          Re-trigger CI (gh pr ready $PR --undo && gh pr ready $PR, or push), then re-run pr-ready.sh." >&2
-                echo "          Workers: post the ci-handoff fyi and end; the coordinator readies once CI is green." >&2
+                if [ "$CI_ALL_SKIPPED_HIDDEN" = "fail" ]; then
+                    echo "          An earlier run on this commit FAILED: fix CI and push (find it via 'gh run list --commit $SKIP_SHA'); do not just post ci-handoff and end." >&2
+                elif [ "$CI_ALL_SKIPPED_HIDDEN" = "rerun" ]; then
+                    echo "          An earlier run on this commit was cancelled or timed out (not a test failure): re-run it with 'gh run rerun <run-id>' (find it via 'gh run list --commit $SKIP_SHA'), then re-run pr-ready.sh. Workers: post the ci-handoff fyi and end." >&2
+                else
+                    echo "          Re-trigger CI (gh pr ready $PR --undo && gh pr ready $PR, or push), then re-run pr-ready.sh." >&2
+                    echo "          Workers: post the ci-handoff fyi and end; the coordinator readies once CI is green." >&2
+                fi
                 CI_ALL_SKIPPED=1
                 refuse ci-pending 4
             fi

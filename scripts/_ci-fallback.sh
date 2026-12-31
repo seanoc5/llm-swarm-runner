@@ -42,6 +42,10 @@
 #                              succeeded but a LATER all-skipped run on the
 #                              same head was ignored (#1075) AND no workflow
 #                              is skipped-only (that one keeps the #996 guard), else 0
+#         CI_FALLBACK_REAL_FAILURE  1 when state is "fail" because a newest
+#                              run concluded failure/startup_failure (a bug to
+#                              fix); 0 when "fail" is only cancelled, timed_out,
+#                              action_required or stale (needs a re-run) (#1330)
 #         CI_FALLBACK_DETAIL  raw runs JSON for pass/fail/pending, or the
 #                              gh/jq error text for error
 #
@@ -419,6 +423,12 @@ ci_fallback_run_state() {
         ] | length > 0) and
         ([$wfs[] | select(all(.[]; .status == "completed" and .conclusion == "skipped"))] | length == 0)' <<<"$runs_json" 2>/dev/null || echo false)"
     [ "$CI_FALLBACK_MASKED_SUCCESS" = "true" ] && CI_FALLBACK_MASKED_SUCCESS=1 || CI_FALLBACK_MASKED_SUCCESS=0
+    CI_FALLBACK_REAL_FAILURE="$(jq -r '
+        (group_by(.workflowName) | map(
+            sort_by([.createdAt, (if .status == "completed" then 0 else 1 end)]) as $all |
+            ($all | map(select(.status != "completed" or .conclusion != "skipped"))) as $real |
+            (if ($real | length) > 0 then $real else $all end) | last)) as $latest |
+        if ($latest | map(select(.status == "completed" and (.conclusion == "failure" or .conclusion == "startup_failure"))) | length) > 0 then 1 else 0 end' <<<"$runs_json" 2>/dev/null)" || CI_FALLBACK_REAL_FAILURE=0
     CI_FALLBACK_STATE="$(jq -r '
         (group_by(.workflowName) | map(
             sort_by([.createdAt, (if .status == "completed" then 0 else 1 end)]) as $all |
