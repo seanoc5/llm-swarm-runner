@@ -21,8 +21,16 @@ case "$CAP" in ''|*[!0-9]*) echo "carve-budget: CARVE_MAX_PER_DAY must be a numb
 [ "$CAP" -eq 0 ] && { echo "carve-budget: carving disabled (CARVE_MAX_PER_DAY=0)"; exit 4; }
 
 TODAY="$(date -u +%Y-%m-%d)"
-USED="$(gh issue list --state all --label swarm-carved --search "created:>=$TODAY" \
-    --limit 200 --json number --jq length)"
+# GitHub sometimes refuses --search/--label ("API rate limit already exceeded")
+# while a plain list works (#1343): fall back to an unfiltered list and filter
+# label and createdAt locally. If that fails too, exit non-zero (unknown count).
+if ! USED="$(gh issue list --state all --label swarm-carved --search "created:>=$TODAY" \
+    --limit 200 --json number --jq length 2>/dev/null)"; then
+    echo "carve-budget: search call failed; falling back to a plain list (#1343)" >&2
+    USED="$(gh issue list --state all --limit 1000 --json number,labels,createdAt |
+        jq --arg today "$TODAY" \
+            '[.[] | select(any(.labels[]; (.name | ascii_downcase) == "swarm-carved") and .createdAt >= $today)] | length')"
+fi
 
 REMAIN=$((CAP - USED)); [ "$REMAIN" -lt 0 ] && REMAIN=0
 echo "carve-budget: used=$USED cap=$CAP remaining=$REMAIN"

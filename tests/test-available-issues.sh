@@ -109,5 +109,52 @@ else
     bad "7. OWNER_LABELS and EXTRA_STOP_LABELS default combine" "rc=$rc calls: $(cat "$TMP/calls.txt" 2>/dev/null)"
 fi
 
+# ── 8-10. #1343: --search refused → plain-list fallback, same result ──
+FB="$TMP/fb"; mkdir -p "$FB"
+cat > "$FB/gh" <<'EOF2'
+#!/usr/bin/env bash
+if [ "$1" = "api" ] && [ "$2" = "user" ]; then echo me; exit 0; fi
+case "$*" in *--search*|*--label*|*--assignee*)
+    echo "GraphQL: API rate limit already exceeded" >&2; exit 1;; esac
+[ -n "${FB_FAIL:-}" ] && exit 1
+cat <<'J'
+[{"number":1,"title":"free","assignees":[],"labels":[]},
+ {"number":2,"title":"mine","assignees":[{"login":"me"}],"labels":[{"name":"bug"}]},
+ {"number":3,"title":"theirs","assignees":[{"login":"bob"}],"labels":[]},
+ {"number":4,"title":"blocked","assignees":[],"labels":[{"name":"blocked"}]},
+ {"number":5,"title":"demo","assignees":[],"labels":[{"name":"demo"}]},
+ {"number":6,"title":"owned","assignees":[],"labels":[{"name":"sean-owns"}]}]
+J
+EOF2
+chmod +x "$FB/gh"
+fb() { env -i PATH="$FB:/usr/bin:/bin" "$@" bash "$SCRIPT" 2>/dev/null; }
+nums() { jq -c '[.[].number]'; }
+
+got="$(fb OWNER_LABELS=sean-owns | nums)"
+[ "$got" = "[1,2]" ] && ok "8. search refused: fallback keeps me+unassigned, drops stop/owner/demo" \
+    || bad "8. fallback default scope" "got=$got"
+
+got="$(fb INCLUDE_ASSIGNED_TO_OTHERS=1 | nums)"
+[ "$got" = "[1,2,3,6]" ] && ok "9. search refused + INCLUDE_ASSIGNED_TO_OTHERS=1: others' issues kept" \
+    || bad "9. fallback include-others" "got=$got"
+
+fb FB_FAIL=1 >/dev/null; rc=$?
+[ "$rc" != 0 ] && ok "10. fallback also fails: non-zero exit kept" || bad "10. fallback failure exit" "rc=$rc"
+
+# ── 11. only the first (--assignee) call refused: must not return a partial list ──
+PT="$TMP/pt"; mkdir -p "$PT"
+sed 's/\*--search\*|\*--label\*|\*--assignee\*/*--assignee*/' "$FB/gh" > "$PT/gh"; chmod +x "$PT/gh"
+got="$(env -i PATH="$PT:/usr/bin:/bin" OWNER_LABELS=sean-owns bash "$SCRIPT" 2>/dev/null | nums)"
+[ "$got" = "[1,2]" ] && ok "11. first search call refused alone: falls back, my issue (#2) not dropped" \
+    || bad "11. partial search failure" "got=$got"
+
+# ── 12. fallback label match is case-insensitive, like GitHub's -label: ──
+got="$(fb OWNER_LABELS=Sean-Owns | nums)"
+[ "$got" = "[1,2]" ] && ok "12. fallback: OWNER_LABELS=Sean-Owns drops issue labelled sean-owns" \
+    || bad "12. fallback label case" "got=$got"
+got="$(fb EXTRA_STOP_LABELS=DEMO | nums)"
+[ "$got" = "[1,2,6]" ] && ok "12b. fallback: EXTRA_STOP_LABELS=DEMO drops issue labelled demo" \
+    || bad "12b. fallback stop-label case" "got=$got"
+
 echo; echo "  $PASS passed, $FAIL failed"; echo
 [ "$FAIL" -eq 0 ]
