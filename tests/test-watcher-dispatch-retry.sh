@@ -30,6 +30,13 @@ rm -rf "$PROJECT_DIR/.swarm/dispatch-retry"
 refuse host_load "m" "" load1=9
 check "host_load refusal queues a marker" "host_load" "$(cut -d' ' -f2 "$M")"
 rm -rf "$PROJECT_DIR/.swarm/dispatch-retry"
+refuse dispatch_paused "m" "" left=100s
+check "dispatch_paused refusal queues a marker (#1213)" "dispatch_paused" "$(cut -d' ' -f2 "$M")"
+# a marker queued before the pause (any reason) is restamped by a dispatch_paused refusal
+echo "$((first - 5000)) host_load" > "$M"
+refuse dispatch_paused "m" "" left=100s
+check "dispatch_paused refusal restamps an older host_load marker" "dispatch_paused:0" "$(cut -d' ' -f2 "$M"):$(( $(date +%s) - $(cut -d' ' -f1 "$M") > 5 ))"
+rm -rf "$PROJECT_DIR/.swarm/dispatch-retry"
 refuse max_workers "m" "" alive=5
 check "max_workers refusal is not queued" "no" "$([ -e "$M" ] && echo yes || echo no)"
 refuse host_mem "m" "" avail_mb=1
@@ -55,11 +62,13 @@ tmux() { [ "$1" = list-windows ] || return 1; printf '%s\n' "$WINDOWS"; }
 CALLS="$T/calls"; RC=0; OUT=""
 PROVISION_WORKER="$T/provision"
 printf '#!/bin/sh\necho "$1" >> "%s"\necho "$FAKE_OUT"\nexit "$FAKE_RC"\n' "$CALLS" > "$PROVISION_WORKER"; chmod +x "$PROVISION_WORKER"
+GH_OUT="OPEN"; GH_RC=0; GH_CALLS="$T/ghcalls"
+gh() { echo "$*" >> "$GH_CALLS"; echo "$GH_OUT"; return "$GH_RC"; }
 run_pass() { : > "$CALLS"; FAKE_RC="$RC" FAKE_OUT="$OUT" dispatch_retry_pass; }
 calls() { wc -l < "$CALLS" | tr -d ' '; }
 marker() { mkdir -p "$DISPATCH_RETRY_DIR"; echo "${3:-$(date +%s)} $2" > "$DISPATCH_RETRY_DIR/$1"; }
 has() { [ -e "$DISPATCH_RETRY_DIR/$1" ] && echo yes || echo no; }
-reset() { rm -rf "$DISPATCH_RETRY_DIR" "$SWARM_PARKED_FILE"; : > "$EV"; RC=0; OUT=""; SLOTS=2; }
+reset() { GH_OUT="OPEN"; GH_RC=0; : > "$GH_CALLS"; rm -rf "$DISPATCH_RETRY_DIR" "$SWARM_PARKED_FILE"; : > "$EV"; RC=0; OUT=""; SLOTS=2; }
 
 reset; marker 77 spawn_stagger; RC=0; run_pass
 check "spawn_stagger marker: dispatch retried once" "1" "$(calls)"
@@ -74,6 +83,14 @@ run_pass
 check "...and the next tick waits" "0" "$(calls)"
 reset; marker 77 spawn_stagger; RC=3; OUT="cap.refused reason=max_workers"; run_pass
 check "a different cap (exit 3): marker dropped, idle_capacity takes over" "no" "$(has 77)"
+for r in host_max_workers host_mem; do
+    reset; marker 77 dispatch_paused "$(( $(date +%s) - 900 ))"; RC=3; OUT="cap.refused reason=$r"; run_pass
+    check "$r refusal on retry: marker kept with new reason, TTL restamped" "yes:$r:0" "$(has 77):$(cut -d' ' -f2 "$DISPATCH_RETRY_DIR/77"):$(( $(date +%s) - $(cut -d' ' -f1 "$DISPATCH_RETRY_DIR/77") > 5 ))"
+    run_pass
+    check "$r: next tick waits for the load gap" "0:yes" "$(calls):$(has 77)"
+    echo "$(date +%s) $r $(( $(date +%s) - 400 ))" > "$DISPATCH_RETRY_DIR/77"; RC=0; run_pass
+    check "$r: after the gap it is retried and starts" "1:no" "$(calls):$(has 77)"
+done
 reset; marker 77 spawn_stagger; RC=2; OUT="ERROR: gh issue view 77 failed
 gh.unavailable reason=rate_limit"; run_pass
 check "rate-limited gh (exit 2 + gh.unavailable): marker kept, reason gh_unavailable" "yes:gh_unavailable" "$(has 77):$(cut -d" " -f2 "$DISPATCH_RETRY_DIR/77")"
@@ -132,6 +149,20 @@ reset; marker 77 spawn_stagger; : > "$SWARM_PARKED_FILE"; run_pass
 check "parked: not retried, marker kept" "0:yes" "$(calls):$(has 77)"
 reset; marker 77 spawn_stagger; dispatch_pause_active() { return 0; }; run_pass; dispatch_pause_active() { return 1; }
 check "dispatch paused: not retried, marker kept" "0:yes" "$(calls):$(has 77)"
+reset; marker 77 dispatch_paused "$(( $(date +%s) - 7200 ))"; dispatch_pause_active() { return 0; }; run_pass; dispatch_pause_active() { return 1; }
+check "paused 2h: dispatch_paused marker kept, restamped to now (TTL starts at the lift)" "0:yes:0" "$(calls):$(has 77):$(( $(date +%s) - $(cut -d' ' -f1 "$DISPATCH_RETRY_DIR/77") > 5 ))"
+run_pass
+check "pause lifted: restamped dispatch_paused marker is retried, not expired" "1" "$(calls)"
+reset; marker 77 host_load "$(( $(date +%s) - 7200 ))"; dispatch_pause_active() { return 0; }; run_pass; dispatch_pause_active() { return 1; }
+check "paused: a host_load marker older than the TTL is restamped, reason kept" "yes:host_load" "$(has 77):$(cut -d' ' -f2 "$DISPATCH_RETRY_DIR/77")"
+RC=0; run_pass
+check "pause lifted: that host_load marker is retried, not expired" "1:no" "$(calls):$(has 77)"
+reset; marker 77 spawn_stagger "$(( $(date +%s) - 7200 ))"; SLOTS=0; run_pass
+check "slot cap full: marker older than the TTL is kept, not retried" "0:yes" "$(calls):$(has 77)"
+SLOTS=2; run_pass
+check "a slot frees: the marker (TTL held while full) is retried" "1:no" "$(calls):$(has 77)"
+reset; marker 77 dispatch_paused; RC=3; OUT="cap.refused reason=dispatch_paused"; run_pass
+check "re-paused (exit 3): dispatch_paused marker kept" "yes" "$(has 77)"
 reset; marker 77 spawn_stagger; DRY_RUN=1; run_pass; DRY_RUN=0
 check "dry run: not retried, marker kept" "0:yes" "$(calls):$(has 77)"
 reset; marker 77 host_load; RC=3; OUT="cap.refused reason=host_load"; run_pass
@@ -142,6 +173,32 @@ reset; marker 77 spawn_stagger; marker 78 spawn_stagger; run_pass
 check "two queued issues: both retried" "2" "$(calls)"
 WATCH_DISPATCH_RETRY_TTL_SECS=0; reset; marker 77 spawn_stagger; run_pass
 check "TTL=0: off" "0" "$(calls)"
+# review fixes: pause ticks keep four fields; closed/held issues get no worker
+WATCH_DISPATCH_RETRY_TTL_SECS=1200
+reset; mkdir -p "$DISPATCH_RETRY_DIR"; echo "$(( $(date +%s) - 900 )) host_load $(( $(date +%s) - 500 )) $(( $(date +%s) - 900 ))" > "$DISPATCH_RETRY_DIR/77"
+dispatch_pause_active() { return 0; }; run_pass; run_pass; run_pass; dispatch_pause_active() { return 1; }
+check "paused ticks: marker keeps exactly four fields" "4:host_load" "$(wc -w < "$DISPATCH_RETRY_DIR/77" | tr -d ' '):$(cut -d' ' -f2 "$DISPATCH_RETRY_DIR/77")"
+reset; marker 77 spawn_stagger; GH_OUT="CLOSED"; run_pass
+check "closed issue: marker dropped, no worker" "0:no:1" "$(calls):$(has 77):$(grep -c 'reason=closed' "$EV")"
+for lab in blocked deferred awaiting-review; do
+    reset; marker 77 spawn_stagger; GH_OUT="OPEN bug $lab"; run_pass
+    check "$lab issue: marker dropped, no worker" "0:no" "$(calls):$(has 77)"
+done
+reset; marker 77 spawn_stagger; GH_OUT="OPEN bug"; run_pass
+check "open issue: one gh call, worker started" "1:1" "$(calls):$(wc -l < "$GH_CALLS" | tr -d ' ')"
+reset; marker 77 spawn_stagger; GH_RC=1; GH_OUT=""; run_pass
+check "unreadable issue: marker kept, no worker" "0:yes:gh_unavailable" "$(calls):$(has 77):$(cut -d' ' -f2 "$DISPATCH_RETRY_DIR/77")"
+reset; marker 77 host_load; run_pass; run_pass
+check "gap-spaced retry waits before any gh call" "1" "$(wc -l < "$GH_CALLS" | tr -d ' ')"
+# pause-lifted note wording follows the retry setting
+eval "$(sed -n '/^dispatch_pause_lifted_note() {/,/^}/p' "$ROOT/scripts/coordinator-watch.sh")"
+WATCH_DISPATCH_RETRY_TTL_SECS=1200
+case "$(dispatch_pause_lifted_note 3)" in *"do not re-dispatch those by hand"*) got=yes;; *) got=no;; esac
+check "retries on: note says do not re-dispatch" "yes" "$got"
+WATCH_DISPATCH_RETRY_TTL_SECS=0
+n="$(dispatch_pause_lifted_note 3)"
+case "$n" in *"do not re-dispatch"*) got=no;; *"re-dispatch any issues refused with dispatch_paused yourself"*) got=yes;; *) got=no;; esac
+check "retries off (TTL=0): note tells the coordinator to re-dispatch itself" "yes" "$got"
 
 # ── provision-worker.sh: gh_unavailable_line classifies gh stderr ────────────
 eval "$(sed -n '/^gh_unavailable_line() {/,/^}/p' "$ROOT/scripts/provision-worker.sh")"

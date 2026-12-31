@@ -332,12 +332,19 @@ refuse_cap() {
     echo "cap.refused reason=$reason" >&2
     log_event cap.refused "issue=$ISSUE reason=$reason $*"
     # #1156: a short wait (spawn_stagger, host_load) is queued, not dropped: the watcher
-    # retries it when the wait clears. Written once, so the TTL counts from the first refusal.
+    # retries it when the wait clears. Written once, so the TTL counts from the first refusal
+    # (except under a pause, below).
+    # #1213: dispatch_paused (the nightly pause) is queued too; the watcher keeps its marker
+    # fresh while the pause lasts, so the TTL counts from the moment the pause lifts.
     case "$reason" in
-        spawn_stagger|host_load)
+        spawn_stagger|host_load|dispatch_paused)
             if [ "${WAKE:-0}" != 1 ] && [ -n "${PROJECT_DIR:-}" ]; then
                 mkdir -p "$PROJECT_DIR/.swarm/dispatch-retry" 2>/dev/null || true
-                [ -e "$PROJECT_DIR/.swarm/dispatch-retry/$ISSUE" ] || printf '%s %s\n' "$(date +%s)" "$reason" > "$PROJECT_DIR/.swarm/dispatch-retry/$ISSUE" 2>/dev/null || true
+                # A pause restamps even an existing marker (any reason): a spawn_stagger/host_load
+                # marker queued before the pause would otherwise keep its old stamp and expire at the lift.
+                if [ "$reason" = dispatch_paused ] || [ ! -e "$PROJECT_DIR/.swarm/dispatch-retry/$ISSUE" ]; then
+                    printf '%s %s\n' "$(date +%s)" "$reason" > "$PROJECT_DIR/.swarm/dispatch-retry/$ISSUE" 2>/dev/null || true
+                fi
                 echo "       Queued: the watcher retries issue #$ISSUE when the wait clears (.swarm/dispatch-retry/$ISSUE)." >&2
             fi ;;
     esac

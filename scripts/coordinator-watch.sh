@@ -2240,7 +2240,7 @@ CONFIG  (precedence: shell env > <project>/.swarm/.env > <sandbox>/.env.example)
     WATCH_IDLE_CAPACITY_CHECK_SECS 600  minimum gap between available-issues.sh queries for the above
     WATCH_IDLE_CAPACITY_REPEAT_SECS 21600  no repeat idle-capacity note for an unchanged issue set within this window; also the cap for the zero-worker retest, which doubles per unchanged repeat (#1306)
     WATCH_IDLE_CAPACITY_RETEST_SECS 3600  with zero live workers, note again after this long even if the issue set is unchanged (#1156; 0=off)
-    WATCH_DISPATCH_RETRY_TTL_SECS 1200  a spawn_stagger/host_load refusal queued by provision-worker.sh is retried this long, then dropped (#1156; 0=off)
+    WATCH_DISPATCH_RETRY_TTL_SECS 1200  a spawn_stagger/host_load/dispatch_paused refusal queued by provision-worker.sh is retried this long, then dropped (#1156; 0=off)
     WATCH_DISPATCH_RETRY_GH_TTL_SECS 5400  same, but once the latest retry found GitHub unreachable or its API limit used up (gh_unavailable, #1323); the limit resets hourly, so this outlasts it; counted from first queue; 0=use the TTL above
     WATCH_CAPACITY_POLL_SECS 60   tick of the loop running both checks above
 
@@ -13860,6 +13860,15 @@ idle_set_has_new() {
 # dispatch_pause_lifted note and rings. Dispatches refused with
 # cap.refused reason=dispatch_paused otherwise waited for the next human
 # turn — overnight, until morning.
+dispatch_pause_lifted_note() {
+    local note="Nightly dispatch pause lifted; $1 worker slot(s) free. Dispatch ready AVAILABLE / night-ok issues now (act, then report)."
+    if [ "${WATCH_DISPATCH_RETRY_TTL_SECS:-0}" -gt 0 ]; then
+        note="$note Dispatches refused with dispatch_paused were queued and the watcher retries them itself (.swarm/dispatch-retry); do not re-dispatch those by hand."
+    else
+        note="$note Dispatch retries are off (WATCH_DISPATCH_RETRY_TTL_SECS=0), so nothing was queued: re-dispatch any issues refused with dispatch_paused yourself."
+    fi
+    printf '%s' "$note"
+}
 dispatch_pause_wake_pass() {
     [ "$WATCH_DISPATCH_PAUSE_WAKE" = "1" ] || return 0
     if dispatch_pause_active; then
@@ -13880,7 +13889,7 @@ dispatch_pause_wake_pass() {
     log_event capacity.pause_lifted "slots=$slots"
     if [ "$DRY_RUN" = "1" ]; then
         echo "[DRY] would write coord-inbox entry: trigger=dispatch_pause_lifted slots=$slots"
-    elif coord_inbox_write dispatch_pause_lifted "Nightly dispatch pause lifted; $slots worker slot(s) free. Dispatch ready AVAILABLE / night-ok issues now (act, then report) — including any provision-worker.sh call refused earlier with dispatch_paused."; then
+    elif coord_inbox_write dispatch_pause_lifted "$(dispatch_pause_lifted_note "$slots")"; then
         log_event coord.inbox.write "trigger=dispatch_pause_lifted slots=$slots"
         # This note already says "dispatch now"; don't stack an idle_capacity
         # note on it in the same tick.
@@ -13939,7 +13948,7 @@ host_load_wake_pass() {
 # dispatch_retry_pass (issue #1156 D5)
 #
 # provision-worker.sh refuses a spawn for a short wait (cap.refused reason=
-# spawn_stagger or host_load, exit 3) and leaves .swarm/dispatch-retry/<issue>
+# spawn_stagger, host_load or dispatch_paused, exit 3) and leaves .swarm/dispatch-retry/<issue>
 # ("<epoch> <reason> [<last attempt epoch>]"). Nothing used to retry those, so a
 # direct dispatch that lost the stagger race (3 of 4 workers in the 2026-12-08
 # fand-etl incident) waited for a human. This pass re-runs provision-worker.sh
@@ -13949,18 +13958,32 @@ host_load_wake_pass() {
 # logged (the issue is visible to idle_capacity again, since a refusal discards
 # its fresh worktree). Markers expire after WATCH_DISPATCH_RETRY_TTL_SECS (gh_unavailable
 # ones after WATCH_DISPATCH_RETRY_GH_TTL_SECS, both counted from first queue), and
-# host_load and gh_unavailable retries are spaced WATCH_DISPATCH_RETRY_LOAD_GAP_SECS apart.
+# host_load, host_max_workers, host_mem and gh_unavailable retries are spaced WATCH_DISPATCH_RETRY_LOAD_GAP_SECS apart.
 # Marker: "<epoch> <reason> <last attempt> <original first-queued epoch>" (last two optional). When a retry moves a
 # marker from gh_unavailable to spawn_stagger/host_load, the first field restarts at now (a fresh normal window); the
 # fourth field keeps the original time and the marker is dropped GH TTL + TTL after it, so alternating can't live forever.
-# Silent while parked or paused (markers kept for when that lifts).
+# Silent while parked or paused (markers kept for when that lifts; during a
+# pause every marker is restamped, whatever its reason, so the TTL starts at the lift, #1213).
+# A marker is also restamped, not expired, while no worker slot is free: a big backlog
+# waiting on the cap must not time out before its turn (#1213).
 dispatch_retry_pass() {
     [ -d "$DISPATCH_RETRY_DIR" ] || return 0
     [ "$WATCH_DISPATCH_RETRY_TTL_SECS" -gt 0 ] || return 0
     [ -e "$SWARM_PARKED_FILE" ] && return 0
-    dispatch_pause_active && return 0
-    local f issue ts reason last orig now out rc slots wins ttl prev_reason new_ts new_reason max_life
+    local f issue ts reason last orig now out rc slots wins ttl prev_reason new_ts new_reason max_life state stop
     now=$(date +%s)
+    if dispatch_pause_active; then
+        # #1213: a dispatch_paused marker must outlive the pause (up to hours, longer than the
+        # TTL), so keep restamping it while paused; the TTL then counts from the lift.
+        for f in "$DISPATCH_RETRY_DIR"/*; do
+            [ -f "$f" ] || continue
+            read -r ts reason last orig < "$f" 2>/dev/null || continue
+            [[ "$ts" =~ ^[0-9]+$ ]] || continue
+            [[ "${last:-}" =~ ^[0-9]+$ ]] || last=0
+            [ "$DRY_RUN" = "1" ] || printf '%s %s %s %s\n' "$now" "$reason" "$last" "$now" > "$f" 2>/dev/null || true
+        done
+        return 0
+    fi
     for f in "$DISPATCH_RETRY_DIR"/*; do
         [ -f "$f" ] || continue
         issue="$(basename "$f")"
@@ -13974,17 +13997,39 @@ dispatch_retry_pass() {
         if [ "${WATCH_DISPATCH_RETRY_GH_TTL_SECS:-0}" -gt "$WATCH_DISPATCH_RETRY_TTL_SECS" ]; then max_life=$((WATCH_DISPATCH_RETRY_GH_TTL_SECS + WATCH_DISPATCH_RETRY_TTL_SECS)); fi
         ttl="$WATCH_DISPATCH_RETRY_TTL_SECS"
         if [ "$reason" = gh_unavailable ] && [ "${WATCH_DISPATCH_RETRY_GH_TTL_SECS:-0}" -gt "$ttl" ]; then ttl="$WATCH_DISPATCH_RETRY_GH_TTL_SECS"; fi
-        if [ $((now - ts)) -ge "$ttl" ] || [ $((now - orig)) -ge "$max_life" ]; then
-            rm -f "$f"; log_event dispatch.retry_expired "issue=$issue reason=$reason"; continue
-        fi
         wins="$(tmux list-windows -t "$SESSION_NAME" -F '#{window_name}' 2>/dev/null || true)"
         if grep -qx "iss-$issue" <<<"$wins"; then
             rm -f "$f"; log_event dispatch.retry_dropped "issue=$issue reason=window_alive"; continue
         fi
-        if { [ "$reason" = host_load ] || [ "$reason" = gh_unavailable ]; } && [ $((now - last)) -lt "$WATCH_DISPATCH_RETRY_LOAD_GAP_SECS" ]; then continue; fi
         slots="$(capacity_free_slots)" || slots=0
-        [ "$slots" -gt 0 ] || continue
+        if [ "$slots" -le 0 ]; then
+            # Full slot cap is the only blocker: hold the TTL (restamp) so the wait for a slot is free.
+            [ "$DRY_RUN" = "1" ] || printf '%s %s %s %s\n' "$now" "$reason" "$last" "$now" > "$f" 2>/dev/null || true
+            continue
+        fi
+        if [ $((now - ts)) -ge "$ttl" ] || [ $((now - orig)) -ge "$max_life" ]; then
+            rm -f "$f"; log_event dispatch.retry_expired "issue=$issue reason=$reason"; continue
+        fi
+        case "$reason" in
+            host_load|host_max_workers|host_mem|gh_unavailable)
+                [ $((now - last)) -lt "$WATCH_DISPATCH_RETRY_LOAD_GAP_SECS" ] && continue ;;
+        esac
         if [ "$DRY_RUN" = "1" ]; then echo "[DRY] would retry queued dispatch of issue #$issue ($reason)"; continue; fi
+        # A start is about to happen: skip it when the issue was closed or put on hold while queued
+        # (markers can outlive a pause by hours). One GitHub call; unreadable keeps the marker (gh_unavailable path).
+        if state="$(cd "$PROJECT_DIR" && gh issue view "$issue" --json state,labels --jq '[.state, (.labels[].name)] | join(" ")' 2>/dev/null)"; then
+            stop=""
+            case " $state " in
+                " CLOSED "*|*" CLOSED "*) stop=closed ;;
+                *" blocked "*|*" deferred "*|*" awaiting-review "*) stop=stop_label ;;
+            esac
+            if [ -n "$stop" ]; then
+                rm -f "$f"; log_event dispatch.retry_dropped "issue=$issue reason=$stop"; continue
+            fi
+        else
+            printf '%s gh_unavailable %s %s\n' "$ts" "$now" "$orig" > "$f" 2>/dev/null || true
+            log_event dispatch.retry_deferred "issue=$issue reason=gh_unavailable"; continue
+        fi
         printf '%s %s %s %s\n' "$ts" "$reason" "$now" "$orig" > "$f" 2>/dev/null || true
         rc=0
         out="$(timeout 300 "$PROVISION_WORKER" "$issue" "$PROJECT_DIR" 2>&1)" || rc=$?
@@ -13998,6 +14043,12 @@ dispatch_retry_pass() {
                         new_reason=spawn_stagger; case "$out" in *"cap.refused reason=host_load"*) new_reason=host_load ;; esac
                         new_ts="$ts"; [ "$prev_reason" = gh_unavailable ] && new_ts="$now"
                         printf '%s %s %s %s\n' "$new_ts" "$new_reason" "$now" "$orig" > "$f" 2>/dev/null || true ;;
+                    # host-wide caps and a pause (#1213): a pause lifting lets every swarm retry at once; keep the
+                    # marker, restamp it like a full slot cap (the wait must not eat the TTL), and space
+                    # retries with the load gap.
+                    *"cap.refused reason=host_max_workers"*) printf '%s host_max_workers %s %s\n' "$now" "$now" "$now" > "$f" 2>/dev/null || true ;;
+                    *"cap.refused reason=host_mem"*) printf '%s host_mem %s %s\n' "$now" "$now" "$now" > "$f" 2>/dev/null || true ;;
+                    *"cap.refused reason=dispatch_paused"*) printf '%s dispatch_paused %s %s\n' "$now" "$now" "$now" > "$f" 2>/dev/null || true ;;
                     *) rm -f "$f"; log_event dispatch.retry_dropped "issue=$issue reason=cap_other" ;;
                 esac ;;
             2)
