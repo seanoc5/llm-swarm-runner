@@ -94,7 +94,7 @@ func buildWorkerPrompt(template, repo, title string, iss store.Issue, extra stri
 func repairContext(pr store.PullRequest, ciSummary string) string {
 	var b strings.Builder
 	if pr.Mergeable == "CONFLICTING" {
-		fmt.Fprintf(&b, "PR #%d conflicts with %s: rebase onto it and resolve the conflicts.\n", pr.Number, pr.BaseBranch)
+		fmt.Fprintf(&b, "PR #%d conflicts with %s: merge origin/%s into your branch (git merge, never rebase, never force-push; this overrides any instruction to rebase) and resolve the conflicts, then push normally.\n", pr.Number, pr.BaseBranch, pr.BaseBranch)
 	}
 	if pr.CIState == "RED" {
 		fmt.Fprintf(&b, "CI is red on PR #%d (head %s).\n", pr.Number, pr.HeadSHA)
