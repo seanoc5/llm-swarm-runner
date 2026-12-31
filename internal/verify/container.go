@@ -84,10 +84,11 @@ func (r *ContainerRunner) Run(ctx context.Context, worktreePath, cmdStr string) 
 		rmCtx, cancel := context.WithTimeout(context.Background(), removeTimeout)
 		defer cancel()
 		if rmOut, rmErr := exec.CommandContext(rmCtx, bin, "rm", "-f", name).CombinedOutput(); rmErr != nil {
-			output += fmt.Sprintf("\nverify: container %s may still be running: docker rm -f failed: %v: %s",
-				name, rmErr, strings.TrimSpace(string(rmOut)))
+			output += fmt.Sprintf("\nverify: stopped after %v; container %s may still be running: docker rm -f failed: %v: %s",
+				ctx.Err(), name, rmErr, strings.TrimSpace(string(rmOut)))
+		} else {
+			output += fmt.Sprintf("\nverify: stopped after %v; container %s removed", ctx.Err(), name)
 		}
-		output += fmt.Sprintf("\nverify: stopped after %v; container %s removed", ctx.Err(), name)
 		if runErr == nil {
 			runErr = ctx.Err()
 		}
@@ -100,7 +101,7 @@ func (r *ContainerRunner) Run(ctx context.Context, worktreePath, cmdStr string) 
 	case errors.As(runErr, &exitErr):
 		// 125 is docker's own failure (daemon down, bad image, bad flag), not verify.cmd's.
 		if exitErr.ExitCode() == 125 {
-			output += "\nverify refused: container could not start (docker exit 125); verify.cmd did not run"
+			output += "\nverify refused: docker exited 125 (daemon or container-start failure, or verify.cmd itself exited 125)"
 		}
 	default:
 		output += "\nverify refused: could not run docker: " + runErr.Error()
