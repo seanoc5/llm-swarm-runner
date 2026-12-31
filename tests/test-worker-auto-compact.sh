@@ -116,6 +116,7 @@ COMPACT_COMPOSER_CHROME_PATTERN='^※ recap:|^[[:space:]]*(✻|✶)[[:space:]]*(
 # 2026-10-27 — read straight from coordinator-watch.sh so the two never drift;
 # left unset, the empty alternative would make the filter drop every line.
 eval "$(grep '^COMPACT_FOOTER_PATTERN=' "$(dirname "${BASH_SOURCE[0]}")/../scripts/_pane-composer.sh")"
+eval "$(grep '^COMPACT_AGY_FOOTER_PATTERN=' "$(dirname "${BASH_SOURCE[0]}")/../scripts/_pane-composer.sh")"
 # issue #292 — lowered from the shipped default (5) so the fixtures below,
 # whose fake "compaction" sleeps only ~2s, still count as long enough to
 # trust a detected replay; Test 21 below overrides this back up locally to

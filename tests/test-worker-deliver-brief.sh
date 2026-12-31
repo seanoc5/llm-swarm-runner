@@ -58,11 +58,11 @@ trap 'cleanup; tmux_isolate_cleanup' EXIT
 
 extract_fn() {
     local fn="$1"
-    sed -n "/^${fn}() {/,/^}/p" "$WATCH" "$(dirname "${BASH_SOURCE[0]}")/../scripts/_pane-composer.sh"
+    sed -n "/^${fn}() {/,/^}/p" "$WATCH" "$(dirname "${BASH_SOURCE[0]}")/../scripts/_pane-composer.sh" "$(dirname "${BASH_SOURCE[0]}")/../scripts/_coord-layout.sh"
 }
-for fn in worker_pane_state worker_pane_busy worker_pane_composer_text worker_deliver_busy_stall_clear worker_deliver_record_busy_stall worker_pane_ctx_used worker_pending_brief_path worker_pending_brief \
+for fn in worker_pane_state worker_pane_busy worker_pane_composer_text worker_deliver_busy_stall_clear worker_deliver_record_busy_stall worker_pane_ctx_used worker_pane_agy_idle worker_pending_brief_path worker_pending_brief \
           worker_current_task_terminal mtime_epoch ctime_epoch compact_last_pane_line compact_composer_marker_line compact_composer_clear \
-          compact_confirm_submitted compact_retract_queued worker_deliver_record_failure \
+          compact_confirm_submitted coord_pane_busy_visible coord_pane_busy_match compact_retract_queued worker_deliver_record_failure \
           worker_deliver_record_success worker_deliver_detect_claim maybe_worker_deliver_brief log_event \
           is_own_worktree_dir own_wt_dir_for_issue worker_deliver_composer_stall_clear \
           worker_deliver_record_composer_stall worker_deliver_record_shell_stall coord_inbox_write \
@@ -75,6 +75,7 @@ done
 
 # ─────────────────────────── fixed env the functions expect ────────────────
 EVENTS_LOG="$TEST_DIR/events.log"; : > "$EVENTS_LOG"
+coord_viewer_layout_on() { return 1; }   # stub: coord_pane_busy_match consults it (viewer layout off in this test)
 HAVE_JQ=1
 DRY_RUN=1
 WORKER_AUTO_DELIVER=1
@@ -108,6 +109,7 @@ COMPACT_COMPOSER_CHROME_PATTERN='^※ recap:|^[[:space:]]*(✻|✶)[[:space:]]*(
 # 2026-10-27 — read straight from coordinator-watch.sh so the two never drift;
 # left unset, the empty alternative would make the filter drop every line.
 eval "$(grep '^COMPACT_FOOTER_PATTERN=' "$(dirname "${BASH_SOURCE[0]}")/../scripts/_pane-composer.sh")"
+eval "$(grep '^COMPACT_AGY_FOOTER_PATTERN=' "$(dirname "${BASH_SOURCE[0]}")/../scripts/_pane-composer.sh")"
 declare -A WORKER_DELIVER_LAST_FAIL=()
 declare -A WORKER_DELIVER_FAIL_COUNT=()
 declare -A WORKER_DELIVER_GAVE_UP=()
@@ -512,6 +514,59 @@ if grep -q 'worker.deliver.skip.*reason=no_ctx_parsed' "$EVENTS_LOG"; then got=s
 check "no interactive statusline on screen -> skipped as no_ctx_parsed (never touches a live headless run)" "skipped" "$got"
 if grep -q 'worker.deliver.attempt' "$EVENTS_LOG"; then got=attempted; else got=notattempted; fi
 check "no_ctx_parsed -> delivery never attempted" "notattempted" "$got"
+
+heading "Test 3c: interactive agy panes (issue #1197) — fixtures are live agy 1.6.5 screens"
+AGY_FIX="$SCRIPT_DIR/fixtures/agy"
+agy_show() {   # agy_show <fixture> — render a captured screen in the pane
+    tmux send-keys -t "$SESSION_NAME:$WIN" C-c
+    sleep 0.2
+    tmux send-keys -t "$SESSION_NAME:$WIN" "clear; cat '$AGY_FIX/$1'; sleep 300" Enter
+    check_eventually "agy fixture $1 on screen -> cli" "cli" "worker_pane_state '$WIN'"
+    check_eventually "agy fixture $1 rendered" "yes" "tmux capture-pane -t '$SESSION_NAME:$WIN.0' -p | grep -q 'Gemini' && echo yes || echo no"
+}
+agy_run() { : > "$EVENTS_LOG"; WORKER_CMD="${1:-agy}" WORKER_HEADLESS="${2:-0}" maybe_worker_deliver_brief "$WIN"; }
+ev() { if grep -q "$1" "$EVENTS_LOG"; then echo yes; else echo no; fi; }
+
+agy_show idle.txt
+check "idle agy footer is not composer text -> composer clear" "" "$(compact_last_pane_line "$SESSION_NAME:$WIN.0")"
+agy_run
+check "idle agy pane -> not skipped as no_ctx_parsed" "no" "$(ev 'reason=no_ctx_parsed')"
+check "idle agy pane -> not skipped as composer_not_clear" "no" "$(ev 'reason=composer_not_clear')"
+check "idle agy pane -> worker.deliver.attempt" "yes" "$(ev 'worker.deliver.attempt')"
+agy_run agy 1
+check "WORKER_HEADLESS=1 on the same idle screen -> skipped no_ctx_parsed" "yes" "$(ev 'reason=no_ctx_parsed')"
+agy_run claude 0
+check "WORKER_CMD=claude on the same idle screen -> unchanged, skipped no_ctx_parsed" "yes" "$(ev 'reason=no_ctx_parsed')"
+
+agy_show draft.txt
+check "half-typed agy draft still reads as composer text" "half typed" "$(compact_last_pane_line "$SESSION_NAME:$WIN.0")"
+agy_run
+check "agy half-typed draft -> skipped composer_not_clear" "yes" "$(ev 'reason=composer_not_clear')"
+check "agy half-typed draft -> never attempts delivery" "no" "$(ev 'worker.deliver.attempt')"
+
+agy_show busy.txt
+agy_run
+check "agy busy pane: composer is NOT clear (shared with swarm-nudge / recycle)" "dirty" "$(compact_composer_clear "$SESSION_NAME:$WIN.0" && echo clear || echo dirty)"
+check "agy busy (esc to cancel) -> never attempts delivery" "no" "$(ev 'worker.deliver.attempt')"
+check "agy busy (esc to cancel) -> skipped as no_ctx_parsed" "yes" "$(ev 'reason=no_ctx_parsed')"
+
+# Steps after the composer check: with /quit typed the slash menu opens. The
+# footer then reads "esc to cancel", which is also the busy hint and is NOT
+# filtered, so the last line is that footer, not "/quit": confirm-submitted
+# must not call this "still unsubmitted /quit" (a second Enter).
+agy_show quit-menu.txt
+check "slash menu open: last line is the visible esc-to-cancel footer, not /quit" "esc to cancel                                        Gemini 4 Neon · high" "$(compact_last_pane_line "$SESSION_NAME:$WIN.0")"
+if compact_confirm_submitted "$SESSION_NAME:$WIN.0" "$WORKER_COMPACT_BUSY_PATTERN" "/quit"; then got=confirmed; else got=resubmit; fi
+check "slash menu open after /quit -> confirm-submitted does not resend Enter" "confirmed" "$got"
+agy_run
+check "slash menu open (esc to cancel) -> not an idle pane, never attempts" "no" "$(ev 'worker.deliver.attempt')"
+
+tmux send-keys -t "$SESSION_NAME:$WIN" C-c
+sleep 0.2
+tmux send-keys -t "$SESSION_NAME:$WIN" "clear; echo 'plain stdout'; sleep 300" Enter
+check_eventually "plain pane -> cli" "cli" "worker_pane_state '$WIN'"
+agy_run
+check "agy env but plain non-TUI pane -> skipped" "yes" "$(ev 'reason=no_ctx_parsed')"
 
 # Restore the idle-with-statusline pane for the tests that follow.
 tmux send-keys -t "$SESSION_NAME:$WIN" C-c

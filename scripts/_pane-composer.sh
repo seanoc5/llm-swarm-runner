@@ -15,6 +15,18 @@ PANE_BUSY_PATTERN_DEFAULT='\(esc to interrupt\)|Press Ctrl-C again to .xit|· �
 COMPACT_COMPOSER_CHROME_PATTERN="${COMPACT_COMPOSER_CHROME_PATTERN:-^※ recap:|^[[:space:]]*(✻|✶)[[:space:]]*(Considering…|Sautéed for|Cooked for|Baked for|Simmered for|Brewed for|Crunched for)?|/clear to save [0-9.]+k tokens}"
 COMPACT_FOOTER_PATTERN="${COMPACT_FOOTER_PATTERN:-^[[:space:]]*(⏵⏵|⏸)[[:space:]]|^[[:space:]]*([0-9]+ shells?|[0-9]+ background tasks?|← ([0-9]+|for) agents?)([[:space:]]*·[[:space:]]*([0-9]+ shells?|[0-9]+ background tasks?|← ([0-9]+|for) agents?))*[[:space:]]*\$}"
 
+# (issue #1197) Antigravity (agy) draws its status footer BELOW the prompt:
+# "? for shortcuts <spaces> Gemini 4 Neon · high" when idle, " <spaces> Gemini
+# ... · high" with a draft typed (live panes, agy 1.6.5 and 1.5.30). The
+# "esc to cancel <spaces> Gemini ... · high" form (busy turn or open slash
+# menu) is deliberately NOT dropped: this filter is shared with swarm-nudge.sh
+# and the coordinator recycle, which have no agy busy check, so a busy or
+# menu-open pane must stay "composer not clear". Anchored to the
+# whole line (optional left hint, "Gemini <model> · <effort>", end of line) so
+# it cannot match claude pane content; the model name is matched loosely
+# because the worker image runs a different agy version than the capture.
+COMPACT_AGY_FOOTER_PATTERN="${COMPACT_AGY_FOOTER_PATTERN:-^[[:space:]]*((\? for shortcuts)[[:space:]]+)?Gemini[^·]*·[[:space:]]*(minimal|low|medium|high)[[:space:]]*\$}"
+
 # compact_last_pane_line <tmux-target>
 #
 # (issue #290) Echoes the last non-blank rendered line of <target>'s pane,
@@ -84,7 +96,7 @@ compact_last_pane_line() {
     # (2026-10-27) The footer drops "(shift+tab to cycle)" while background
     # shells or agents run — see COMPACT_FOOTER_PATTERN's header comment.
     printf '%s\n' "$clean" \
-        | LC_ALL=C grep -vE "ctx: [0-9]+[kM]?/[0-9]+[kM]?[[:space:]]*\([0-9]+%\)|\(shift\+tab to cycle\)|^[[:space:]]*[─╭╮╰╯│]+[[:space:]]*\$|$COMPACT_COMPOSER_CHROME_PATTERN|$COMPACT_FOOTER_PATTERN" \
+        | LC_ALL=C grep -vE "ctx: [0-9]+[kM]?/[0-9]+[kM]?[[:space:]]*\([0-9]+%\)|\(shift\+tab to cycle\)|^[[:space:]]*[─╭╮╰╯│]+[[:space:]]*\$|$COMPACT_COMPOSER_CHROME_PATTERN|$COMPACT_FOOTER_PATTERN|$COMPACT_AGY_FOOTER_PATTERN" \
         | sed -e '/^[[:space:]]*$/d' -e 's/^[[:space:]]*[❯>│|╭╮╰╯─]*[[:space:]]*//' -e 's/[[:space:]]*[│|╭╮╰╯─]*[[:space:]]*$//' | tail -1 || true
 }
 
