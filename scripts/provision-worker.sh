@@ -978,6 +978,7 @@ else
         SANDBOX_DEP_CACHE SANDBOX_DEP_PROXY_URL SANDBOX_BUILD_CACHE SANDBOX_MEM_LIMIT SANDBOX_CPUS SANDBOX_GRADLE_LIMITS SANDBOX_GRADLE_WORKERS_MAX
         SANDBOX_KOTLIN_DAEMON_XMX SANDBOX_ALLOW_BACKGROUND_TASKS SANDBOX_SSH
         TEST_SLOT_DIR TEST_SLOT_COUNT TEST_SLOT_WAIT
+        MERGE_CI_GATE_CI_PATHS
     )
     # corpusminder access (#1116). The API key must never be a NAME=value in
     # window_cmd: tmux passes that string to `new-window` as argv (visible in

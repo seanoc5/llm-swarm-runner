@@ -10,6 +10,7 @@
 #   swarm-merge.sh <issue#|PR#> --expect-head <sha>  # refuse unless the PR head still starts with <sha> (a push after approval)
 #   swarm-merge.sh <issue#|PR#> --override-review  # merge despite a BLOCK verdict
 #   swarm-merge.sh <issue#|PR#> --override-migration-gate  # merge despite a migration collision
+#   swarm-merge.sh <issue#|PR#> --override-stale-ci  # merge on a green run older than a CI-path change (#1291)
 #   swarm-merge.sh <issue#> --force-cleanup  # housekeep even while the issue is OPEN
 #   swarm-merge.sh <issue#|PR#> --squash  # accepted-and-ignored: squash is the only mode
 #   swarm-merge.sh <issue#|PR#> --auto-low  # unattended low-risk auto-merge path (#452)
@@ -141,7 +142,8 @@
 # that ran on the head and failed (failure, timed out, startup failure,
 # cancelled after it started; skipped/neutral don't count; the latest attempt
 # per job decides, so a passing re-run clears a flake) refuses: exit 1,
-# merge.gate event, no override. CI age is not checked (#1053).
+# merge.gate event, no override for a failed check. CI age is checked only against
+# CI-definition paths (#1291, MERGE_CI_GATE_CI_PATHS); humans may --override-stale-ci.
 #
 # --auto-low also refuses outright (usage error, before any gate runs) if
 # combined with --override-review or --override-migration-gate: the
@@ -239,6 +241,7 @@ OVERRIDE_REVIEW=0
 OVERRIDE_MIGRATION_GATE=0
 FORCE_CLEANUP=0
 HOUSEKEEP_ONLY=0
+OVERRIDE_STALE_CI=0
 AUTO_LOW=0          # 1 = an unattended path (--auto-low or --auto-medium)
 AUTO_RATING=""      # low | medium | high: the rating that unattended path accepts
 REVIEWED_SHA=""
@@ -290,6 +293,7 @@ for arg in "$@"; do
     --sweep-only) SWEEP_ONLY=1 ;;
     --override-review) OVERRIDE_REVIEW=1 ;;
     --override-migration-gate) OVERRIDE_MIGRATION_GATE=1 ;;
+    --override-stale-ci) OVERRIDE_STALE_CI=1 ;;
     --force-cleanup) FORCE_CLEANUP=1 ;;
     --auto-low|--auto-medium|--auto-high)
       [ -z "$AUTO_RATING" ] || { echo "ERROR: give only one of --auto-low / --auto-medium / --auto-high" >&2; exit 2; }
@@ -322,9 +326,9 @@ EXPECT_HEAD="$(printf "%s" "$EXPECT_HEAD" | tr A-F a-f)"
 # --auto-low is the coordinator's unattended path; it must never accept an
 # override flag — those exist for a human who read the PR and disagrees
 # with a specific gate, a judgment call --auto-low doesn't get to make.
-if [ "$AUTO_LOW" = 1 ] && { [ "$OVERRIDE_REVIEW" = 1 ] || [ "$OVERRIDE_MIGRATION_GATE" = 1 ]; }; then
-  echo "ERROR: --auto-$AUTO_RATING may not be combined with --override-review or" >&2
-  echo "       --override-migration-gate. The unattended path must not accept" >&2
+if [ "$AUTO_LOW" = 1 ] && { [ "$OVERRIDE_REVIEW" = 1 ] || [ "$OVERRIDE_MIGRATION_GATE" = 1 ] || [ "$OVERRIDE_STALE_CI" = 1 ]; }; then
+  echo "ERROR: --auto-$AUTO_RATING may not be combined with --override-review," >&2
+  echo "       --override-migration-gate or --override-stale-ci. The unattended path must not accept" >&2
   echo "       overrides — re-run without --auto-$AUTO_RATING if a human is making this call." >&2
   exit 2
 fi
@@ -1326,7 +1330,9 @@ if [ "$HOUSEKEEP_ONLY" = 0 ]; then
       # re-run that passes on the same head.
       echo "       merge CI gate (failed checks): checking…"
       GATE_RC=0
-      GATE_OUT="$("$MERGE_CI_GATE_SCRIPT" "$PR_NUM" ${MATCH_SHA:+--head "$MATCH_SHA"} 2>&1)" || GATE_RC=$?
+      GATE_ARGS=(); [ -z "${MATCH_SHA:-}" ] || GATE_ARGS+=(--head "$MATCH_SHA")
+      [ "$OVERRIDE_STALE_CI" != 1 ] || GATE_ARGS+=(--allow-stale-ci)
+      GATE_OUT="$("$MERGE_CI_GATE_SCRIPT" "$PR_NUM" "${GATE_ARGS[@]}" 2>&1)" || GATE_RC=$?
       printf '%s\n' "$GATE_OUT" | sed 's/^/       /'
       GATE_RESULT="$(grep -o 'merge-ci-gate: result=[a-z-]*' <<<"$GATE_OUT" | tail -1 | cut -d= -f2 || true)"
       case "$GATE_RC" in
@@ -1334,6 +1340,12 @@ if [ "$HOUSEKEEP_ONLY" = 0 ]; then
           log_event merge.gate "pr=$PR_NUM gate=13-ci-gate result=${GATE_RESULT:-pass} head=${MATCH_SHA:-unknown} action=proceed"
           ;;
         1)
+          if [ "$GATE_RESULT" = "stale-ci" ]; then
+            echo "ERROR: PR #$PR_NUM refused by Gate 13 (stale CI): the green run is older than a CI-definition change on the default branch — nothing merged." >&2
+            echo "       Merge the default branch into the PR and let CI run again; a human who accepts the risk may pass --override-stale-ci." >&2
+            log_event merge.gate "pr=$PR_NUM gate=13-stale-ci result=refused head=${MATCH_SHA:-unknown} action=refuse"
+            exit 1
+          fi
           echo "ERROR: PR #$PR_NUM refused by Gate 13 (failed check): a check that ran on the current head failed — nothing merged." >&2
           echo "       No override. Flaky? Re-run the failed job on this head (gh run rerun <run-id> --failed) and re-run this merge once it passes." >&2
           log_event merge.gate "pr=$PR_NUM gate=13-failed-check result=refused head=${MATCH_SHA:-unknown} action=refuse"
