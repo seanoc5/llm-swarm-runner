@@ -47,7 +47,7 @@ type Dispatcher struct {
 	AuthMode           string           // hybrid (default) | api | oauth
 	APIKey             string           // ANTHROPIC_API_KEY value (if configured)
 	MaxOAuthConcurrent int              // max concurrent manual OAuth runs in hybrid mode (default 2)
-	VerifyRunner       verify.CmdRunner // optional override for tests
+	VerifyRunner       verify.CmdRunner // test override; nil in production = sandbox container runner (#1331)
 	SkipPush           bool             // test-only flag to skip remote git push
 	Now                func() time.Time
 	// ConfirmOpen, when set, is asked right before a worker starts whether the issue is
@@ -480,12 +480,17 @@ func (d *Dispatcher) runWorker(ctx context.Context, rc *config.RepoConfig, iss s
 		pushSHA = wf.PushSHA
 	}
 
-	// Run deterministic verify.cmd with bounded retry.
+	// Run deterministic verify.cmd with bounded retry, inside the project's sandbox
+	// (never on the host: it executes code the worker just wrote, #1331).
+	verifyRunner := d.VerifyRunner
+	if verifyRunner == nil {
+		verifyRunner = newVerifyRunner(rc, commonDir, gitDir).Run
+	}
 	vOut, _ := verify.RunVerifyWithRetry(
 		ctx, wtPath, rc.Verify.Cmd,
 		time.Duration(rc.Verify.TimeoutSecs)*time.Second,
 		rc.Verify.RetryOnFail,
-		d.VerifyRunner,
+		verifyRunner,
 		nil,
 	)
 
@@ -781,4 +786,21 @@ func resolveEffectiveRisk(eval *verify.RiskEvaluation, err error, claimed result
 		return string(result.RiskHigh), []string{"risk_floor_error: " + msg}
 	}
 	return string(eval.EffectiveRisk), eval.Reasons
+}
+
+// newVerifyRunner builds the production verify runner: the project's own sandbox
+// profile, image and CPU/memory limits, with no GitHub token, Anthropic key or
+// Claude folder mount (#1331).
+func newVerifyRunner(rc *config.RepoConfig, commonDir, gitDir string) *verify.ContainerRunner {
+	return &verify.ContainerRunner{
+		Profile:        rc.Sandbox.Profile,
+		Image:          rc.Sandbox.Image,
+		CPUs:           rc.Sandbox.CPUs,
+		Memory:         rc.Sandbox.Memory,
+		GitCommonDir:   commonDir,
+		GitWorktreeDir: gitDir,
+		ExtraMounts:    rc.ExtraMounts,
+		ProtectedPaths: rc.ProtectedPaths,
+		PassEnv:        rc.EnvAllow,
+	}
 }
