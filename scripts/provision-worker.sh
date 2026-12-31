@@ -390,6 +390,19 @@ host_admission_check() {
         rm -f -- "$pause_file"
     fi
 
+    # Gemini credit pause (#1250, written by the watcher's agy-credit pass): same format and
+    # refusal as above, but only an agy worker is held; claude/codex swarms keep dispatching.
+    local agy_pause="$HOST_STATE_DIR/agy-credit-paused"
+    if [ "${WORKER_CMD:-claude}" = agy ] && [ -f "$agy_pause" ]; then
+        local a_until="" a_reason="" a_left=0
+        read -r a_until a_reason < "$agy_pause" || true
+        [[ "$a_until" =~ ^[0-9]+$ ]] && a_left=$(( a_until - $(date +%s) ))
+        [ "$a_left" -gt 0 ] && refuse_cap dispatch_paused \
+            "agy dispatch paused host-wide (${a_reason:-no reason given})" \
+            "Retry after ${a_left}s at the latest (the pause may lift sooner); the coordinator does this on its own." \
+            "left=${a_left}s"
+    fi
+
     # Container count = running + spawns admitted but not yet in docker ps.
     # Without pending markers, three coordinators in the same second all saw
     # room for one more.

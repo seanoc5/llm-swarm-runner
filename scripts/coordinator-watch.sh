@@ -2236,6 +2236,7 @@ CONFIG  (precedence: shell env > <project>/.swarm/.env > <sandbox>/.env.example)
     STALL_WAKE_PROMPT   (built-in) coord-inbox instructions written on a stall wake
     SWARM_PARKED_FILE   (auto)    <project>/.swarm/parked — operator park switch, suppresses stall and idle-capacity wakes
     WATCH_DISPATCH_PAUSE_WAKE 1   coord-inbox note + doorbell when the nightly dispatch-paused marker lifts (0=off)
+    WATCH_AGY_CREDIT 1            issue #1250: detect "prepayment credits are depleted" (HTTP 402) in agy workers' cli.log, note once, pause dispatch (0=off); see scripts/_agy-credit.sh
     WATCH_IDLE_CAPACITY_WAKE_SECS 2700  at most one idle-capacity note per interval while slots are free and issues are dispatchable (0=off); see header comment
     WATCH_IDLE_CAPACITY_CHECK_SECS 600  minimum gap between available-issues.sh queries for the above
     WATCH_IDLE_CAPACITY_REPEAT_SECS 21600  no repeat idle-capacity note for an unchanged issue set within this window; also the cap for the zero-worker retest, which doubles per unchanged repeat (#1306)
@@ -2984,6 +2985,8 @@ WATCH_TIMER_TICK_SECS="${WATCH_TIMER_TICK_SECS:-2}"
 . "$SCRIPT_DIR/_coord-inbox-batch.sh"
 # shellcheck source=scripts/_watch-pause.sh
 . "$SCRIPT_DIR/_watch-pause.sh"
+# shellcheck source=scripts/_agy-credit.sh
+. "$SCRIPT_DIR/_agy-credit.sh"
 # shellcheck source=scripts/_coord-split.sh
 . "$SCRIPT_DIR/_coord-split.sh"
 . "$SCRIPT_DIR/_coord-layout.sh"
@@ -3891,6 +3894,7 @@ AVAILABLE_ISSUES="${AVAILABLE_ISSUES:-$LLM_SWARM_DIR/scripts/available-issues.sh
 # Same default as provision-worker.sh / nightly-full-tests.sh.
 HOST_STATE_DIR="${HOST_STATE_DIR:-${TMPDIR:-/tmp}/llm-swarm-host-$(id -u)}"
 DISPATCH_PAUSE_FILE="$HOST_STATE_DIR/dispatch-paused"
+AGY_CREDIT_PAUSE_FILE="$HOST_STATE_DIR/agy-credit-paused"   # issue #1250: pauses agy dispatch only
 IDLE_CAPACITY_WAKE_FILE="$PROJECT_DIR/.swarm/idle-capacity-wake.last"
 IDLE_CAPACITY_SET_FILE="$PROJECT_DIR/.swarm/idle-capacity-set.last"
 IDLE_CAPACITY_STEP_FILE="$PROJECT_DIR/.swarm/idle-capacity-step.last"   # #1306 retest back-off step
@@ -13782,9 +13786,12 @@ run_split_loop() {
 # own reading: an expired or malformed marker no longer blocks).
 dispatch_pause_active() {
     local until_epoch=""
-    [ -f "$DISPATCH_PAUSE_FILE" ] || return 1
-    read -r until_epoch _ < "$DISPATCH_PAUSE_FILE" 2>/dev/null || true
-    [[ "$until_epoch" =~ ^[0-9]+$ ]] && [ "$until_epoch" -gt "$(date +%s)" ]
+    if [ -f "$DISPATCH_PAUSE_FILE" ]; then
+        read -r until_epoch _ < "$DISPATCH_PAUSE_FILE" 2>/dev/null || true
+        if [[ "$until_epoch" =~ ^[0-9]+$ ]] && [ "$until_epoch" -gt "$(date +%s)" ]; then return 0; fi
+    fi
+    # Gemini credit pause (#1250): holds only an agy swarm (agy_credit_pause_active is in _agy-credit.sh).
+    agy_credit_pause_active
 }
 
 # capacity_free_slots: echoes min(MAX_WORKERS - alive iss-* windows,
@@ -14415,6 +14422,7 @@ runner_offline_ring_pass() {
 run_capacity_wake_loop() {
     while true; do
         sleep "$WATCH_CAPACITY_POLL_SECS"
+        agy_credit_pass || true   # issue #1250: before the pause pass, so a recovery lifts this tick
         dispatch_pause_wake_pass || true
         host_load_wake_pass || true
         dispatch_retry_pass || true

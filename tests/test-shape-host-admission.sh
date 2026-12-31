@@ -182,6 +182,20 @@ rc=$(run_prov 16 $off)
 [ ! -e "$HOST_STATE_DIR/dispatch-paused" ] || red "malformed pause file should be removed"
 green "malformed pause file ignored and removed"
 
+heading "3b2: the agy credit pause (#1250) refuses agy workers only"
+rm -f "$HOST_STATE_DIR/last-spawn" "$HOST_STATE_DIR"/pending-*
+echo "$(( $(date +%s) + 600 )) agy-credit: Gemini prepayment credits depleted (HTTP 402)" > "$HOST_STATE_DIR/agy-credit-paused"
+# shellcheck disable=SC2086
+rc=$(run_prov 17 WORKER_CMD=agy $off)
+[ "$rc" -eq 3 ] && grep -q 'agy dispatch paused host-wide' "$TEST_DIR/prov-17.log" && grep -q 'reason=dispatch_paused left=' "$PROJECT_DIR/.swarm/events.log" \
+    || red "agy worker should be refused like the nightly pause: rc=$rc $(cat "$TEST_DIR/prov-17.log")"
+green "agy worker refused while the agy credit pause is live (exit 3, reason=dispatch_paused)"
+# shellcheck disable=SC2086
+rc=$(run_prov 18 WORKER_CMD=claude $off)
+[ "$rc" -eq 0 ] || red "claude worker must still dispatch, rc=$rc: $(cat "$TEST_DIR/prov-18.log")"
+green "claude worker still dispatched during the agy credit pause"
+rm -f "$HOST_STATE_DIR/agy-credit-paused" "$HOST_STATE_DIR/last-spawn" "$HOST_STATE_DIR"/pending-*
+
 heading "3c: a failed issue fetch refuses before admission (no pending marker, no brief)"
 rm -f "$HOST_STATE_DIR"/pending-* "$HOST_STATE_DIR/last-spawn"
 # shellcheck disable=SC2086
