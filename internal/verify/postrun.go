@@ -43,7 +43,8 @@ func RunVerifyWithRetry(
 		return VerifyOutcome{Passed: true, Attempts: 0}, nil
 	}
 	if runner == nil {
-		runner = defaultShellRunner
+		// Never fall back to the host: verify.cmd runs code the worker just wrote (#1331).
+		return VerifyOutcome{Passed: false, Attempts: 0, Output: ErrNoRunner.Error()}, ErrNoRunner
 	}
 	if maxRetries < 0 {
 		maxRetries = 0
@@ -71,13 +72,6 @@ func RunVerifyWithRetry(
 		}
 	}
 	return VerifyOutcome{Passed: false, Attempts: 1 + maxRetries, Output: lastOut}, nil
-}
-
-func defaultShellRunner(ctx context.Context, worktreePath, cmdStr string) (string, error) {
-	cmd := exec.CommandContext(ctx, "bash", "-lc", cmdStr)
-	cmd.Dir = worktreePath
-	out, err := cmd.CombinedOutput()
-	return string(out), err
 }
 
 // RiskEvaluation holds the authoritative deterministic risk floor result persisted to SQLite (C3).
