@@ -59,7 +59,7 @@ T="$(date -u +%Y-%m-%d)"
 echo "[{\"number\":1,\"labels\":[{\"name\":\"swarm-carved\"}],\"createdAt\":\"${T}T01:00:00Z\"},
  {\"number\":2,\"labels\":[{\"name\":\"swarm-carved\"}],\"createdAt\":\"2020-01-01T00:00:00Z\"},
  {\"number\":3,\"labels\":[{\"name\":\"bug\"}],\"createdAt\":\"${T}T02:00:00Z\"},
- {\"number\":4,\"labels\":[{\"name\":\"swarm-carved\"}],\"createdAt\":\"${T}T03:00:00Z\"}]"
+ {\"number\":4,\"labels\":[{\"name\":\"Swarm-Carved\"}],\"createdAt\":\"${T}T03:00:00Z\"}]"
 STUB
 chmod +x "$TMP/fb/gh"
 OUT="$(env PATH="$TMP/fb:$PATH" CARVE_MAX_PER_DAY=6 bash "$SCRIPT" 2>/dev/null)"; RC=$?

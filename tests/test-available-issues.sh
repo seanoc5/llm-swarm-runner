@@ -148,5 +148,13 @@ got="$(env -i PATH="$PT:/usr/bin:/bin" OWNER_LABELS=sean-owns bash "$SCRIPT" 2>/
 [ "$got" = "[1,2]" ] && ok "11. first search call refused alone: falls back, my issue (#2) not dropped" \
     || bad "11. partial search failure" "got=$got"
 
+# ── 12. fallback label match is case-insensitive, like GitHub's -label: ──
+got="$(fb OWNER_LABELS=Sean-Owns | nums)"
+[ "$got" = "[1,2]" ] && ok "12. fallback: OWNER_LABELS=Sean-Owns drops issue labelled sean-owns" \
+    || bad "12. fallback label case" "got=$got"
+got="$(fb EXTRA_STOP_LABELS=DEMO | nums)"
+[ "$got" = "[1,2,6]" ] && ok "12b. fallback: EXTRA_STOP_LABELS=DEMO drops issue labelled demo" \
+    || bad "12b. fallback stop-label case" "got=$got"
+
 echo; echo "  $PASS passed, $FAIL failed"; echo
 [ "$FAIL" -eq 0 ]

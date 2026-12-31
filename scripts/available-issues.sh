@@ -75,9 +75,9 @@ fallback_path() {
     gh issue list --state open --limit 500 --json "$FIELDS" |
         jq --arg me "$ME" --arg stops "$STOPS" \
            --argjson all "$([ "${INCLUDE_ASSIGNED_TO_OTHERS:-0}" = "1" ] && echo true || echo false)" '
-            ($stops | split(" ") | map(select(. != ""))) as $stop
+            ($stops | ascii_downcase | split(" ") | map(select(. != ""))) as $stop
             | map(select(
-                ([.labels[].name] | any(. as $l | $stop | index($l))) | not))
+                ([.labels[].name | ascii_downcase] | any(. as $l | $stop | index($l))) | not))
             | map(select($all or (.assignees | length == 0)
                          or any(.assignees[]; .login == $me)))
             | unique_by(.number)'

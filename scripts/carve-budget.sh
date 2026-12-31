@@ -29,7 +29,7 @@ if ! USED="$(gh issue list --state all --label swarm-carved --search "created:>=
     echo "carve-budget: search call failed; falling back to a plain list (#1343)" >&2
     USED="$(gh issue list --state all --limit 1000 --json number,labels,createdAt |
         jq --arg today "$TODAY" \
-            '[.[] | select(any(.labels[]; .name == "swarm-carved") and .createdAt >= $today)] | length')"
+            '[.[] | select(any(.labels[]; (.name | ascii_downcase) == "swarm-carved") and .createdAt >= $today)] | length')"
 fi
 
 REMAIN=$((CAP - USED)); [ "$REMAIN" -lt 0 ] && REMAIN=0
