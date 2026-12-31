@@ -127,6 +127,19 @@ restart_cmd() {
     printf 'cd %q && NON_INTERACTIVE=1 %q' "$1" "$LLM_SWARM_DIR/llm-start.sh"
 }
 
+# last_exit_note <project-dir>: prints the newest watch.exit / watch.crash line from
+# events.log if it is newer than the last watcher start (issue #1308), else nothing.
+last_exit_note() {
+    local log="$1/.swarm/events.log" line iso ep
+    [ -r "$log" ] || return 0
+    line="$(grep -aE ' watch\.(exit|crash) ' "$log" 2>/dev/null | tail -n 1)" || true
+    [ -n "$line" ] || return 0
+    iso="${line%% *}"
+    ep="$(date -u -d "$iso" +%s 2>/dev/null)" || return 0
+    [ "$ep" -ge "$WC_SINCE" ] || return 0
+    printf '%s' "$line" | tr -s ' '
+}
+
 print_warn() {
     local dir="$1" since_note=""
     if [ "$WC_SINCE" -gt 0 ]; then
@@ -134,6 +147,8 @@ print_warn() {
     fi
     [ -n "$WC_STOPPED_AGE" ] && since_note+=" It was stopped on purpose $(human_age "$WC_STOPPED_AGE") ago, longer than WATCHER_PAUSE_MAX_SECS=$PAUSE_MAX_SECS, so the pause no longer silences this."
     echo "WARN: coordinator-watch.sh is NOT running for $dir; outcomes, outbox files, ready sweeps and doorbells are not being delivered.$since_note"
+    local why; why="$(last_exit_note "$dir")"
+    [ -z "$why" ] || echo "WARN: last recorded exit (events.log): $why"
     echo "WARN: restart it: $(restart_cmd "$dir")"
     echo "WARN: stopped it on purpose? Silence this with: $LLM_SWARM_DIR/scripts/watcher-check.sh --pause $dir"
 }

@@ -3,9 +3,13 @@ package ghsync
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 )
 
 type staticToken struct{ tok string }
@@ -83,7 +87,7 @@ func TestClient_BatchedGraphQLAndRESTETag(t *testing.T) {
 	client := NewClient(staticToken{tok: "ghs_test"}, srv.URL, srv.Client())
 	ctx := context.Background()
 
-	snap, err := client.FetchRepoSnapshot(ctx, "seanoc5", "publicdocs-harvest-py")
+	snap, err := client.FetchRepoSnapshot(ctx, "seanoc5", "publicdocs-harvest-py", SnapshotOptions{Full: true})
 	if err != nil {
 		t.Fatalf("FetchRepoSnapshot: %v", err)
 	}
@@ -125,5 +129,171 @@ func TestSummarizeCheckRuns(t *testing.T) {
 		{Name: "b", Status: "completed", Conclusion: "failure"},
 	}); got != "RED" {
 		t.Errorf("failure -> %s, want RED", got)
+	}
+}
+
+// pagedGitHub serves a fake repo with nIssues open issues (numbers 1..nIssues, issue n last
+// updated n hours after base, so the newest-updated issue is nIssues) and nPRs open PRs,
+// 100 per GraphQL page, honouring the cursor variable. gqlCalls counts GraphQL requests.
+func pagedGitHub(t *testing.T, nIssues, nPRs int, base time.Time, gqlCalls *int) *httptest.Server {
+	t.Helper()
+	page := func(total int, cursor string, node func(i int) map[string]any, newestFirst bool) map[string]any {
+		start := 0
+		if cursor != "" {
+			start, _ = strconv.Atoi(strings.TrimPrefix(cursor, "c"))
+		}
+		end := start + 100
+		if end > total {
+			end = total
+		}
+		nodes := []map[string]any{}
+		for i := start; i < end; i++ {
+			idx := i
+			if newestFirst {
+				idx = total - 1 - i
+			}
+			nodes = append(nodes, node(idx+1))
+		}
+		return map[string]any{
+			"totalCount": total,
+			"pageInfo":   map[string]any{"hasNextPage": end < total, "endCursor": fmt.Sprintf("c%d", end)},
+			"nodes":      nodes,
+		}
+	}
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/graphql" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		*gqlCalls++
+		var req struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		cursor, _ := req.Variables["cursor"].(string)
+		repo := map[string]any{}
+		if strings.Contains(req.Query, "issues(first") {
+			repo["issues"] = page(nIssues, cursor, func(n int) map[string]any {
+				return map[string]any{
+					"number": n, "title": fmt.Sprintf("issue %d", n), "state": "OPEN",
+					"updatedAt": base.Add(time.Duration(n) * time.Hour).Format(time.RFC3339),
+					"labels":    map[string]any{"nodes": []map[string]any{}},
+				}
+			}, true)
+		} else {
+			repo["pullRequests"] = page(nPRs, cursor, func(n int) map[string]any {
+				return map[string]any{
+					"number": n, "title": fmt.Sprintf("pr %d", n), "headRefOid": fmt.Sprintf("sha%04d", n),
+					"updatedAt": base.Add(time.Duration(n) * time.Hour).Format(time.RFC3339),
+					"labels":    map[string]any{"nodes": []map[string]any{}},
+				}
+			}, true)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"repository": repo}})
+	}))
+}
+
+func TestFetchRepoSnapshot_PagesWholeLargeRepo(t *testing.T) {
+	calls := 0
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	srv := pagedGitHub(t, 203, 100, base, &calls)
+	defer srv.Close()
+	client := NewClient(staticToken{tok: "t"}, srv.URL, srv.Client())
+
+	snap, err := client.FetchRepoSnapshot(context.Background(), "o", "r", SnapshotOptions{Full: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Issues) != 203 || snap.IssuesTotal != 203 || !snap.IssuesComplete || snap.IssuesCapped {
+		t.Fatalf("issues: got %d of %d complete=%v capped=%v", len(snap.Issues), snap.IssuesTotal, snap.IssuesComplete, snap.IssuesCapped)
+	}
+	if len(snap.PullRequests) != 100 || snap.PRsTotal != 100 || !snap.PRsComplete || snap.PRsCapped {
+		t.Fatalf("PRs: got %d of %d complete=%v capped=%v", len(snap.PullRequests), snap.PRsTotal, snap.PRsComplete, snap.PRsCapped)
+	}
+	if calls != 4 { // 3 issue pages + 1 PR page
+		t.Fatalf("graphql calls = %d, want 4", calls)
+	}
+	if snap.Issues[0].Number != 203 || snap.Issues[202].Number != 1 {
+		t.Fatalf("issues should arrive newest-updated first, got %d..%d", snap.Issues[0].Number, snap.Issues[202].Number)
+	}
+}
+
+func TestFetchRepoSnapshot_PageCapIsFlaggedNotComplete(t *testing.T) {
+	calls := 0
+	srv := pagedGitHub(t, 203, 100, time.Now().Add(-1000*time.Hour), &calls)
+	defer srv.Close()
+	client := NewClient(staticToken{tok: "t"}, srv.URL, srv.Client())
+
+	snap, err := client.FetchRepoSnapshot(context.Background(), "o", "r", SnapshotOptions{Full: true, MaxPages: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Issues) != 200 || !snap.IssuesCapped || snap.IssuesComplete {
+		t.Fatalf("capped issues: got %d capped=%v complete=%v", len(snap.Issues), snap.IssuesCapped, snap.IssuesComplete)
+	}
+	if !snap.PRsComplete || snap.PRsCapped {
+		t.Fatalf("one-page PR list must still be complete: %+v", snap)
+	}
+}
+
+func TestFetchRepoSnapshot_IncrementalStopsAtFirstOlderIssue(t *testing.T) {
+	calls := 0
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	srv := pagedGitHub(t, 203, 5, base, &calls)
+	defer srv.Close()
+	client := NewClient(staticToken{tok: "t"}, srv.URL, srv.Client())
+
+	// Issue n was updated at base+n hours; Since = base+198h keeps issues 198..203 only.
+	snap, err := client.FetchRepoSnapshot(context.Background(), "o", "r", SnapshotOptions{Since: base.Add(198 * time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Issues) != 6 || snap.Issues[5].Number != 198 {
+		t.Fatalf("incremental issues = %d (last %d), want 6 ending at 198", len(snap.Issues), snap.Issues[len(snap.Issues)-1].Number)
+	}
+	if snap.IssuesComplete {
+		t.Fatal("an early-stopped read must not be flagged complete")
+	}
+	if len(snap.PullRequests) != 5 || !snap.PRsComplete {
+		t.Fatalf("PRs are always read in full: got %d complete=%v", len(snap.PullRequests), snap.PRsComplete)
+	}
+	if calls != 2 { // 1 issue page + 1 PR page
+		t.Fatalf("graphql calls = %d, want 2", calls)
+	}
+}
+
+func TestClient_IssueIsOpen(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/o/r/issues/1":
+			_, _ = w.Write([]byte(`{"state":"open"}`))
+		case "/repos/o/r/issues/2":
+			_, _ = w.Write([]byte(`{"state":"closed"}`))
+		case "/repos/o/r/issues/4":
+			w.WriteHeader(http.StatusGone)
+		case "/repos/o/r/issues/5":
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	client := NewClient(staticToken{tok: "t"}, srv.URL, srv.Client())
+	ctx := context.Background()
+	if open, err := client.IssueIsOpen(ctx, "o", "r", 1); err != nil || !open {
+		t.Fatalf("issue 1: open=%v err=%v", open, err)
+	}
+	if open, err := client.IssueIsOpen(ctx, "o", "r", 2); err != nil || open {
+		t.Fatalf("issue 2: open=%v err=%v", open, err)
+	}
+	// 404 (deleted/transferred) and 410 mean the issue is gone: not open, no error.
+	for _, n := range []int{3, 4} {
+		if open, err := client.IssueIsOpen(ctx, "o", "r", n); err != nil || open {
+			t.Fatalf("issue %d (gone): open=%v err=%v, want false,nil", n, open, err)
+		}
+	}
+	if _, err := client.IssueIsOpen(ctx, "o", "r", 5); err == nil {
+		t.Fatal("a server error must return an error, never a confident answer")
 	}
 }

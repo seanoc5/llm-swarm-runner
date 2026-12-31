@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Antigravity receives the swarm prompt and model; unknown workers fail closed.
 set -euo pipefail
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/scrub-coord-env.sh"   # issue #1282
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEST_DIR="$(mktemp -d -t agy-shape-XXXXXX)"
 cleanup() {

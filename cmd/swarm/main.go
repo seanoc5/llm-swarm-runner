@@ -14,6 +14,7 @@ import (
 
 	"github.com/seanoc5/llm-swarm-runner/internal/control"
 	"github.com/seanoc5/llm-swarm-runner/internal/sandbox"
+	"github.com/seanoc5/llm-swarm-runner/internal/store"
 )
 
 func defaultSocketPath() string {
@@ -80,6 +81,20 @@ func parseTarget(ref string) (string, int, error) {
 	return parts[0], n, nil
 }
 
+// readCoverage renders "read N of M" for issues and PRs, flagging incremental reads and capped ones.
+func readCoverage(s *store.SyncStats) string {
+	if s == nil {
+		return "-"
+	}
+	out := fmt.Sprintf("issues %d of %d, PRs %d of %d", s.IssuesRead, s.IssuesTotal, s.PRsRead, s.PRsTotal)
+	if s.Capped {
+		out += " (CAPPED: page cap hit)"
+	} else if !s.FullRead {
+		out += " (incremental)"
+	}
+	return out
+}
+
 func cmdStatus(ctx context.Context, client *control.Client) error {
 	snap, err := client.Status(ctx)
 	if err != nil {
@@ -88,9 +103,9 @@ func cmdStatus(ctx context.Context, client *control.Client) error {
 	fmt.Printf("Host: %s (%s)\n\n", snap.HostID, snap.Generated)
 
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "PROJECT\tPAUSED\tLAST SYNC")
+	fmt.Fprintln(tw, "PROJECT\tPAUSED\tLAST SYNC\tREAD (issues, PRs)")
 	for _, p := range snap.Projects {
-		fmt.Fprintf(tw, "%s\t%v\t%s\n", p.ID, p.Paused, p.LastSyncedAt)
+		fmt.Fprintf(tw, "%s\t%v\t%s\t%s\n", p.ID, p.Paused, p.LastSyncedAt, readCoverage(p.Sync))
 	}
 	_ = tw.Flush()
 
